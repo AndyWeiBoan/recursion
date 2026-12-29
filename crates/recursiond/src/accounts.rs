@@ -3,8 +3,10 @@
 //! (settings, CLAUDE.md, skills, …) is linked back to `~/.claude` / `~/.codex`. The login the CLI
 //! already had on this computer (its own folder, untouched) was once offered too, as
 //! `<kind>-default`; it no longer is (one login, one account), and one added before is kept. An agent keeps the account it was created with: its conversation
-//! is stored in that folder.
+//! is stored in that folder. A Claude account can be a token instead of a login (claude_token.rs):
+//! its folder then has everything but the login.
 
+use crate::claude_token;
 use crate::i18n::tr;
 use crate::workspace::{now_ms, AgentKind};
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,10 @@ pub struct Account {
     /// Why it could not be reached, when last asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// A token of `claude setup-token` instead of a login (claude_token.rs): when it was saved (ms
+    /// since epoch). Never the token itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +145,8 @@ pub fn login_command(kind: AgentKind, id: &str, bin: Option<&str>) -> String {
 #[derive(Default)]
 pub struct Accounts {
     list: Mutex<Vec<Account>>,
+    /// Tokens read from where the system keeps them, by account.
+    tokens: Mutex<BTreeMap<String, String>>,
 }
 
 impl Accounts {
@@ -150,7 +158,7 @@ impl Accounts {
         for a in list.iter_mut().filter(|a| a.name == "預設") {
             a.name = a.email.clone().unwrap_or_default();
         }
-        Accounts { list: Mutex::new(list) }
+        Accounts { list: Mutex::new(list), ..Default::default() }
     }
 
     fn save(&self) {
@@ -185,9 +193,64 @@ impl Accounts {
 
     /// Point a CLI command at the account's folder (nothing to do for a default account).
     pub fn apply(&self, cmd: &mut Command, kind: AgentKind, id: Option<&str>) {
-        if let Some(d) = dir(&self.resolve(kind, id)) {
-            cmd.env(env_var(kind), d);
+        let id = self.resolve(kind, id);
+        let Some(d) = dir(&id) else { return };
+        cmd.env(env_var(kind), d);
+        if kind == AgentKind::Claude {
+            // A token there may be in the environment would come before this account's own login.
+            cmd.env_remove(claude_token::ENV);
+            if let Some(t) = self.token(&id) {
+                cmd.env(claude_token::ENV, t);
+                claude_token::STRONGER.iter().for_each(|k| {
+                    cmd.env_remove(k);
+                });
+            }
         }
+    }
+
+    /// The token of an account that is one.
+    fn token(&self, id: &str) -> Option<String> {
+        self.get(id)?.token?;
+        if let Some(t) = self.tokens.lock().unwrap().get(id) {
+            return Some(t.clone());
+        }
+        let t = claude_token::read(id, &dir(id)?)?;
+        self.tokens.lock().unwrap().insert(id.into(), t.clone());
+        Some(t)
+    }
+
+    /// Keep a token that was tested, as a new account or in place of the one `id` had. `name` is the
+    /// human's: a token doesn't tell whose it is. Empty, one that has a name keeps it.
+    pub fn save_token(&self, id: Option<&str>, name: &str, token: &str, limits: &claude_token::Limits) -> Result<(Account, claude_token::Kept), String> {
+        let (new, name) = (id.is_none(), name.trim());
+        if new && name.is_empty() {
+            return Err(tr!("acct.err.emptyName"));
+        }
+        if self.list.lock().unwrap().iter().any(|a| a.kind == AgentKind::Claude && a.name == name && !name.is_empty() && id != Some(a.id.as_str())) {
+            return Err(tr!("acct.err.duplicate", name = name));
+        }
+        let id = match id {
+            Some(id) => self.get(id).filter(|a| a.token.is_some()).ok_or_else(|| tr!("err.noAccount"))?.id,
+            None => self.create(AgentKind::Claude, name)?.id,
+        };
+        let kept = claude_token::keep(&id, &dir(&id).ok_or("invalid account id")?, token).inspect_err(|_| {
+            if new {
+                let _ = self.remove(&id);
+            }
+        })?;
+        self.tokens.lock().unwrap().insert(id.clone(), token.into());
+        let mut list = self.list.lock().unwrap();
+        let a = list.iter_mut().find(|a| a.id == id).ok_or_else(|| tr!("err.noAccount"))?;
+        (a.token, a.logged_in, a.expired) = (Some(now_ms()), true, None);
+        if !name.is_empty() {
+            a.name = name.into();
+        }
+        // Another token may be another login's: what the old one used says nothing of it.
+        (a.usage, a.resets, a.usage_at) = (limits.usage.clone(), limits.resets.clone(), if limits.usage.is_empty() { 0 } else { now_ms() });
+        let a = a.clone();
+        drop(list);
+        self.save();
+        Ok((a, kept))
     }
 
     /// A new, empty login. Without a name it is named after its email once logged in.
@@ -207,7 +270,7 @@ impl Accounts {
                 let _ = std::os::unix::fs::symlink(&from, d.join(item));
             }
         }
-        let a = Account { id, kind, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None };
+        let a = Account { id, kind, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None, token: None };
         self.list.lock().unwrap().push(a.clone());
         self.save();
         Ok(a)
@@ -235,7 +298,7 @@ impl Accounts {
                 a.clone()
             }
             None => {
-                let a = Account { id: crate::model::new_id(), kind: AgentKind::Acp, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: Some(url), models: None, error: None };
+                let a = Account { id: crate::model::new_id(), kind: AgentKind::Acp, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: Some(url), models: None, error: None, token: None };
                 list.push(a.clone());
                 a
             }
@@ -281,7 +344,7 @@ impl Accounts {
         if let Some(a) = self.get(id) {
             return a;
         }
-        let a = Account { id: id.into(), kind, name: String::new(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None };
+        let a = Account { id: id.into(), kind, name: String::new(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None, token: None };
         self.list.lock().unwrap().push(a.clone());
         self.save();
         a
@@ -297,6 +360,10 @@ impl Accounts {
         self.list.lock().unwrap().retain(|a| a.id != id);
         self.save();
         if let Some(d) = dir(id) {
+            if a.token.is_some() {
+                claude_token::forget(id, &d);
+                self.tokens.lock().unwrap().remove(id);
+            }
             let _ = std::fs::remove_dir_all(d);
         }
         Ok(())
@@ -318,7 +385,10 @@ impl Accounts {
         let mut list = self.list.lock().unwrap();
         let Some(a) = list.iter_mut().find(|a| a.id == id) else { return cleared };
         if &a.usage == usage && (resets.is_empty() || &a.resets == resets) {
-            return cleared;
+            // Nobody else asks for a token's: seen again, they are of now (told once a minute).
+            if a.token.is_none() || now_ms().saturating_sub(a.usage_at) < 60_000 {
+                return cleared;
+            }
         }
         a.usage = usage.clone();
         if !resets.is_empty() {
@@ -369,6 +439,10 @@ impl Accounts {
             let r = crate::servers::models(url, crate::servers::key_get(id).as_deref()).await;
             return self.server_seen(id, &r);
         }
+        // The CLI says yes to any token; whether it works is seen when it is used.
+        if a.token.is_some() {
+            return false;
+        }
         let Some((logged_in, email, plan)) = status(a.kind, id, path, claude, codex).await else { return false };
         let mut list = self.list.lock().unwrap();
         let Some(a) = list.iter_mut().find(|a| a.id == id) else { return false };
@@ -410,7 +484,7 @@ pub async fn status(kind: AgentKind, id: &str, path: &str, claude: Option<&str>,
     };
     cmd.env("PATH", path).stdin(std::process::Stdio::null()).kill_on_drop(true);
     if let Some(d) = dir(id) {
-        cmd.env(env_var(kind), d);
+        cmd.env(env_var(kind), d).env_remove(claude_token::ENV);
     }
     let out = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await.ok()?.ok()?;
     Some(match kind {
@@ -705,14 +779,38 @@ mod tests {
 
     #[test]
     fn without_a_default_login_an_agent_runs_on_one_of_its_kind() {
-        let acct = |id: &str, kind: AgentKind, logged_in: bool| Account { id: id.into(), kind, name: String::new(), email: None, plan: None, logged_in, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None };
-        let a = Accounts { list: Mutex::new(vec![acct("c1", AgentKind::Codex, true), acct("k1", AgentKind::Claude, false), acct("k2", AgentKind::Claude, true)]) };
+        let acct = |id: &str, kind: AgentKind, logged_in: bool| Account { id: id.into(), kind, name: String::new(), email: None, plan: None, logged_in, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None, token: None };
+        let a = Accounts { list: Mutex::new(vec![acct("c1", AgentKind::Codex, true), acct("k1", AgentKind::Claude, false), acct("k2", AgentKind::Claude, true)]), ..Default::default() };
         // A debate's moderator asks for none: the logged-in one, not a default that isn't there.
         assert_eq!(a.resolve(AgentKind::Claude, None), "k2");
         assert_eq!(a.resolve(AgentKind::Claude, Some("k1")), "k1");
         assert_eq!(a.resolve(AgentKind::Claude, Some("c1")), "k2", "another kind's account isn't its");
-        let d = Accounts { list: Mutex::new(vec![acct("claude-default", AgentKind::Claude, true), acct("k2", AgentKind::Claude, true)]) };
+        let d = Accounts { list: Mutex::new(vec![acct("claude-default", AgentKind::Claude, true), acct("k2", AgentKind::Claude, true)]), ..Default::default() };
         assert_eq!(d.resolve(AgentKind::Claude, None), "claude-default");
+    }
+
+    #[test]
+    fn a_token_account_runs_on_its_token_and_the_others_without() {
+        let acct = |id: &str, token: Option<u64>| Account { id: id.into(), kind: AgentKind::Claude, name: String::new(), email: None, plan: None, logged_in: true, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: None, models: None, error: None, token };
+        let a = Accounts { list: Mutex::new(vec![acct("tok1", Some(1)), acct("login1", None), acct("claude-default", None)]), tokens: Mutex::new([("tok1".to_string(), "T".to_string())].into()) };
+        let env = |id: &str| {
+            let mut c = Command::new("claude");
+            a.apply(&mut c, AgentKind::Claude, Some(id));
+            c.as_std().get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect::<BTreeMap<_, _>>()
+        };
+        let t = env("tok1");
+        assert_eq!((&t[claude_token::ENV], &t["ANTHROPIC_API_KEY"]), (&Some("T".into()), &None));
+        assert!(t["CLAUDE_CONFIG_DIR"].as_ref().unwrap().ends_with("tok1"));
+        assert_eq!(env("login1")[claude_token::ENV], None, "taken out of what it would inherit");
+        assert!(env("claude-default").is_empty(), "the CLI's own login is left as it is");
+        // Named by the human, each its own: refused before anything is kept.
+        a.list.lock().unwrap()[1].name = "work".into();
+        for (id, name) in [(None, " "), (None, "work"), (Some("tok1"), " work ")] {
+            assert!(a.save_token(id, name, "T2", &Default::default()).is_err());
+        }
+        assert_eq!((a.list().len(), a.token("tok1").as_deref()), (3, Some("T")));
+        let said = serde_json::to_string(&a.list()).unwrap();
+        assert!(!said.contains("\"T\"") && said.contains("\"token\":1"), "only when it was saved is told: {said}");
     }
 
     #[test]
