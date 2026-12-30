@@ -1,5 +1,5 @@
-//! Home's Dashboard (ui/src/Dashboard*.tsx): what the agents used, how their tools fared, what the
-//! projects' git shows, and the mistakes made. The numbers are the daemon's.
+//! Home's Dashboard (ui/src/Dashboard*.tsx): what the agents used, what they did for each
+//! other, how their tools fared and the mistakes made; and what their worktrees take, for Settings. The numbers are the daemon's.
 
 use crate::icons;
 use crate::look::{ago, avatar, date, look, now, tool, zone, Look};
@@ -90,6 +90,73 @@ pub struct Usage {
     chats: Vec<ByChat>,
     models: Vec<ByModel>,
     top: Vec<Top>,
+    team: Team,
+}
+
+/// What masters had other agents do (empty from a daemon that doesn't count it yet).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Team {
+    all: Helped,
+    /// What the masters themselves took for the questions they asked others for.
+    own: Helped,
+    sorts: Vec<BySort>,
+    agents: Vec<ByHelper>,
+    series: Vec<Bucket>,
+    list: Vec<Help>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Helped {
+    n: u64,
+    answered: u64,
+    failed: u64,
+    cancelled: u64,
+    fresh: u64,
+    cached: u64,
+    ms: u64,
+    each: Option<Each>,
+}
+
+/// What one that was answered took on average.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Each {
+    fresh: u64,
+    ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct BySort {
+    sort: String,
+    sum: Helped,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct ByHelper {
+    name: String,
+    kind: String,
+    sum: Helped,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Help {
+    at: u64,
+    panel: String,
+    msg: String,
+    open: bool,
+    from: String,
+    to: String,
+    sort: String,
+    text: String,
+    state: String,
+    fresh: u64,
+    cached: u64,
+    ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -134,19 +201,6 @@ pub struct Stats {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Commit {
-    hash: String,
-    at: u64,
-    subject: String,
-    agent: bool,
-    add: i64,
-    del: i64,
-    n: usize,
-    files: Vec<(String, i64, i64)>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
 struct Tree {
     path: String,
     branch: Option<String>,
@@ -166,22 +220,12 @@ struct Repo {
     name: String,
     git: bool,
     repo: String,
-    trunk: String,
-    commits: i64,
-    agent: i64,
-    files: i64,
-    add: i64,
-    del: i64,
-    daily: Vec<[i64; 5]>,
-    top: Vec<(String, i64, i64, i64)>,
-    recent: Vec<Commit>,
     trees: Vec<Tree>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Git {
-    days: u64,
     projects: Vec<Repo>,
 }
 
@@ -253,6 +297,8 @@ impl Default for Pick {
 
 #[derive(Default)]
 pub struct State {
+    /// When Settings' Storage was asked last.
+    trees: Option<(Instant, u64)>,
     /// What was asked last, and when.
     asked: Option<(Pick, Instant, u64)>,
     /// What was asked last is for the human, who is shown it: not the look of each minute.
@@ -263,9 +309,6 @@ pub struct State {
     kind: usize,
     open: Option<String>,
     query: String,
-    project: Option<String>,
-    metric: usize,
-    commit: Option<String>,
     model: String,
     by_agent: bool,
     group: Option<String>,
@@ -326,7 +369,7 @@ impl Slide {
 }
 
 fn tabs() -> [(&'static str, &'static str); 4] {
-    [("usage", tr!("用量")), ("tools", tr!("工具與資料")), ("project", tr!("專案活動")), ("errors", tr!("錯誤"))]
+    [("usage", tr!("用量")), ("team", tr!("協作")), ("tools", tr!("工具與資料")), ("errors", tr!("錯誤"))]
 }
 /// Below this a rate is marked.
 const LOW: f64 = 0.8;
@@ -502,11 +545,6 @@ fn pill(ui: &mut Ui<'_>, s: &str, ink: Color, bg: Color) -> Response {
     ui.row().px(8).py(1).rounded_full().bg(bg).children_with_response(|ui| drop(ui.text(s).text_size(11).text_color(ink).truncate())).1
 }
 
-fn plus_minus(ui: &mut Ui<'_>, l: Look, add: i64, del: i64) {
-    figure(ui, &format!("+{}", num(add)), l.ok);
-    figure(ui, &format!("−{}", num(del)), l.err);
-}
-
 /// A thin bar, `part` of it full.
 fn meter(ui: &mut Ui<'_>, l: Look, w: Sizing, part: f64) {
     let part = part.clamp(0.0, 1.0) as f32;
@@ -536,6 +574,8 @@ struct Stack {
 fn chart(ui: &mut Ui<'_>, l: Look, all: &[Stack], kinds: &[(String, Color)], average: bool, show: impl Fn(f64) -> String) {
     let sums: Vec<f64> = all.iter().map(|s| s.parts.iter().sum()).collect();
     let max = sums.iter().copied().fold(1.0, f64::max);
+    // A few of something: the middle line is a whole number too.
+    let max = if max < 100.0 { (max / 2.0).ceil() * 2.0 } else { max };
     const LEFT: f32 = 40.0;
     const TOP: f32 = 8.0;
     const LOW: f32 = 20.0;
@@ -607,6 +647,52 @@ fn chart(ui: &mut Ui<'_>, l: Look, all: &[Stack], kinds: &[(String, Color)], ave
             ui.text(tr!("{}：{what}", all[i].at)).text_size(11.5).text_color(l.fg2);
         }
     });
+}
+
+/// The kinds of agents in the charts, by the colours the usage has them in.
+const KINDS: [(&str, &str); 3] = [("claude", "Claude"), ("codex", "Codex"), ("acp", "")];
+
+fn helper(kind: &str, l: Look) -> Color {
+    match kind {
+        "claude" => l.accent,
+        "codex" => Color::hex(TEAL),
+        _ => Color::hex(BLUE),
+    }
+}
+
+/// What one time of help took on average, by who gave it: the least first.
+fn each_time(ui: &mut Ui<'_>, l: Look, agents: &[ByHelper]) {
+    let ink = ui.theme().foreground;
+    let mut all: Vec<(&ByHelper, &Each)> = agents.iter().filter_map(|x| Some((x, x.sum.each.as_ref()?))).collect();
+    all.sort_by_key(|x| x.1.fresh);
+    all.truncate(7);
+    if all.is_empty() {
+        return nothing(ui, l, tr!("還沒有回覆過的"));
+    }
+    let most = |f: fn(&Each) -> u64| all.iter().map(|x| f(x.1)).max().unwrap_or(1).max(1) as f32;
+    let (fresh, ms) = (most(|x| x.fresh), most(|x| x.ms));
+    let cols: [Col; 3] = [("agent", 104.0, false), ("tokens", 0.0, false), (tr!("耗時"), 118.0, false)];
+    heads(ui, l, &cols);
+    for (x, e) in all {
+        ui.key((&x.name, &x.kind), |ui| {
+            let c = helper(&x.kind, l);
+            line(ui, l, &cols, false, |ui, i| match i {
+                0 => {
+                    avatar(ui, &x.kind, 14);
+                    ui.text(format_args!("@{}", or(&x.name, "agent"))).text_size(12.5).text_color(ink).truncate();
+                    ui.text(format_args!("×{}", x.sum.answered)).text_size(11.5).text_color(l.dim);
+                }
+                1 => {
+                    bar(ui, (e.fresh as f32 / fresh * 84.0).max(2.0), 8.0, c);
+                    figure(ui, &tokens(e.fresh), ink);
+                }
+                _ => {
+                    bar(ui, (e.ms as f32 / ms * 48.0).max(2.0), 8.0, c.alpha(0.55));
+                    figure(ui, &crate::chat::took(e.ms / 1000 * 1000), ink);
+                }
+            });
+        });
+    }
 }
 
 /// Small bars, each day's.
@@ -740,6 +826,10 @@ impl Window {
         if pick.session.as_ref().is_some_and(|s| self.model.theme.is_some() && !self.model.projects.iter().any(|p| p.id == *s)) {
             pick.session = None;
         }
+        // One kept from before may be there no more.
+        if tabs().iter().all(|t| t.0 != pick.tab) {
+            pick.tab = "usage".into();
+        }
         // Asked again with each new pick, and every minute while it is on screen.
         const EVERY: Duration = Duration::from_secs(60);
         let fresh = self.dash.asked.as_ref().is_some_and(|(p, at, _)| *p == pick && at.elapsed() < EVERY);
@@ -752,7 +842,6 @@ impl Window {
             let usage = json!({ "t": "usage_report", "days": pick.days, "session": pick.session, "tz": tz });
             match pick.tab.as_str() {
                 "tools" => self.send(json!({ "t": "stats_report", "days": pick.days, "session": pick.session, "tz": tz, "runs": pick.runs })),
-                "project" => self.send(json!({ "t": "git_report", "days": pick.days, "tz": tz })),
                 "errors" => {
                     self.send(json!({ "t": "memory_stats", "project": pick.session }));
                     // Its turns: how many mistakes to a hundred.
@@ -767,7 +856,6 @@ impl Window {
         let r = &self.model.reports;
         let came = match pick.tab.as_str() {
             "tools" => r.stats.as_ref().map(|x| x.0),
-            "project" => r.git.as_ref().map(|x| x.0),
             "errors" => r.mistakes.as_ref().map(|x| x.0),
             _ => r.usage.as_ref().map(|x| x.0),
         };
@@ -845,13 +933,6 @@ impl Window {
                         }
                         None => bones(ui, l, waiting),
                     },
-                    "project" => match self.model.reports.git.take_if(|(_, g)| g.days == pick.days) {
-                        Some((at, g)) => {
-                            self.git_tab(ui, l, &g, pick.session.as_deref());
-                            self.model.reports.git = Some((at, g));
-                        }
-                        None => bones(ui, l, waiting),
-                    },
                     "errors" => match self.model.reports.mistakes.take_if(|(_, m)| m.project == pick.session) {
                         Some((at, m)) => {
                             self.errors_tab(ui, l, &m, &pick);
@@ -861,7 +942,11 @@ impl Window {
                     },
                     _ => match self.model.reports.usage.take_if(|(_, u)| u.days == pick.days && u.session == pick.session) {
                         Some((at, u)) => {
-                            self.usage_tab(ui, l, &u);
+                            if pick.tab == "team" {
+                                self.team_tab(ui, l, &u.team, u.bucket == "hour");
+                            } else {
+                                self.usage_tab(ui, l, &u);
+                            }
                             self.model.reports.usage = Some((at, u));
                         }
                         None => bones(ui, l, waiting),
@@ -996,6 +1081,116 @@ impl Window {
                 }
             });
         });
+    }
+
+    /// What masters had others do: how often, how it ended, how long they were at it, what it took.
+    fn team_tab(&mut self, ui: &mut Ui<'_>, l: Look, t: &Team, hours: bool) {
+        let ink = ui.theme().foreground;
+        if t.all.n == 0 {
+            ui.column().w_fill().pt(8).gap(6).items_center().children(|ui| {
+                ui.icon(icons::USAGE).size(30).text_color(l.dim);
+                ui.text(tr!("這段時間沒有協作")).text_size(15).font_semibold();
+                ui.text(tr!("在群聊裡設一位 master，它找其他 agent 幫忙時，會記在這裡。")).text_size(13).text_color(l.dim);
+            });
+            return;
+        }
+        let a = &t.all;
+        let dim = |s: String| (s, l.dim);
+        let took = |ms: u64| crate::chat::took(ms / 1000 * 1000);
+        let mut ended = vec![dim(tr!("{} 次有回覆", a.answered))];
+        if a.failed > 0 {
+            ended.push((tr!("· {} 次失敗", a.failed), l.err));
+        }
+        if a.cancelled > 0 {
+            ended.push(dim(tr!("· {} 次取消", a.cancelled)));
+        }
+        let read = |x: &Helped| dim(tr!("另重讀 {}", tokens(x.cached)));
+        kpis(ui, l, vec![
+            Kpi { name: tr!("協作次數").into(), big: num(a.n as i64), n: Some((a.n as f64, |v| num(v.round() as i64))), ink: None, under: ended },
+            Kpi { name: tr!("幫忙的時間").into(), big: took(a.ms), n: None, ink: None, under: vec![dim(tr!("平均 {}", took(a.ms / a.n)))] },
+            Kpi { name: tr!("幫忙用的 tokens").into(), big: tokens(a.fresh), n: Some((a.fresh as f64, |v| tokens(v.round() as u64))), ink: None, under: vec![read(a)] },
+            Kpi { name: tr!("Master 自己用的 tokens").into(), big: tokens(t.own.fresh), n: Some((t.own.fresh as f64, |v| tokens(v.round() as u64))), ink: None, under: vec![read(&t.own), dim(format!("· {}", took(t.own.ms)))] },
+        ], None);
+        {
+            beside(ui, 700.0, |ui, wide| {
+                card(ui, l, part(wide, 0.55), if hours { tr!("每小時協作次數") } else { tr!("每日協作次數") }, "", |ui| {
+                    let kinds: Vec<_> = KINDS.into_iter().filter(|k| k.0 != "acp" || t.series.iter().any(|b| b.by.contains_key("acp"))).collect();
+                    let all: Vec<Stack> = t.series.iter().map(|b| Stack { at: moment(b.at, hours), parts: kinds.iter().map(|k| b.by.get(k.0).copied().unwrap_or(0) as f64).collect() }).collect();
+                    chart(ui, l, &all, &kinds.iter().map(|k| (if k.0 == "acp" { tr!("其他").into() } else { k.1.into() }, helper(k.0, l))).collect::<Vec<_>>(), false, |v| num(v.round() as i64));
+                });
+                card(ui, l, if wide { Sizing::FILL } else { part(false, 1.0) }, tr!("每次幫忙平均花多少"), tr!("只算有回覆的，越上面越省"), |ui| each_time(ui, l, &t.agents));
+            });
+        }
+        let most = |all: &mut dyn Iterator<Item = u64>| all.max().unwrap_or(1).max(1) as f32;
+        let (sorts, agents) = (most(&mut t.sorts.iter().map(|x| x.sum.n)), most(&mut t.agents.iter().map(|x| x.sum.n)));
+        let sums = |name: &'static str| -> [Col; 5] { [(name, 0.0, false), (tr!("次數"), 40.0, true), (tr!("失敗"), 40.0, true), (tr!("耗時"), 68.0, true), ("tokens", 54.0, true)] };
+        let sum = |ui: &mut Ui<'_>, i: usize, x: &Helped| match i {
+            1 => figure(ui, &x.n.to_string(), ink),
+            2 => figure(ui, &x.failed.to_string(), if x.failed > 0 { l.err } else { l.dim }),
+            3 => figure(ui, &took(x.ms), ink),
+            _ => figure(ui, &tokens(x.fresh), ink),
+        };
+        beside(ui, 900.0, |ui, wide| {
+            card(ui, l, part(wide, 0.494), tr!("依事情"), "", |ui| {
+                let cols = sums(tr!("事情"));
+                heads(ui, l, &cols);
+                for x in &t.sorts {
+                    ui.key(&x.sort, |ui| {
+                        line(ui, l, &cols, false, |ui, i| match i {
+                            0 => {
+                                ui.row().w(70).children(|ui| word(ui, sort(&x.sort), if x.sort.is_empty() { l.dim } else { ink }));
+                                bar(ui, x.sum.n as f32 / sorts * 48.0, 6.0, l.line_strong);
+                            }
+                            _ => sum(ui, i, &x.sum),
+                        });
+                    });
+                }
+            });
+            card(ui, l, if wide { Sizing::FILL } else { part(false, 1.0) }, tr!("依幫忙的 agent"), "", |ui| {
+                let cols = sums("agent");
+                heads(ui, l, &cols);
+                for x in &t.agents {
+                    ui.key((&x.name, &x.kind), |ui| {
+                        line(ui, l, &cols, false, |ui, i| match i {
+                            0 => {
+                                avatar(ui, &x.kind, 14);
+                                ui.row().w(70).children(|ui| word(ui, &if x.name.is_empty() { "agent".into() } else { format!("@{}", x.name) }, ink));
+                                bar(ui, x.sum.n as f32 / agents * 32.0, 6.0, helper(&x.kind, l));
+                            }
+                            _ => sum(ui, i, &x.sum),
+                        });
+                    });
+                }
+            });
+        });
+        card(ui, l, Sizing::FILL, tr!("每一次"), tr!("點一列，打開那個群聊"), |ui| {
+            let cols: [Col; 8] = [(tr!("什麼事"), 0.0, false), (tr!("誰找誰"), 150.0, false), (tr!("分類"), 64.0, false), (tr!("結果"), 60.0, false), (tr!("耗時"), 64.0, true), ("tokens", 54.0, true), (tr!("重讀"), 54.0, true), (tr!("何時"), 84.0, false)];
+            heads(ui, l, &cols);
+            for x in &t.list {
+                ui.key(&x.msg, |ui| {
+                    let (ink, dim) = if x.open { (ink, l.dim) } else { (ink.alpha(0.55), l.dim.alpha(0.55)) };
+                    let (state, c) = match x.state.as_str() {
+                        "answered" => (tr!("已回答"), dim),
+                        "cancelled" => (tr!("已取消"), dim),
+                        "failed" => (tr!("沒有回答"), l.err),
+                        "waiting" => (tr!("排隊中"), dim),
+                        _ => (tr!("回答中"), ink),
+                    };
+                    let r = line(ui, l, &cols, false, |ui, i| match i {
+                        0 => word(ui, &x.text, ink),
+                        1 => word(ui, &format!("@{} → @{}", or(&x.from, "agent"), or(&x.to, "agent")), ink),
+                        2 => word(ui, sort(&x.sort), dim),
+                        3 => word(ui, state, c),
+                        4 => figure(ui, &if x.ms > 0 { took(x.ms) } else { "—".into() }, ink),
+                        5 => figure(ui, &tokens(x.fresh), ink),
+                        6 => figure(ui, &tokens(x.cached), dim),
+                        _ => word(ui, &ago(x.at), dim),
+                    });
+                    self.to_chat(&r, &x.panel, x.open);
+                });
+            }
+        });
+        note(ui, l, tr!("時間只算 agent 實際在做的，不含排隊。tokens 是新讀和寫出的；「重讀」是每一步重送的舊對話，單價便宜很多。Master 那格是它自己為這些問題用的，含它自己動手做的部分。分類由 master 找人時選，更新前的紀錄沒有。最多列最近 50 次。"));
     }
 
     /// A row pressed opens its chat, unless that is closed.
@@ -1208,151 +1403,40 @@ impl Window {
         });
     }
 
-    fn git_tab(&mut self, ui: &mut Ui<'_>, l: Look, g: &Git, session: Option<&str>) {
-        let ink = ui.theme().foreground;
-        let all: Vec<&Repo> = g.projects.iter().filter(|p| session.is_none_or(|s| p.id == s)).collect();
-        let repos: Vec<&Repo> = all.iter().copied().filter(|p| p.git).collect();
-        let sum = |f: fn(&Repo) -> i64| repos.iter().map(|p| f(p)).sum::<i64>();
-        let trees: Vec<(&Repo, &Tree)> = repos.iter().flat_map(|p| p.trees.iter().map(move |t| (*p, t))).collect();
-        let free: Vec<_> = trees.iter().filter(|t| t.1.state == "free").copied().collect();
-        let bytes = |t: &[(&Repo, &Tree)]| size(t.iter().map(|t| t.1.bytes).sum());
-        let (commits, agent, add, del) = (sum(|p| p.commits), sum(|p| p.agent), sum(|p| p.add), sum(|p| p.del));
-        kpis(ui, l, vec![
-            Kpi { name: "Commit".into(), big: num(commits), n: Some((commits as f64, |v| num(v.round() as i64))), ink: None, under: vec![(tr!("agent {} · 你 {}", num(agent), num(commits - agent)), l.dim)] },
-            Kpi { name: tr!("改動檔案").into(), big: num(sum(|p| p.files)), n: Some((sum(|p| p.files) as f64, |v| num(v.round() as i64))), ink: None, under: vec![(tr!("{} 個專案", repos.len()), l.dim)] },
-            Kpi { name: tr!("改動行數").into(), big: format!("+{}", num(add)), n: Some((add as f64, |v| format!("+{}", num(v.round() as i64)))), ink: Some(l.ok), under: vec![(format!("−{}", num(del)), l.err), (tr!("· 淨增 {}", num(add - del)), l.dim)] },
-            Kpi { name: "Worktree".into(), big: bytes(&trees), n: None, ink: None, under: vec![(tr!("可釋放 {}（{}/{} 個）", bytes(&free), free.len(), trees.len()), if free.is_empty() { l.dim } else { l.ok })] },
-        ], None);
-        card(ui, l, Sizing::FILL, "", "", |ui| {
-            let cols: [Col; 6] = [(tr!("one§專案"), 0.0, false), ("Commit", 60.0, true), (tr!("agent 佔"), 60.0, true), (tr!("col§改動檔案"), 64.0, true), (tr!("改動行數"), 150.0, true), ("Worktree", 110.0, true)];
-            heads(ui, l, &cols);
-            for p in &all {
-                ui.key(&p.id, |ui| {
-                    let open = p.git && (session.is_some() || self.dash.project.as_ref() == Some(&p.id));
-                    let r = line(ui, l, &cols, open, |ui, i| match i {
-                        0 => {
-                            if p.git {
-                                ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
-                            }
-                            word(ui, &p.name, if p.git { ink } else { ink.alpha(0.55) });
-                            if !p.trunk.is_empty() {
-                                ui.text(format_args!("⎇ {}", p.trunk)).text_size(11).text_color(l.dim);
-                            }
-                        }
-                        5 if !p.git => word(ui, tr!("沒有 git"), l.dim),
-                        _ if !p.git => {}
-                        1 => figure(ui, &num(p.commits), ink),
-                        2 => figure(ui, &if p.commits > 0 { pct(Some(p.agent as f64 / p.commits as f64)) } else { "—".into() }, ink),
-                        3 => figure(ui, &num(p.files), ink),
-                        4 => plus_minus(ui, l, p.add, p.del),
-                        _ => figure(ui, &if p.trees.is_empty() { "—".into() } else { format!("{} · {}", p.trees.len(), size(p.trees.iter().map(|t| t.bytes).sum())) }, ink),
-                    });
-                    if p.git && session.is_none() && r.clicked() {
-                        self.dash.project = if open { None } else { Some(p.id.clone()) };
-                        self.dash.commit = None;
-                    }
-                    if open {
-                        ui.column().w_fill().px(14).py(10).bg(l.lit(0.25)).children(|ui| self.repo(ui, l, p));
-                    }
-                });
+    /// Settings: what the projects' worktrees take, and letting go of it.
+    pub fn storage(&mut self, ui: &mut Ui<'_>, l: Look) {
+        // Asked as the page opens, and every minute while it is open.
+        const EVERY: Duration = Duration::from_secs(60);
+        let seen = ui.local_mut("seen", || false, |s| std::mem::replace(s, true));
+        let mut ask = !seen || self.dash.trees.is_none_or(|(at, _)| at.elapsed() >= EVERY);
+        let came = self.model.reports.git.as_ref().map(|x| x.0);
+        let waiting = self.dash.trees.is_some_and(|(at, ms)| came.is_none_or(|c| c < ms) && at.elapsed() < Duration::from_secs(20));
+        ui.row().w_fill().items_center().children(|ui| {
+            ui.text(tr!("agent 在自己的 worktree（專案的副本）裡工作，做完會留在硬碟上。")).text_size(12.5).text_color(l.dim).w_fill();
+            ask |= reload(ui, tr!("重新整理"), waiting);
+        });
+        if ask {
+            let at = *self.dash.trees.insert((Instant::now(), now()));
+            self.send(json!({ "t": "git_report", "days": 1, "tz": zone() }));
+            ui.request_repaint_after(EVERY.saturating_sub(at.0.elapsed()));
+        }
+        match self.model.reports.git.take() {
+            Some((at, g)) => {
+                let repos: Vec<&Repo> = g.projects.iter().filter(|p| p.git).collect();
+                let trees: Vec<(&Repo, &Tree)> = repos.iter().flat_map(|p| p.trees.iter().map(move |t| (*p, t))).collect();
+                let free: Vec<_> = trees.iter().filter(|t| t.1.state == "free").copied().collect();
+                self.trees(ui, l, &trees, &free, repos.len() > 1);
+                self.model.reports.git = Some((at, g));
             }
-        });
-        self.trees(ui, l, &trees, &free, repos.len() > 1, g.days);
-        note(ui, l, tr!("commit 以 .git 裡現在找得到的為準：squash 或 rebase 後只算留下來的，已併進主線的分支不重算。有 Co-Authored-By: Claude／Codex 的算 agent。worktree 大小在背景估算，十分鐘更新一次。"));
-    }
-
-    /// One project: each day, the files changed most, its latest commits.
-    fn repo(&mut self, ui: &mut Ui<'_>, l: Look, p: &Repo) {
-        let ink = ui.theme().foreground;
-        beside(ui, 620.0, |ui, wide| {
-            ui.column().w(part(wide, 0.5)).gap(4).children(|ui| {
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.text(tr!("每天")).text_size(11.5).text_color(l.dim);
-                    ui.spacer();
-                    segments(ui, l, &["commit", tr!("行數"), tr!("many§檔案")], &mut self.dash.metric);
-                });
-                let blue = Color::hex(BLUE);
-                let (legend, f): (Vec<(&str, Color)>, fn(&[i64; 5]) -> Vec<i64>) = match self.dash.metric {
-                    0 => (vec![("agent", l.accent), (tr!("你"), blue)], |d| vec![d[1], d[0] - d[1]]),
-                    1 => (vec![(tr!("新增行"), l.ok), (tr!("刪除行"), l.err)], |d| vec![d[2], d[3]]),
-                    _ => (vec![(tr!("many§檔案"), l.line_strong)], |d| vec![d[4]]),
-                };
-                let days: Vec<_> = p.daily.iter().map(|d| f(d).into_iter().zip(&legend).map(|(v, k)| (v.max(0) as f64, k.1)).collect()).collect();
-                spark(ui, 74.0, &days);
-                ui.row().gap(12).children(|ui| {
-                    for (name, c) in &legend {
-                        ui.key(name, |ui| {
-                            ui.row().gap(5).items_center().children(|ui| {
-                                ui.column().size(9, 9).rounded(2).bg(*c).children(|_| {});
-                                ui.text(name).text_size(11.5).text_color(l.dim);
-                            });
-                        });
-                    }
-                });
-            });
-            ui.column().w(Sizing::FILL).children(|ui| {
-                sub(ui, l, tr!("最常改的檔案"));
-                if p.top.is_empty() {
-                    ui.text("—").text_color(l.dim);
-                }
-                for (f, n, a, d) in &p.top {
-                    ui.key(f, |ui| {
-                        ui.row().w_fill().h(22).gap(10).items_center().children(|ui| {
-                            ui.text(f).mono().text_size(11.5).truncate().w_fill();
-                            ui.text(tr!("{n} 次")).text_size(12).text_color(l.dim);
-                            plus_minus(ui, l, *a, *d);
-                        });
-                    });
-                }
-            });
-        });
-        sub(ui, l, tr!("最近的 commit"));
-        if p.recent.is_empty() {
-            ui.text(tr!("這段時間沒有 commit")).text_size(12.5).text_color(l.dim);
+            None => bones(ui, l, waiting),
         }
-        const COLS: [Col; 5] = [("", 0.0, false), ("", 52.0, false), ("", 70.0, true), ("", 130.0, true), ("", 80.0, true)];
-        for c in &p.recent {
-            ui.key(&c.hash, |ui| {
-                let open = self.dash.commit.as_ref() == Some(&c.hash);
-                let r = line(ui, l, &COLS, open, |ui, i| match i {
-                    0 => {
-                        figure(ui, &c.hash, l.dim);
-                        word(ui, &c.subject, ink);
-                    }
-                    1 => {
-                        let (name, c) = if c.agent { ("agent", l.accent) } else { (tr!("你"), Color::hex(BLUE)) };
-                        pill(ui, name, c, c.alpha(0.15));
-                    }
-                    2 => figure(ui, &tr!("{} 檔", c.n), ink),
-                    3 => plus_minus(ui, l, c.add, c.del),
-                    _ => word(ui, &ago(c.at), l.dim),
-                });
-                if r.clicked() {
-                    self.dash.commit = if open { None } else { Some(c.hash.clone()) };
-                }
-                if open {
-                    ui.column().w_fill().pl(22).pr(98).py(4).gap(3).children(|ui| {
-                        for (f, a, d) in &c.files {
-                            ui.key(f, |ui| {
-                                ui.row().w_fill().gap(8).children(|ui| {
-                                    ui.text(f).mono().text_size(11.5).truncate().w_fill();
-                                    plus_minus(ui, l, *a, *d);
-                                });
-                            });
-                        }
-                        if c.n > c.files.len() {
-                            ui.text(tr!("另外 {} 個檔案", c.n - c.files.len())).text_size(11.5).text_color(l.dim);
-                        }
-                    });
-                }
-            });
-        }
+        note(ui, l, tr!("可釋放：超過 7 天沒用，而且沒有未提交的改動、機密或資料檔。釋放只刪資料夾，分支會留著。大小在背景估算，十分鐘更新一次。"));
     }
 
     /// Every project's worktrees: how big, when last used, and whether each can be let go of.
-    fn trees(&mut self, ui: &mut Ui<'_>, l: Look, all: &[(&Repo, &Tree)], free: &[(&Repo, &Tree)], many: bool, days: u64) {
+    fn trees(&mut self, ui: &mut Ui<'_>, l: Look, all: &[(&Repo, &Tree)], free: &[(&Repo, &Tree)], many: bool) {
         let ink = ui.theme().foreground;
-        let again = json!({ "t": "git_report", "days": days, "tz": zone() });
+        let again = json!({ "t": "git_report", "days": 1, "tz": zone() });
         let one = |t: &str, (p, x): &(&Repo, &Tree)| json!({ "t": t, "repo": p.repo, "path": x.path });
         let and = |mut list: Vec<Value>| {
             list.push(again.clone());
@@ -1402,7 +1486,7 @@ impl Window {
                 ui.text(tr!("沒有其他 worktree")).text_size(12.5).text_color(l.dim);
                 return;
             }
-            let cols: [Col; 7] = [(tr!("資料夾 / 分支"), 0.0, false), (tr!("最後使用"), 82.0, true), (tr!("大小"), 60.0, true), (tr!("編譯產物"), 104.0, true), (tr!("已併進主線"), 66.0, false), (tr!("狀態"), 128.0, false), ("", 104.0, true)];
+            let cols: [Col; 5] = [(tr!("資料夾 / 分支"), 0.0, false), (tr!("大小"), 56.0, true), (tr!("編譯產物"), 104.0, true), (tr!("狀態"), 104.0, false), ("", 96.0, true)];
             heads(ui, l, &cols);
             for t in &rows {
                 let (p, x) = *t;
@@ -1410,15 +1494,21 @@ impl Window {
                     cells(ui, l, &cols, (46.0, false, true), |ui, i| match i {
                         0 => {
                             ui.column().w_fill().gap(1).children(|ui| {
-                                ui.text(&x.path).mono().text_size(11.5).truncate().w_fill();
+                                // Its own name: the folders it is in are the same for all. Whole where it is asked about.
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text(x.path.rsplit(['/', '\\']).next().unwrap_or(&x.path)).mono().text_size(11.5).truncate();
+                                    if x.used > 0 {
+                                        ui.text(ago(x.used)).text_size(11.5).text_color(l.dim);
+                                    }
+                                });
                                 let branch = x.branch.clone().unwrap_or_else(|| tr!("沒有分支（{}），釋放時會先建一個", x.head));
                                 let of = if many { format!("{} · ", p.name) } else { String::new() };
-                                ui.text(format_args!("{of}⎇ {branch}")).text_size(12).text_color(l.dim).truncate().w_fill();
+                                let merged = if x.merged == Some(true) { tr!(" · 已併進主線") } else { "" };
+                                ui.text(format_args!("{of}⎇ {branch}{merged}")).text_size(12).text_color(l.dim).truncate().w_fill();
                             });
                         }
-                        1 => word(ui, &if x.used > 0 { ago(x.used) } else { "—".into() }, ink),
-                        2 => figure(ui, &size(x.bytes), ink),
-                        3 => {
+                        1 => figure(ui, &size(x.bytes), ink),
+                        2 => {
                             figure(ui, &size(x.build), ink);
                             if can_clean(x) && button(ui, tr!("清掉"), true) {
                                 self.acts.push(Act::Sure {
@@ -1429,8 +1519,7 @@ impl Window {
                                 });
                             }
                         }
-                        4 => word(ui, match x.merged { None => "—", Some(true) => tr!("是"), Some(false) => tr!("否") }, l.dim),
-                        5 => {
+                        3 => {
                             let (name, c) = match x.state.as_str() {
                                 "free" => (tr!("可釋放"), l.ok),
                                 "young" => (tr!("閒置未滿 7 天"), l.dim),
@@ -1739,6 +1828,17 @@ fn kinds<'a>(ms: &[&'a Mistake]) -> (Vec<(&'a str, usize)>, usize) {
 fn after_lessons<'a>(ms: &[&Mistake], lessons: &[&'a Lesson]) -> Vec<(&'a Lesson, usize)> {
     let again = |x: &Lesson| ms.iter().filter(|m| m.group == x.group && m.category == x.category && m.at > x.at && m.lesson != x.id && m.project == x.project).count();
     lessons.iter().map(|x| (*x, again(x))).filter(|x| x.1 > 0).collect()
+}
+
+/// What sort of help was asked for (the daemon's agents/master.rs, SORTS).
+fn sort(s: &str) -> &'static str {
+    match s {
+        "check" => tr!("檢查"),
+        "discuss" => tr!("討論"),
+        "make" => tr!("做東西"),
+        "look" => tr!("查資料"),
+        _ => tr!("未分類"),
+    }
 }
 
 fn fault(c: &str) -> &'static str {

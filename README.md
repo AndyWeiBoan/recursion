@@ -86,7 +86,7 @@ Ask agents to vote on a specific choice. Read each reason before you make the ca
 
 ## Your workspace
 
-Switch themes, follow the system appearance or keep terminals dark. Check usage and project activity in **Dashboard**.
+Switch themes, follow the system appearance or keep terminals dark. Check usage, and how agents work together, in **Dashboard**.
 
 - **Split the window** to keep a terminal, a browser or another chat beside the conversation.
 - **See what an agent changed.** A turn that touched files ends with a card. Open it to compare each file before and after.

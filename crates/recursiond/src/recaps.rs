@@ -235,6 +235,11 @@ pub fn dir(project: &str) -> PathBuf {
     crate::home().join("recaps").join(project)
 }
 
+/// Where a recap's messages are, whole.
+pub fn file(project: &str, id: u64) -> PathBuf {
+    dir(project).join(format!("{id}.jsonl.zst"))
+}
+
 /// A project's recaps, oldest first.
 pub fn index(project: &str) -> Vec<Recap> {
     std::fs::read_to_string(dir(project).join("index.jsonl"))
@@ -493,16 +498,20 @@ pub fn threads(project: &str, id: u64) -> Vec<Thread> {
     std::fs::read(dir(project).join(format!("{id}.threads.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// A recap's messages from its file, not kept in memory.
+pub fn read(project: &str, id: u64) -> Result<Vec<Message>, String> {
+    let raw = std::fs::read(file(project, id)).map_err(|e| format!("recap {id}: {e}"))?;
+    let text = zstd::decode_all(&raw[..]).map_err(|e| format!("recap {id}: {e}"))?;
+    Ok(String::from_utf8_lossy(&text).lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+}
+
 pub fn messages(project: &str, id: u64) -> Result<Arc<Vec<Message>>, String> {
     let cache = cache();
     let key = (project.to_string(), id);
     if let Some((_, m)) = cache.lock().unwrap().iter().find(|(k, _)| *k == key) {
         return Ok(m.clone());
     }
-    let raw = std::fs::read(dir(project).join(format!("{id}.jsonl.zst"))).map_err(|e| format!("recap {id}: {e}"))?;
-    let text = zstd::decode_all(&raw[..]).map_err(|e| format!("recap {id}: {e}"))?;
-    let msgs: Vec<Message> = String::from_utf8_lossy(&text).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let msgs = Arc::new(msgs);
+    let msgs = Arc::new(read(project, id)?);
     let mut c = cache.lock().unwrap();
     c.insert(0, (key, msgs.clone()));
     c.truncate(4);

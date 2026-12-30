@@ -20,11 +20,12 @@ pub enum Page {
     Extras,
     Spells,
     Remote,
+    Storage,
     Keys,
     About,
 }
 
-fn pages() -> [(Page, &'static str, Icon); 8] {
+fn pages() -> [(Page, &'static str, Icon); 9] {
     [
     (Page::General, tr!("一般"), icons::SETTINGS),
     (Page::Agents, "Agents", icons::AGENTS),
@@ -32,6 +33,7 @@ fn pages() -> [(Page, &'static str, Icon); 8] {
     (Page::Extras, tr!("擴充功能"), icons::PLUG),
     (Page::Spells, tr!("咒語"), icons::ASKS),
     (Page::Remote, tr!("遠端主機"), icons::CONN),
+    (Page::Storage, tr!("儲存空間"), icons::FOLDER),
     (Page::Keys, tr!("快捷鍵"), icons::KEYBOARD),
     (Page::About, tr!("軟體資訊"), icons::INFO),
 ]
@@ -411,6 +413,7 @@ impl Window {
                             Page::Agents => self.agent_tools(ui, l),
                             Page::Accounts => self.accounts(ui, l),
                             Page::Spells => self.spells(ui, l),
+                            Page::Storage => self.storage(ui, l),
                             Page::Keys => keys(ui, l),
                             Page::About => self.about(ui, l),
                             Page::Extras => self.resources(ui, l),
