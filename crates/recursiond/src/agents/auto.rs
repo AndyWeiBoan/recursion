@@ -295,7 +295,15 @@ impl Hub {
                 let holding = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting)).filter_map(|t| t.worker.clone());
                 members.iter().filter(|m| m.status != MemberStatus::Idle).map(|m| m.id.clone()).chain(holding).collect()
             });
-            let health = |m: &Member| self.health(m);
+            // Those passed over only for their context, and how that was said.
+            let full = std::cell::RefCell::new(Vec::<(String, String, f64)>::new());
+            let health = |m: &Member| {
+                let (why, used, ctx) = self.health(m);
+                if let Some(w) = why.as_ref().filter(|w| **w == skip_context(m, ctx)) {
+                    full.borrow_mut().push((m.id.clone(), w.clone(), ctx));
+                }
+                (why, used, ctx)
+            };
             let roles = crate::roles::list(project.store());
             // A run's own agents: how many more may work at once, its own limit and every chat's
             // together. Only those working count (and those on their way): one done with its step
@@ -376,6 +384,10 @@ impl Hub {
                 let held = l.auto.as_ref().map(|a| a.why.clone()).filter(|w| !w.is_empty() && lines.iter().any(|(_, t)| t == w));
                 Some((wakes, lines, scripts, changed, held, lead.filter(|_| proj && l.from.is_none())))
             }) else { continue };
+            // A task waits for one with its context full: that one makes room now, being idle, and
+            // is looked at again once it has.
+            let waits = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan).and_then(|l| l.auto.as_ref()).map(|a| a.said.clone())).unwrap_or_default();
+            let roomless = full.into_inner().into_iter().filter(|(_, w, _)| waits.iter().any(|s| s.contains(w.as_str()))).collect();
             for a in std::mem::take(&mut pool.adds) {
                 self.add_run_agent(panel, &plan, a);
             }
@@ -424,6 +436,7 @@ impl Hub {
                 }
                 self.run_line(panel, &plan, task, text);
             }
+            self.make_room(panel, &plan, roomless, &cwd);
             for w in wakes {
                 let alias = members.iter().find(|m| m.id == w.member).map(|m| m.alias.clone()).unwrap_or_default();
                 let name = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan).map(|l| l.name.clone())).unwrap_or_default();
@@ -432,6 +445,31 @@ impl Hub {
                 self.queue_round(panel, Some(vec![w.member]), cwd.clone(), Some((m.id, m.seq)));
             }
         }
+    }
+
+    /// Of those with their context full that a plan waits for, the least full compacts (it costs a
+    /// little of its quota): once, until it has had another turn. If it can't, or is as full after,
+    /// the plan waits, and a master hears of it (stuck.rs).
+    fn make_room(self: &Arc<Self>, panel: &str, plan: &str, mut full: Vec<(String, String, f64)>, cwd: &str) {
+        full.sort_by(|a, b| a.2.total_cmp(&b.2));
+        if full.iter().any(|(m, ..)| self.is_compacting(panel, m)) {
+            return;
+        }
+        let ready = full.into_iter().find_map(|(m, _, ctx)| {
+            let turn = self.rt(panel, |r| {
+                let turn = r.turns_started.get(&m).copied().unwrap_or(0);
+                (!r.round_for(&m) && r.made_room.get(&m) != Some(&turn)).then_some(turn)
+            })?;
+            // (It just got something to do: looked at again when it is through.)
+            let who = self.compact_begin(panel, &m, cwd).ok()?;
+            self.rt(panel, |r| r.made_room.insert(m, turn));
+            Some((who, ctx))
+        });
+        let Some((who, ctx)) = ready else { return };
+        let name = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan).map(|l| l.name.clone())).unwrap_or_default();
+        self.run_line(panel, plan, None, tr!("auto.makeRoom", plan = name, alias = who.alias, pct = (ctx * 100.0).round() as u64));
+        let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd.to_string());
+        tokio::spawn(async move { hub.compact_run(&panel, &who, cwd).await });
     }
 
     /// Why a member can't be woken now (None: it can), and how much quota and context it has used.
@@ -448,7 +486,7 @@ impl Hub {
             Some(a) if a.usage_at > 0 && now_ms().saturating_sub(a.usage_at) > lim.stale_min as u64 * 60_000 && (used * 100.0 + 10.0 >= lim.five_hour as f64 || week * 100.0 + 10.0 >= lim.week as f64) => Some(tr!("auto.skip.unknown", alias = m.alias)),
             _ if used * 100.0 >= lim.five_hour as f64 => Some(tr!("auto.skip.quota", alias = m.alias, pct = (used * 100.0).round() as u64, limit = lim.five_hour)),
             _ if week * 100.0 >= lim.week as f64 => Some(tr!("auto.skip.week", alias = m.alias, pct = (week * 100.0).round() as u64)),
-            _ if ctx * 100.0 >= lim.context as f64 => Some(tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)),
+            _ if ctx * 100.0 >= lim.context as f64 => Some(skip_context(m, ctx)),
             _ => None,
         };
         (why, used, ctx)
@@ -1546,6 +1584,10 @@ impl Hub {
 
 /// Commands the human allowed as checks, per project folder: kept with Recursion, not in the
 /// project (a cloned repository can't allow its own).
+fn skip_context(m: &Member, ctx: f64) -> String {
+    tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)
+}
+
 fn allowed_path() -> std::path::PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join(format!("recursiond-test-checks-{}.json", std::process::id()));
@@ -3137,5 +3179,128 @@ mod tests {
         assert_eq!(from.accounts.get(kind_key(AgentKind::Claude)), None, "a kind not said: its usual account");
         // No project here: its folder was made under the test's own; not left behind.
         let _ = std::fs::remove_dir_all(run_dir("", &plan));
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use crate::agents::parallel::tests::Chat;
+    use serde_json::json;
+
+    /// A plan whose one step is for `b`, who has used this much of its context.
+    fn waits_for_b(used: u64) -> Chat {
+        let c = Chat::new(&["a", "b"]);
+        let _ = c.hub.project_lookup.set(Box::new(|_| Some(crate::agents::Project { id: "s".into(), cwd: "/tmp".into(), home: None, prompt: String::new(), picks: vec![], skills: vec![], rules: vec![], limits: Default::default(), chats: vec![] })));
+        let l = json!({ "id": "l", "num": 1, "name": "ship", "by": "you", "created": 1, "auto": { "started": 1 },
+            "items": [{ "id": "t", "num": 1, "by": "you", "created": 1, "text": "open dev", "state": "todo" }] });
+        c.hub.with_ws(&c.p, |ws| {
+            ws.todo_lists.push(serde_json::from_value(l).unwrap());
+            ws.todo_lists[0].items[0].assign = Assign::Member("b".into());
+            let b = ws.member_mut("b").unwrap();
+            (b.context_used, b.context_window, b.cli_session_id) = (used, 100, Some("s".into()));
+        });
+        c
+    }
+
+    fn task(c: &Chat) -> TaskState {
+        c.hub.with_ws(&c.p, |ws| ws.todo_lists[0].items[0].state)
+    }
+
+    #[tokio::test]
+    async fn one_a_plan_waits_for_compacts_and_is_handed_its_step() {
+        let mut c = waits_for_b(85);
+        c.hub.dispatch(&c.p);
+        assert_eq!(c.hears("b").await.unwrap(), "/compact");
+        assert!(c.hub.is_compacting(&c.p, "b") && task(&c) == TaskState::Todo);
+        // Said to it meanwhile: it hears that once it is through.
+        c.say(Some("b"), "and this").await;
+        // Looked at again meanwhile: nothing more is asked of it.
+        c.hub.dispatch(&c.p);
+        assert!(c.quiet("b").await);
+        c.hub.compact_done(&c.p, "b", Some((85, 10)), None).await;
+        c.hub.dispatch(&c.p);
+        assert!(c.hears("b").await.unwrap().contains("and this"));
+        c.answers("b", "yes").await;
+        c.hub.dispatch(&c.p);
+        assert!(c.hears("b").await.unwrap().contains("open dev"));
+        assert!(task(&c) == TaskState::Doing && c.quiet("a").await);
+        assert_eq!(c.hub.with_ws(&c.p, |ws| ws.messages.iter().filter(|m| matches!(&m.body, Body::Run { text, .. } if *text == tr!("auto.makeRoom", plan = "ship", alias = "b", pct = 85))).count()), 1);
+    }
+
+    #[tokio::test]
+    async fn from_the_moment_it_is_picked_no_round_reaches_it_and_a_stop_waits_for_its_process() {
+        let mut c = waits_for_b(85);
+        let up = c.hub.procs.lock().unwrap().remove(&(c.p.clone(), "b".into())).unwrap();
+        let who = c.hub.compact_begin(&c.p, "b", "/tmp").unwrap();
+        assert!(c.hub.compact_begin(&c.p, "b", "/tmp").is_err(), "once");
+        c.say(Some("b"), "and this").await;
+        assert!(c.quiet("b").await);
+        assert!(c.hub.rt(&c.p, |r| r.missed.contains("b") && !r.busy.contains("b")), "it waits: no second process is started for it");
+        c.hub.stop_member(&c.p, "b").await;
+        assert!(c.hub.is_compacting(&c.p, "b") && c.hub.procs.lock().unwrap().len() == 1);
+        // Its process is there now: ended, and what waited for it goes on its way.
+        c.hub.procs.lock().unwrap().insert((c.p.clone(), "b".into()), up);
+        c.hub.with_ws(&c.p, |ws| ws.member_mut("b").unwrap().muted = true);
+        assert!(!c.hub.compact_up(&c.p, &who.id).await);
+        assert!(!c.hub.is_compacting(&c.p, "b") && c.hub.procs.lock().unwrap().len() == 1);
+        assert!(c.hub.with_ws(&c.p, |ws| ws.members[1].status == MemberStatus::Idle));
+    }
+
+    #[tokio::test]
+    async fn one_that_leaves_while_its_process_starts_leaves_none_behind() {
+        let c = waits_for_b(85);
+        let key = (c.p.clone(), "b".to_string());
+        let up = c.hub.procs.lock().unwrap().remove(&key).unwrap();
+        c.hub.compact_begin(&c.p, "b", "/tmp").unwrap();
+        c.hub.remove_agent(&c.p, "b", None).await;
+        assert!(!c.hub.is_compacting(&c.p, "b") && c.hub.rt(&c.p, |r| r.compact_starts.is_empty()));
+        c.hub.procs.lock().unwrap().insert(key.clone(), up);
+        assert!(!c.hub.compact_up(&c.p, "b").await && !c.hub.procs.lock().unwrap().contains_key(&key));
+    }
+
+    #[tokio::test]
+    async fn one_a_round_is_on_its_way_to_is_left_alone_and_nothing_is_said() {
+        let mut c = waits_for_b(85);
+        c.hub.rt(&c.p, |r| r.busy.insert("b".into()));
+        c.hub.dispatch(&c.p);
+        assert!(c.quiet("b").await && !c.hub.is_compacting(&c.p, "b"));
+        c.hub.rt(&c.p, |r| r.busy.remove("b"));
+        c.hub.dispatch(&c.p);
+        assert_eq!(c.hears("b").await.unwrap(), "/compact", "it wasn't counted as tried");
+    }
+
+    #[tokio::test]
+    async fn one_that_is_as_full_after_is_not_asked_again_and_the_plan_waits() {
+        for error in [None, Some("no".to_string())] {
+            let mut c = waits_for_b(85);
+            c.hub.dispatch(&c.p);
+            c.hears("b").await.unwrap();
+            c.hub.compact_done(&c.p, "b", Some((85, 84)), error).await;
+            c.hub.dispatch(&c.p);
+            assert!(c.quiet("b").await && task(&c) == TaskState::Todo);
+            assert!(!c.hub.with_ws(&c.p, |ws| ws.todo_lists[0].auto.as_ref().unwrap().said.is_empty()), "why it waits is still said: a master is woken with it");
+            // It had another turn, and is as full: worth another try.
+            c.hub.rt(&c.p, |r| *r.turns_started.entry("b".into()).or_default() += 1);
+            c.hub.dispatch(&c.p);
+            assert_eq!(c.hears("b").await.unwrap(), "/compact");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_at_work_or_with_room_or_whom_nothing_waits_for_does_not_compact() {
+        let mut c = waits_for_b(85);
+        c.hub.update_member(&c.p, "b", |m| m.status = MemberStatus::Thinking);
+        c.hub.dispatch(&c.p);
+        assert!(c.quiet("b").await && !c.hub.is_compacting(&c.p, "b"));
+        let mut c = waits_for_b(79);
+        c.hub.dispatch(&c.p);
+        assert!(c.hears("b").await.unwrap().contains("open dev"));
+        // Anyone may do it, and another has room.
+        let mut c = waits_for_b(85);
+        c.hub.with_ws(&c.p, |ws| ws.todo_lists[0].items[0].assign = Assign::Anyone);
+        c.hub.dispatch(&c.p);
+        assert!(c.hears("a").await.unwrap().contains("open dev"));
+        assert!(c.quiet("b").await && !c.hub.is_compacting(&c.p, "b"));
     }
 }

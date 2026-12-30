@@ -4,7 +4,7 @@
 //! subagents and plugins; Codex its model and sandbox. The CLIs' own built-in prompts are not
 //! reported, so they can't be shown.
 
-use super::{group_prompt, Hub};
+use super::{claude_prompt, group_prompt, Hub};
 use crate::workspace::AgentKind;
 use serde_json::{json, Value};
 
@@ -60,7 +60,7 @@ impl Hub {
             "mcp": self.member_mcp(panel, member),
             // In the order it reads them; empty parts are left for the card to say so.
             "parts": [
-                { "id": "system", "text": group_prompt(&m.alias), "how": if m.kind == AgentKind::Claude { "append-system-prompt" } else { "developerInstructions" } },
+                { "id": "system", "text": if m.kind == AgentKind::Claude { claude_prompt(&m.alias) } else { group_prompt(&m.alias) }, "how": if m.kind == AgentKind::Claude { "append-system-prompt" } else { "developerInstructions" } },
                 { "id": "project", "text": project },
                 { "id": "rules", "text": rules },
                 { "id": "agent", "text": m.prompt },

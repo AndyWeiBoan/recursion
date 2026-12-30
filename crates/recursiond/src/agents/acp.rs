@@ -308,12 +308,13 @@ impl Hub {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    hub.heard.lock().unwrap().insert((panel_s.clone(), member_s.clone()), crate::workspace::now_ms());
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {
                         reader.handle(v).await;
                     }
                 }
                 rpc.pending.lock().unwrap().clear();
-                let status = child.lock().await.wait().await.ok();
+                let status = super::ends::exited(&child).await;
                 let current = hub.procs.lock().unwrap().get(&(panel_s.clone(), member_s.clone())).map(|p| p.generation);
                 if current == Some(generation) {
                     hub.procs.lock().unwrap().remove(&(panel_s.clone(), member_s.clone()));
@@ -325,8 +326,7 @@ impl Hub {
                         let code = status.and_then(|s| s.code()).map(|c| c.to_string()).unwrap_or_else(|| "?".into());
                         let detail = if err.is_empty() { String::new() } else { format!("\n\n```\n{}\n```", err.chars().take(1500).collect::<String>()) };
                         hub.system(&panel_s, &member_s, format!("{label} exited (code {code}).{detail}"), true);
-                        hub.update_member(&panel_s, &member_s, |m| m.status = MemberStatus::Idle);
-                        super::spawn_member_done(hub.clone(), panel_s.clone(), member_s.clone(), reader.cwd.clone());
+                        super::ends::spawn_turn_over(hub.clone(), panel_s.clone(), member_s.clone(), reader.cwd.clone());
                     }
                 }
             });

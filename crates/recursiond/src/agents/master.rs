@@ -41,6 +41,13 @@ pub(super) struct More {
     said: Option<String>,
 }
 
+#[cfg(test)]
+impl More {
+    pub(super) fn waits(ask: &str) -> More {
+        More { ask: Some(ask.into()), files: vec![], said: None }
+    }
+}
+
 pub fn is_own(tool: &str) -> bool {
     matches!(tool, "ask_agent" | "cancel_ask" | "set_files" | "request_files")
 }
@@ -99,7 +106,9 @@ pub fn tools() -> Value {
 
 /// What the master is told of being it, once (again after a restart).
 const GUIDE: &str = "[Recursion] The human made you this chat's master. What they say without naming an agent comes to you alone, and you see it through: do it yourself, or have other agents of this chat help with the `ask_agent` tool (Recursion MCP server; it takes `to`, the agent's name, and `text`, what you ask). An agent you ask is woken by itself when it is free, and its answer comes back to you and wakes you; so after asking, say in a line whom you asked for what and end your turn: never wait, sleep or poll for it. This holds over what you were told of agents not answering each other until the human speaks.\n\
-- Ask when it is worth it: a second look at a change that matters, a view of another kind, something another knows better, or when the human wants someone else in it. Do small things yourself.\n\
+- Whether to ask is yours to decide, but decide it, for each new thing the human asks. You may look around freely for the first minute. By then, and before you change a file or send a to-do list, say it: `todo_update` with `split` (`how`: share or own, and `why`, a line the human sees), or simply `ask_agent`. Until you have, your other tools are held back. What is answered within the minute needs none of this.\n\
+- Ask when parts of the work don't depend on each other and can be done at the same time; when a conclusion matters, or judges another's work, and should be checked by someone who hasn't seen yours; when something grew much bigger than it looked; or when the human wants someone else in it. A look-up, steps that each need the one before, a few minutes' work: do it yourself.\n\
+- For a check give the question and where the files are, not your own conclusion: told that, they tend to agree.\n\
 - Say all it needs: what was done and in which files, what you want back, and in `files` the folders it may change. Without `files` it only reads. The system keeps each to its files, and whoever's files overlap wait for each other. While you are at work all the rest is yours, so one you gave files starts when your turn ends: end it.\n\
 - One may ask for more files: you are told; answer with `set_files` (also by yourself, when you see it needs more). Give folders wide enough, and different ones to those who are to work at the same time.\n\
 - They can't commit: that is yours, once all are through and if the human wants it. When files change hands, what an agent left running in the background (a dev server) is ended.\n\
@@ -136,6 +145,7 @@ impl Hub {
     /// The human makes an agent the chat's master, or no one (`None`). From what they say next on;
     /// what the one before had asked still comes back to it.
     pub fn set_master(&self, panel: &str, member: Option<&str>) -> Result<(), String> {
+        let mut was = None;
         let line = self.with_ws(panel, |ws| {
             let new = match member {
                 Some(x) => Some(ws.members.iter().find(|m| m.id == x && m.temp_run.is_none()).cloned().ok_or_else(|| tr!("err.noAgent"))?),
@@ -145,7 +155,8 @@ impl Hub {
             if ws.master == id {
                 return Ok::<_, String>(None);
             }
-            let old = ws.master.take().and_then(|o| ws.names().remove(&o)).unwrap_or_default();
+            was = ws.master.take();
+            let old = was.as_ref().and_then(|o| ws.names().remove(o)).unwrap_or_default();
             ws.master = id;
             Ok(Some(new.map_or_else(|| tr!("master.off", alias = old), |m| {
                 let set = tr!("master.set", alias = m.alias);
@@ -153,6 +164,9 @@ impl Hub {
                 if old.is_empty() { format!("{set}{}", tr!("master.set.before")) } else { set }
             })))
         })?;
+        if let Some(was) = was {
+            crate::gate::decided(panel, &was);
+        }
         if let Some(line) = line {
             self.master_changed(panel);
             self.system(panel, "system", line, false);
@@ -230,6 +244,7 @@ impl Hub {
             return Err(format!("You have asked {MAX_ASKS} times since the human last spoke, the most there is. Answer the human with what you have; they can tell you to go on."));
         }
         let m = self.push_msg(panel, msg(member, Body::Inquiry { whom: whom.id.clone(), text, state: InquiryState::Waiting, answer: String::new(), ended: None, files: files.clone(), needs: vec![], why: String::new(), waits: vec![] }, false));
+        self.split_asked(panel, member, &whom.alias);
         let hold = self.unheld(panel, &self.rt(panel, |r| r.cwd.clone())).is_none().then(|| Hold::Only(files));
         let (busy, mine, others) = self.rt(panel, |r| {
             let meets: Vec<String> = r.writes.iter().filter(|(x, h)| **x != whom.id && hold.as_ref().is_some_and(|w| w.meets(h))).map(|(x, _)| x.clone()).collect();
@@ -248,7 +263,7 @@ impl Hub {
     }
 
     /// Plain fn so the tool calls' future doesn't recurse into the round machinery.
-    fn pump_soon(self: &Arc<Self>, panel: &str) {
+    pub(super) fn pump_soon(self: &Arc<Self>, panel: &str) {
         let (hub, panel, cwd) = (self.clone(), panel.to_string(), self.rt(panel, |r| r.cwd.clone()));
         self.emit_round(&panel);
         tokio::spawn(async move { hub.pump(&panel, &cwd).await });
@@ -560,7 +575,7 @@ impl Hub {
         let shown: String = said.chars().take(MAX_ANSWER).collect();
         let mut brief = match state {
             InquiryState::Answered => format!("{alias} answered what you asked in #{num}:\n{shown}"),
-            _ => format!("{alias} did not answer what you asked in #{num}: {shown}\nDecide what to do: ask again, ask another, do it yourself, or tell the human."),
+            _ => format!("{alias} did not answer what you asked in #{num}: {shown}{}\nDecide what to do: ask again, ask another, do it yourself, or tell the human.", self.left_behind(panel, &whom, num)),
         };
         if long {
             brief.push_str("\n(cut here; the rest is in the chat, chat_read)");
@@ -677,7 +692,7 @@ impl Hub {
 
     /// Marks one taken back. The agent to stop: the one at it, when that is all it is on (with
     /// the human's words in hand too it goes on with those).
-    fn take_back(&self, panel: &str, id: &str) -> Option<String> {
+    pub(super) fn take_back(&self, panel: &str, id: &str) -> Option<String> {
         let (whom, was) = self.with_ws(panel, |ws| ws.message_mut(id).and_then(|m| match &m.body {
             Body::Inquiry { whom, state, .. } if open(*state) => Some((whom.clone(), *state)),
             _ => None,
@@ -839,7 +854,7 @@ mod tests {
     #[tokio::test]
     async fn its_list_goes_on_when_it_is_woken_and_it_is_reminded_once_of_what_is_left() {
         let mut c = led(&["a", "b", "d"]).await;
-        let list = |c: &Chat, two: &str| c.hub.todo_list_tool(&c.p, "a", &json!({ "title": "t", "steps": [{ "text": "ask them", "state": "done" }, { "text": "conclude", "state": two }] })).unwrap();
+        let list = |c: &Chat, two: &str| c.hub.todo_list_tool(&c.p, "a", &json!({ "title": "t", "split": { "how": "share", "why": "b and d look" }, "steps": [{ "text": "ask them", "state": "done" }, { "text": "conclude", "state": two }] })).unwrap();
         let lists = |c: &Chat| c.hub.with_ws(&c.p, |ws| ws.messages.iter().filter_map(|m| match &m.body {
             Body::Todo { todos, .. } => Some(todos.iter().filter(|t| t.state == "done").count()),
             _ => None,

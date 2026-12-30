@@ -493,9 +493,15 @@ pub(in crate::agents) mod tests {
         }
 
         async fn hears_in(&mut self, who: &str, ms: u64) -> Option<String> {
-            let line = tokio::time::timeout(std::time::Duration::from_millis(ms), self.heard.get_mut(who).unwrap().next_line()).await.ok()?.unwrap().unwrap();
-            let v: Value = serde_json::from_str(&line).unwrap();
-            Some(v["message"]["content"][0]["text"].as_str().unwrap().to_string())
+            let until = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+            loop {
+                let line = tokio::time::timeout_at(until, self.heard.get_mut(who).unwrap().next_line()).await.ok()?.unwrap().unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                // What else it is sent (told to stop) isn't something it is handed.
+                if v["type"] == "user" {
+                    return Some(v["message"]["content"][0]["text"].as_str().unwrap().to_string());
+                }
+            }
         }
 
         /// An agent answers, and its turn ends.

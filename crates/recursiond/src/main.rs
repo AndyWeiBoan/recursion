@@ -532,6 +532,8 @@ enum In {
     WsMaster { panel: String, #[serde(default)] member: Option<String> },
     /// Take back what the master asked an agent (`msg`: its message).
     WsAskCancel { panel: String, msg: String },
+    /// The master stopped (`msg`: the card that says so): it goes on, or `member` is it now and does.
+    WsMasterAgain { panel: String, msg: String, #[serde(default)] member: Option<String> },
     WsSendNow { panel: String, #[serde(default)] member: Option<String> },
     /// Take back a human message still waiting in the queue, to the human's box.
     WsUnqueue { panel: String, msg: String },
@@ -2939,6 +2941,10 @@ impl App {
                 self.hub.set_master(&panel, member.as_deref())?;
                 changed = false;
             }
+            WsMasterAgain { panel, msg, member } => {
+                self.hub.master_again(&panel, &msg, member.as_deref()).await?;
+                changed = false;
+            }
             WsAskCancel { panel, msg } => {
                 self.hub.stop_inquiry(&panel, &msg).await;
                 changed = false;
@@ -3318,6 +3324,7 @@ async fn run() -> anyhow::Result<()> {
     app.hub.set_auto_off(app.state.lock().unwrap().auto_off);
     *app.hub.auto_limits.lock().unwrap() = app.state.lock().unwrap().auto_limits.clamped();
     tokio::spawn(app.hub.clone().auto_loop());
+    tokio::spawn(app.hub.clone().stuck_loop());
     // Workflows' triggers: each minute, the ones come due start a run in their chat.
     tokio::spawn(app.clone().trigger_loop());
     // Debounced transcript saver.

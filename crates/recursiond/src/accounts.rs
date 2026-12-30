@@ -161,6 +161,14 @@ impl Accounts {
         Accounts { list: Mutex::new(list), ..Default::default() }
     }
 
+    /// One account only, of no one's: how much of it is used, and whether its login is over. Never
+    /// saved (the file is the human's).
+    #[cfg(test)]
+    pub fn only_in_test(&self, kind: AgentKind, used: f64, expired: bool) {
+        let expired = expired.then(|| Expired { at: now_ms(), why: "test".into() });
+        *self.list.lock().unwrap() = vec![Account { id: "nobodys".into(), kind, name: String::new(), email: None, plan: None, logged_in: true, usage: [("five_hour".to_string(), used)].into(), usage_at: 0, resets: Default::default(), expired, url: None, models: None, error: None, token: None }];
+    }
+
     fn save(&self) {
         let json = serde_json::to_vec_pretty(&*self.list.lock().unwrap()).unwrap();
         let tmp = file().with_extension("json.tmp");

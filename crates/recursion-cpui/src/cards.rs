@@ -785,6 +785,20 @@ mod tests {
     }
 
     #[test]
+    fn with_a_master_what_is_quoted_goes_to_it_unless_another_is_named() {
+        let mut h = chat(2, (1280, 820), false, talk());
+        let c = h.app.model.chats.get_mut("p").unwrap();
+        let ids: Vec<String> = c.members.iter().map(|m| m.id.clone()).collect();
+        let text = "> ↩#2 @claude2\n\n你來接手";
+        let was = c.to(text).0[0].id.clone();
+        let other = ids.iter().find(|i| **i != was).unwrap().clone();
+        c.master = Some(other.clone());
+        assert_eq!(c.to(text).0.iter().map(|m| &m.id).collect::<Vec<_>>(), [&other]);
+        let named = format!("{text} @{}", c.members.iter().find(|m| m.id == was).unwrap().alias);
+        assert_eq!(c.to(&named).0.iter().map(|m| &m.id).collect::<Vec<_>>(), [&was]);
+    }
+
+    #[test]
     fn with_less_room_than_before_the_cards_stay_in_the_window() {
         let mut h = chat(3, (1500, 800), true, talk());
         let arrow = |h: &Harness<Window>| h.find(Role::Button, "下一張卡片").map(|b| b.rect()).filter(|_| h.app.decks["p"].most > 1.0);

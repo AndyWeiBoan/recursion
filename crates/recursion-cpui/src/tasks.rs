@@ -1152,8 +1152,8 @@ impl Did<'_> {
             let t = ui.text(text).text_size(14).line_height(21).text_color(if i.is_none() || state == "todo" { l.dim } else { ink }).w_fill();
             drop(if doing { t.font_medium() } else { t });
             // How much was done for it.
-            let subs = own().filter(|b| matches!(b.2, Bit::Call(m) if m.sub.is_some())).count();
-            let tools = own().filter(|b| matches!(b.2, Bit::Call(m) if m.sub.is_none())).count();
+            let subs = own().filter(|b| matches!(b.2, Bit::Call(m) if m.is_sub())).count();
+            let tools = own().filter(|b| matches!(b.2, Bit::Call(m) if !m.is_sub())).count();
             let words: Vec<String> = [(tools > 0).then(|| tr!("{} 個工具", tools)), (subs > 0).then(|| tr!("{} 個 subagent", subs))].into_iter().flatten().collect();
             if !words.is_empty() {
                 ui.row().h(21).items_center().children(|ui| drop(ui.text(words.join(" · ")).tabular_nums(true).text_size(12.5).text_color(l.dim)));
@@ -1211,8 +1211,9 @@ impl Did<'_> {
     fn call(&mut self, ui: &mut Ui<'_>, m: &Msg) {
         let (l, ink) = (self.l, ui.theme().foreground);
         let end = over(m);
-        let going = (m.under_way() || m.sub.is_some() && end.is_none()) && self.sel.run;
+        let going = (m.under_way() || m.is_sub() && end.is_none()) && self.sel.run;
         let end = match end {
+            _ if m.held_back() => Some((tr!("沒有執行").to_string(), l.dim)),
             _ if m.is_error => Some((tr!("失敗").to_string(), l.err)),
             Some(e) if e >= m.ts + 1000 => Some((long(e - m.ts), l.dim)),
             None if going => Some((tr!("執行中…").to_string(), l.dim)),
@@ -1222,11 +1223,11 @@ impl Did<'_> {
         let (told, run) = m.detail.split_once("\n\n").filter(|_| m.name == "Bash").unwrap_or(("", &m.detail));
         let first = |s: &str| s.trim().lines().next().unwrap_or("").to_string();
         let name = m.name.rsplit("__").next().unwrap_or(&m.name);
-        let what = [first(told), if m.sub.is_some() { sub_name(m).to_string() } else { first(&m.summary) }, first(run)].into_iter().find(|w| !w.is_empty()).unwrap_or_default();
-        if !self.act(ui, &format!("call:{}", m.id), m.sub.is_some().then_some(icons::ROBOT), name, &what, end) {
+        let what = [first(told), if m.is_sub() { sub_name(m).to_string() } else { first(&m.summary) }, first(run)].into_iter().find(|w| !w.is_empty()).unwrap_or_default();
+        if !self.act(ui, &format!("call:{}", m.id), m.is_sub().then_some(icons::ROBOT), name, &what, end) {
             return;
         }
-        if let Some(s) = &m.sub {
+        if let Some(s) = m.sub.as_ref().filter(|_| m.is_sub()) {
             for c in &s.calls {
                 ui.key(&c.id, |ui| ui.row().w_fill().h(22).gap(7).items_center().children(|ui| {
                     ui.text(&c.name).text_size(12).text_color(if c.is_error { l.err } else { l.dim });

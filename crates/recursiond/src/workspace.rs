@@ -193,6 +193,17 @@ pub enum PermState {
     Denied,
 }
 
+/// What came of a card that says the master stopped (`Body::MasterStopped`): nothing yet, it was
+/// told to go on, another took over, or it went on without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopState {
+    Open,
+    Again,
+    Moved,
+    Over,
+}
+
 /// How far what the master asked is (`Body::Inquiry`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +233,11 @@ pub enum Body {
         /// more it asked for and why, and whose turn has files it waits for (member ids).
         /// (`may`: a message has `files` of its own.)
         #[serde(rename = "may", default, skip_serializing_if = "Vec::is_empty")] files: Vec<String>, #[serde(default, skip_serializing_if = "Vec::is_empty")] needs: Vec<String>, #[serde(default, skip_serializing_if = "String::is_empty")] why: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] waits: Vec<String> },
+    /// The chat's master (`who`, a member id) stopped before it was through (agents/stuck.rs):
+    /// why, and what is `left`, for the human, who has it go on or picks another.
+    MasterStopped { who: String, why: String, #[serde(default, skip_serializing_if = "String::is_empty")] left: String,
+        /// The human's message (its number) it was at: that is gone on with, whatever was said to others since.
+        asked: u64, state: StopState },
     /// An agent created (`updated: false`) or replaced a session document.
     Doc { doc: String, title: String, #[serde(default)] updated: bool },
     /// The agent's account needs logging in again; the UI offers a button for it.
@@ -246,7 +262,7 @@ pub enum Body {
     /// What an agent means to do in its turn and how far it is (Claude's TodoWrite, Codex's plan,
     /// an ACP agent's plan): one per turn, updated in place as the agent ticks it off. `title`:
     /// what it is all for; those CLIs' own plans have none, nor have lists of before there was one.
-    Todo { #[serde(default, skip_serializing_if = "String::is_empty")] title: String, todos: Vec<TodoStep> },
+    Todo { #[serde(default, skip_serializing_if = "String::is_empty")] title: String, #[serde(default, skip_serializing_if = "Option::is_none")] split: Option<Split>, todos: Vec<TodoStep> },
     /// What an agent thought in its turn, as its CLI sums it up (Claude's thinking summaries,
     /// Codex's reasoning summaries): one per turn, a step for each stretch of thinking, updated
     /// in place. For the human to see only: never given to the agents, kept out of recaps and
@@ -266,6 +282,27 @@ pub struct ThinkStep {
     /// at once, their words interleaved). Not kept.
     #[serde(skip)]
     pub key: String,
+}
+
+/// What a chat's master decided on having others help with what it does (agents/split.rs). On its
+/// list, or by itself when it keeps none (`todos` empty).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Split {
+    /// "share": others do some of it. "own": it does all of it itself.
+    pub how: String,
+    /// Why, in a line of its own for the human.
+    pub why: String,
+    /// The human's message (its number) it was decided for.
+    #[serde(default)]
+    pub from: u64,
+    /// How many steps the list had then; 0: there was none yet.
+    #[serde(default)]
+    pub of: usize,
+    /// It was asked to think again: as the list had grown, and as it was through.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grew: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closing: bool,
 }
 
 /// One thing an agent means to do. `state`: "todo", "doing" or "done".

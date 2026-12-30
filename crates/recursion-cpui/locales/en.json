@@ -253,6 +253,7 @@
  "已結束 · {} 平手（各 {top} 票）": "Closed · {} tied ({top} {top#vote|votes} each)",
  "顯示前面 {} 個（共 {} 個）": "Show {} earlier ({} in all)",
  "沒有輸出": "No output",
+ "沒有執行": "Not run",
  "執行中…": "Running…",
  "想了 {} 段 · {}": "Thought {} {0#time|times} · {}",
  "這張圖打不開。": "This picture can't be opened.",
@@ -758,6 +759,8 @@
   "在聊天裡的": "In the chat",
  "{out} 個 subagent 在做": "{out} subagents at work",
  "{again} 項重查中": "{again} {again#step|steps} being checked again",
+ "分工": "Shared",
+ "自己做": "On its own",
  "待辦 {done} / {}{stopped}": "To do {done} / {}{stopped}",
  "後來有效的：": "What worked:",
  "從 Git repo 收、從資料夾導入和自己寫，在 CPUI 版還沒接上，先在 Recursion 裡做；做好的這裡一樣看得到。": "Collecting from a Git repo, importing from a folder and writing your own aren't in this window yet: do them in the former Recursion; they show here all the same.",
@@ -1523,5 +1526,11 @@
  "已經有帳號用這個名稱了。": "Another account has this name.",
  "✓ 可以用，再取個名稱就能儲存。": "✓ It works. Give it a name to save it.",
  "輸入 token": "Enter a token",
- "存著的 token 會一起刪掉。它在 Claude 那邊還有效，要作廢請到 claude.ai/settings/claude-code 撤銷。": "The token kept here is deleted too. Claude still accepts it until you revoke it at claude.ai/settings/claude-code."
+ "存著的 token 會一起刪掉。它在 Claude 那邊還有效，要作廢請到 claude.ai/settings/claude-code 撤銷。": "The token kept here is deleted too. Claude still accepts it until you revoke it at claude.ai/settings/claude-code.",
+  "已請它繼續": "Told to go on",
+  "已換人接手": "Another took over",
+  "已不需要處理": "Nothing to do any more",
+  "master @{} 停下來了": "master @{} stopped",
+  "讓它繼續": "Let it go on",
+  "換 @{} 接手": "Hand over to @{}"
 }

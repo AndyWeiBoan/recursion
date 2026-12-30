@@ -6,7 +6,7 @@
 use super::{msg, Hub};
 use crate::gate;
 use crate::i18n::tr;
-use crate::workspace::{now_ms, AgentKind, Body, MemberStatus, Message, TodoStep};
+use crate::workspace::{now_ms, AgentKind, Body, MemberStatus, Message, Split, TodoStep};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -71,8 +71,14 @@ impl Hub {
     /// Show a turn's to-do list: a card of the turn's, updated in place. An empty one shows nothing.
     /// `title`: what it is all for; empty: as it was.
     pub(super) fn set_todo(&self, panel: &str, member: &str, title: &str, todos: Vec<TodoStep>) {
+        self.put_todo(panel, member, title, todos, None);
+    }
+
+    /// `split`: what a master decided (split.rs); None: as it was. With that a list may be empty:
+    /// one there was stays.
+    pub(super) fn put_todo(&self, panel: &str, member: &str, title: &str, todos: Vec<TodoStep>, split: Option<Split>) {
         let todos: Vec<_> = todos.into_iter().filter(|t| !t.text.is_empty()).collect();
-        if todos.is_empty() {
+        if todos.is_empty() && split.is_none() {
             return;
         }
         let since = self.rt(panel, |r| r.turn_start.get(member).map(|t| t.0)).unwrap_or(0);
@@ -83,44 +89,52 @@ impl Hub {
         let at = at.unwrap_or_else(now_ms);
         let id = self.rt(panel, |r| r.turn_todo.get(member).cloned());
         let old = id.as_deref().and_then(|id| self.with_ws(panel, |ws| match &ws.message_mut(id)?.body {
-            Body::Todo { title, todos } => Some((title.clone(), todos.clone())),
+            Body::Todo { title, split, todos } => Some((title.clone(), split.clone(), todos.clone())),
             _ => None,
         }));
-        let (was, before) = old.clone().unwrap_or_default();
+        let (was, decided, before) = old.clone().unwrap_or_default();
+        let split = split.or(decided);
         let title = if title.is_empty() { was } else { title.to_string() };
-        let todos = merge(&before, todos, at, |since| self.ran(panel, member, since));
+        let todos = if todos.is_empty() { before } else { merge(&before, todos, at, |since| self.ran(panel, member, since)) };
+        let listed = !todos.is_empty();
         match id.filter(|_| old.is_some()) {
-            Some(id) => self.update_msg(panel, &id, |m| m.body = Body::Todo { title, todos }),
+            Some(id) => self.update_msg(panel, &id, |m| m.body = Body::Todo { title, split, todos }),
             None => {
-                let m = self.push_msg(panel, msg(member, Body::Todo { title, todos }, false));
+                let m = self.push_msg(panel, msg(member, Body::Todo { title, split, todos }, false));
                 self.rt(panel, |r| r.turn_todo.insert(member.to_string(), m.id.clone()));
             }
         }
         // A list sent just as the human pressed 👎: its agent is still to be told.
-        if !gate::untold(panel, member) {
+        if listed && !gate::untold(panel, member) {
             gate::shut(panel, member, now_ms() + SILENT, LATE);
         }
     }
 
     /// The `todo_update` MCP tool: any agent's to-do list, whatever its own tools are.
     pub fn todo_list_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
-        let steps = args["steps"].as_array().ok_or("Give `steps`: a list of {text, state}.")?;
+        let said = self.split_said(panel, member, args)?;
+        let none = vec![];
+        let steps = args["steps"].as_array().or(said.is_some().then_some(&none)).ok_or("Give `steps`: a list of {text, state}.")?;
         let todos: Vec<_> = steps
             .iter()
             .map(|s| TodoStep { id: s["id"].as_u64().unwrap_or(0) as u32, ..TodoStep::new(s["text"].as_str().unwrap_or("").trim(), s["state"].as_str().unwrap_or("")) })
             .collect();
+        let title = args["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
         if todos.iter().all(|t| t.text.is_empty()) {
-            return Err("The list is empty.".into());
+            let Some(split) = said else { return Err("The list is empty.".into()) };
+            gate::decided(panel, member);
+            self.put_todo(panel, member, &title, vec![], Some(split));
+            return Ok("Decided, and shown to the human.".into());
         }
         // One already named this turn stays so; an agent started before titles were asked for is told here.
-        let title = args["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
         let id = self.rt(panel, |r| r.turn_todo.get(member).cloned()).unwrap_or_default();
         let named = self.with_ws(panel, |ws| matches!(ws.message_mut(&id).map(|m| &m.body), Some(Body::Todo { title, .. }) if !title.is_empty()));
         if title.is_empty() && !named {
             return Err("Not shown: give the list a `title`, a few words in the human's language on what all of it is for. The human finds the work by it later. Send the whole list again with it.".into());
         }
+        let split = self.split_for(panel, member, &title, said)?;
         let ticked: Vec<String> = todos.iter().filter(|t| t.state == "done").map(|t| t.text.clone()).collect();
-        self.set_todo(panel, member, &title, todos);
+        self.put_todo(panel, member, &title, todos, split);
         let id = self.rt(panel, |r| r.turn_todo.get(member).cloned()).unwrap_or_default();
         let now = self.with_ws(panel, |ws| match ws.message_mut(&id).map(|m| &m.body) {
             Some(Body::Todo { todos, .. }) => todos.clone(),
@@ -132,6 +146,7 @@ impl Hub {
         for t in now.iter().filter(|t| t.redo == "again" && ticked.contains(&t.text)) {
             said += &format!(" \"{}\" is not ticked: the human said it is wrong (👎) and you have run nothing to check it since. Run something that shows whether it holds, then tick it.", t.text);
         }
+        said += &self.split_again(panel, member, &id, &now);
         Ok(said)
     }
 
@@ -161,6 +176,7 @@ impl Hub {
     /// A turn begins: what the human sent the agent back to is what it is on now.
     pub(super) fn steps_begin(&self, panel: &str, member: &str) {
         gate::open(panel, member);
+        self.split_begin(panel, member);
         let now = now_ms();
         self.each_step(panel, member, |s| {
             let asked = s.redo == "asked";
@@ -174,6 +190,7 @@ impl Hub {
     /// However a turn ended, nothing of its list goes on.
     pub(super) fn steps_over(&self, panel: &str, member: &str) {
         gate::open(panel, member);
+        self.split_over(panel, member);
         let now = now_ms();
         let ran = |since| self.ran(panel, member, since);
         self.each_step(panel, member, |s| {
@@ -296,9 +313,18 @@ after its last update is held back until you send it again. The human sees what 
                         },
                         "required": ["text", "state"]
                     }
+                },
+                "split": {
+                    "type": "object",
+                    "description": "For this chat's master only (Recursion tells you when you are it): whether other agents help with this work. Give it with the first list of each new thing the human asks, and again if you change your mind. With it `steps` may be left out, if the work needs no list",
+                    "properties": {
+                        "how": { "type": "string", "enum": ["share", "own"], "description": "share: others do or check some of it. own: you do all of it yourself" },
+                        "why": { "type": "string", "description": "One short line for the human, in their language: who does what, or what splitting it up wouldn't gain" }
+                    },
+                    "required": ["how", "why"]
                 }
             },
-            "required": ["title", "steps"]
+            "required": ["title"]
         }
     }])
 }

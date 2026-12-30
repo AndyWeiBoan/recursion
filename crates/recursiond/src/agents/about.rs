@@ -136,7 +136,7 @@ impl Hub {
 
     /// A turn that was stopped: its last words weren't its answer, unless it had closed them.
     pub(super) fn cut_short(&self, panel: &str, member: &str) {
-        if !self.rt(panel, |r| r.stopped.remove(member)) {
+        if !self.rt(panel, |r| r.stopped.remove(member) && { r.stuck.halted.insert(member.to_string()); true }) {
             return;
         }
         let first = self.rt(panel, |r| r.turn_first.get(member).cloned());
