@@ -48,6 +48,9 @@ impl More {
     }
 }
 
+/// What sort of help is asked for, as the Dashboard counts it (usage/team.rs).
+pub const SORTS: [&str; 4] = ["check", "discuss", "make", "look"];
+
 pub fn is_own(tool: &str) -> bool {
     matches!(tool, "ask_agent" | "cancel_ask" | "set_files" | "request_files")
 }
@@ -62,9 +65,10 @@ pub fn tools() -> Value {
                 "properties": {
                     "to": { "type": "string", "description": "The agent, by its name in this chat (e.g. \"codex\")" },
                     "text": { "type": "string", "description": "What you ask, whole: what was done and where (files), what to look for or do. It hasn't necessarily read what you did." },
+                    "sort": { "type": "string", "enum": SORTS, "description": "What sort of help it is, for the human's statistics: check (review or verify something), discuss (an opinion, weighing options), make (write or change something), look (find something out)" },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "The folders or files it may change, from the project's folder (e.g. [\"src/cart/\"]): folders rather than single files, enough for the whole job (tests and new files too). The system refuses it all others. Left out, it only reads. If another agent (or you) may change one of them now, it starts once that turn is over." }
                 },
-                "required": ["to", "text"]
+                "required": ["to", "text", "sort"]
             }
         },
         {
@@ -105,7 +109,7 @@ pub fn tools() -> Value {
 }
 
 /// What the master is told of being it, once (again after a restart).
-const GUIDE: &str = "[Recursion] The human made you this chat's master. What they say without naming an agent comes to you alone, and you see it through: do it yourself, or have other agents of this chat help with the `ask_agent` tool (Recursion MCP server; it takes `to`, the agent's name, and `text`, what you ask). An agent you ask is woken by itself when it is free, and its answer comes back to you and wakes you; so after asking, say in a line whom you asked for what and end your turn: never wait, sleep or poll for it. This holds over what you were told of agents not answering each other until the human speaks.\n\
+const GUIDE: &str = "[Recursion] The human made you this chat's master. What they say without naming an agent comes to you alone, and you see it through: do it yourself, or have other agents of this chat help with the `ask_agent` tool (Recursion MCP server; it takes `to`, the agent's name, `text`, what you ask, and `sort`, what sort of help it is). An agent you ask is woken by itself when it is free, and its answer comes back to you and wakes you; so after asking, say in a line whom you asked for what and end your turn: never wait, sleep or poll for it. This holds over what you were told of agents not answering each other until the human speaks.\n\
 - Whether to ask is yours to decide, but decide it, for each new thing the human asks. You may look around freely for the first minute. By then, and before you change a file or send a to-do list, say it: `todo_update` with `split` (`how`: share or own, and `why`, a line the human sees), or simply `ask_agent`. Until you have, your other tools are held back. What is answered within the minute needs none of this.\n\
 - Ask when parts of the work don't depend on each other and can be done at the same time; when a conclusion matters, or judges another's work, and should be checked by someone who hasn't seen yours; when something grew much bigger than it looked; or when the human wants someone else in it. A look-up, steps that each need the one before, a few minutes' work: do it yourself.\n\
 - For a check give the question and where the files are, not your own conclusion: told that, they tend to agree.\n\
@@ -235,6 +239,8 @@ impl Hub {
         }
         let files = self.files_said(panel, &args["files"])?;
         self.may_have(panel, &whom, &files)?;
+        // Only counted by: one that isn't said or known holds nothing up. Whoever may change files makes something.
+        let sort = SORTS.into_iter().find(|s| args["sort"] == *s).unwrap_or(if files.is_empty() { "" } else { "make" }).to_string();
         // Stopped while it was still at it: what it does on its way out asks no one.
         if self.rt(panel, |r| r.stopped.contains(member)) {
             return Err("The human stopped you.".into());
@@ -243,7 +249,7 @@ impl Hub {
         if used >= MAX_ASKS {
             return Err(format!("You have asked {MAX_ASKS} times since the human last spoke, the most there is. Answer the human with what you have; they can tell you to go on."));
         }
-        let m = self.push_msg(panel, msg(member, Body::Inquiry { whom: whom.id.clone(), text, state: InquiryState::Waiting, answer: String::new(), ended: None, files: files.clone(), needs: vec![], why: String::new(), waits: vec![] }, false));
+        let m = self.push_msg(panel, msg(member, Body::Inquiry { whom: whom.id.clone(), text, sort, state: InquiryState::Waiting, answer: String::new(), ended: None, files: files.clone(), needs: vec![], why: String::new(), waits: vec![] }, false));
         self.split_asked(panel, member, &whom.alias);
         let hold = self.unheld(panel, &self.rt(panel, |r| r.cwd.clone())).is_none().then(|| Hold::Only(files));
         let (busy, mine, others) = self.rt(panel, |r| {
@@ -955,6 +961,18 @@ mod tests {
         c.answers("b", "own done").await;
         assert!(c.quiet("b").await && c.quiet("a").await);
         assert!(c.hub.master_tool(&c.p, "a", "cancel_ask", &json!({ "to": "b" })).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn what_sort_of_help_it_is_is_kept() {
+        let c = led(&["a", "b", "d", "e"]).await;
+        for (to, args) in [("b", json!({ "sort": "check" })), ("d", json!({ "sort": "nonsense" })), ("e", json!({}))] {
+            let mut a = json!({ "to": to, "text": "x" });
+            a.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+            c.hub.master_tool(&c.p, "a", "ask_agent", &a).await.unwrap();
+        }
+        let sorts = c.hub.with_ws(&c.p, |ws| ws.messages.iter().filter_map(|m| if let Body::Inquiry { sort, .. } = &m.body { Some(sort.clone()) } else { None }).collect::<Vec<_>>());
+        assert_eq!(sorts, ["check", "", ""]);
     }
 
     #[tokio::test]

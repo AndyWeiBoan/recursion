@@ -232,6 +232,8 @@ pub enum Body {
         /// What it may write for it (paths from the project's folder; none: it only reads), what
         /// more it asked for and why, and whose turn has files it waits for (member ids).
         /// (`may`: a message has `files` of its own.)
+        /// `sort`: what sort of help it is (`agents/master.rs`, SORTS; empty: not said), for the Dashboard.
+        #[serde(default, skip_serializing_if = "String::is_empty")] sort: String,
         #[serde(rename = "may", default, skip_serializing_if = "Vec::is_empty")] files: Vec<String>, #[serde(default, skip_serializing_if = "Vec::is_empty")] needs: Vec<String>, #[serde(default, skip_serializing_if = "String::is_empty")] why: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] waits: Vec<String> },
     /// The chat's master (`who`, a member id) stopped before it was through (agents/stuck.rs):
     /// why, and what is `left`, for the human, who has it go on or picks another.
@@ -1934,6 +1936,10 @@ pub fn now_ms() -> u64 {
 }
 
 pub fn dir() -> PathBuf {
+    // Tests write theirs out of the way, never among the human's chats.
+    if cfg!(test) {
+        return std::env::temp_dir().join("recursiond-test-workspaces");
+    }
     crate::home().join("workspaces")
 }
 

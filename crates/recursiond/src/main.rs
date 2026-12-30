@@ -1840,8 +1840,8 @@ impl App {
                     let chats: Vec<usage::Chat> = list
                         .into_iter()
                         .map(|(panel, title, place, session, open)| {
-                            let (members, messages, spent) = if open { hub.chat_data(&panel) } else { let ws = workspace::Workspace::load(&panel); (ws.members, ws.messages, ws.spent) };
-                            usage::Chat { panel, title, place, session, open, members, messages, spent }
+                            let kept = if open { hub.chat_data(&panel) } else { usage::Kept::of(&workspace::Workspace::load(&panel)) };
+                            usage::Chat { panel, title, place, session, open, kept: kept.whole() }
                         })
                         .collect();
                     usage::report(&chats, workspace::now_ms(), days, tz, session.as_deref())

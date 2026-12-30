@@ -3289,26 +3289,32 @@ pub mod tests {
         h.assert_snapshot("dash-moving");
         h.settle();
         h.assert_snapshot("dash-usage");
-        for (tab, open) in [("工具與資料", "cargo"), ("專案活動", "CPUI window: add an agent"), ("錯誤", "驗證")] {
-            h.click(Role::Label, tab);
+        h.click(Role::Label, "協作");
+        h.advance(Duration::from_millis(200));
+        with_reports(&mut h);
+        h.settle();
+        h.assert_snapshot("dash-team");
+        for (tab, open) in [("工具與資料", "cargo"), ("錯誤", "驗證")] {
+            // The tab, not a column of that name under it.
+            let at = h.all(Role::Label).iter().filter(|x| x.name() == Some(tab)).map(|x| x.center()).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            h.click_at(at);
             h.advance(Duration::from_millis(200));
             with_reports(&mut h);
             h.settle();
-            if tab == "專案活動" {
-                h.click(Role::Label, "⎇ main");
-                h.settle();
-            }
             // The first by that name is a card's; the list's comes after it.
             let of = h.all(Role::Label).iter().filter(|x| x.name() == Some(open)).map(|x| x.rect()).nth((tab == "錯誤") as usize).unwrap();
             h.click_at((of.x + 5.0, of.y + 5.0));
             h.settle();
-            h.assert_snapshot(match tab { "工具與資料" => "dash-tools", "專案活動" => "dash-git", _ => "dash-errors" });
+            h.assert_snapshot(match tab { "工具與資料" => "dash-tools", _ => "dash-errors" });
         }
         h.app.open("p");
         h.shortcut(Shortcut::command(','));
         h.settle();
-        for (page, name) in [("一般", "app-general"), ("Agents", "app-agents"), ("帳號", "app-accounts"), ("擴充功能", "app-extras"), ("咒語", "app-spells"), ("快捷鍵", "app-keys"), ("軟體資訊", "app-about")] {
+        for (page, name) in [("一般", "app-general"), ("Agents", "app-agents"), ("帳號", "app-accounts"), ("擴充功能", "app-extras"), ("咒語", "app-spells"), ("儲存空間", "app-storage"), ("快捷鍵", "app-keys"), ("軟體資訊", "app-about")] {
             h.app.page(page);
+            // It asks as it opens, and turns till that comes.
+            h.advance(Duration::from_millis(200));
+            with_reports(&mut h);
             h.settle();
             h.assert_snapshot(name);
         }
@@ -4363,13 +4369,21 @@ pub mod tests {
         let used = |key: &str, srv: &str, calls: u64, fails: u64| json!({ "key": key, "name": key, "srv": srv, "calls": calls, "fails": fails, "refused": 2, "rate": if calls > 0 { Some(1.0 - fails as f64 / calls as f64) } else { None }, "views": 3, "refs": 4, "hits": 5, "tok": calls * 240, "last": now - day, "cats": if fails > 0 { json!({ "exit": fails, "timeout": 1 }) } else { json!({}) }, "errs": if fails > 0 { json!([{ "at": now - 9_000_000, "err": "error: test failed", "cat": "exit", "who": "claude", "chat": "p", "chat_title": "dev", "msg": "2" }]) } else { json!([]) }, "who": [["claude", 30], ["you", 4]], "daily": [[4, 1], [9, 0], [0, 0], [12, 3], [6, 0], [2, 0], [7, 1]] });
         let tree = |path: &str, state: &str, why: &str| json!({ "path": path, "branch": if state == "gone" { None } else { Some("feat/x") }, "head": "abc1234", "used": now - 9 * day, "bytes": 2_300_000_000u64, "build": 1_900_000_000u64, "merged": state == "free", "state": state, "why": why });
         let mistake = |id: u64, group: &str, category: &str, model: &str, lesson: &str| json!({ "project": "s", "project_name": "Recursion", "id": id.to_string(), "at": now - id * day / 2, "chat": "p", "chat_title": "dev", "chat_open": true, "alias": "claude", "kind": "task_back", "text": "沒有先跑測試就說完成", "model": model, "lesson": lesson, "group": group, "category": category, "msgs": [12] });
+        let help = |n: u64, failed: u64| json!({ "n": n, "answered": n - failed, "failed": failed, "cancelled": 0, "fresh": n * 58_000, "cached": n * 2_100_000, "ms": n * 154_000, "each": { "fresh": 29_000 * n, "ms": 31_000 * n } });
+        let asked = |msg: &str, sort: &str, state: &str, to: &str, text: &str| json!({ "at": now - 7_200_000, "panel": "p", "msg": msg, "title": "dev", "open": msg != "3", "from": "claude", "to": to, "sort": sort, "text": text, "state": state, "fresh": 88_000, "cached": 2_456_000, "ms": if state == "failed" { 0 } else { 246_000 } });
+        let team = json!({ "all": help(9, 1), "own": { "fresh": 910_000, "cached": 48_000_000, "ms": 5_400_000 },
+            "sorts": [{ "sort": "check", "sum": help(6, 1) }, { "sort": "make", "sum": help(2, 0) }, { "sort": "", "sum": help(1, 0) }],
+            "agents": [{ "name": "codex", "kind": "codex", "sum": help(5, 1) }, { "name": "claude3", "kind": "claude", "sum": help(4, 0) }],
+            "series": (0..7).map(|i| json!({ "at": now - (6 - i) * day, "by": { "claude": ([0, 1, 0, 2, 0, 1, 0][i as usize]), "codex": ([0, 0, 1, 1, 0, 2, 1][i as usize]) } })).collect::<Vec<_>>(),
+            "list": [asked("1", "check", "answered", "codex", "請審查我寫好的改動，只讀，不要改檔"), asked("2", "make", "answering", "claude3", "把設定頁缺的補上"), asked("3", "", "failed", "codex", "請複看剛補的三項")] });
         for m in [
             json!({ "t": "accounts", "accounts": [{ "id": "x", "kind": "claude", "name": "工作", "email": "a@example.com", "logged_in": true, "usage": { "five_hour": 0.32, "seven_day": 0.81 }, "resets": { "five_hour": now / 1000 + 8000, "seven_day": now / 1000 - 60 }, "usage_at": now - 120_000 }, { "id": "y", "kind": "codex", "name": "個人", "email": null, "logged_in": true, "usage": { "five_hour": 0.55 } }] }),
             json!({ "t": "usage_report", "days": 7, "session": null, "now": now, "bucket": "day", "total": sum(12_400_000, 3.2), "prev": sum(9_000_000, 2.0), "asked": 24, "per_msg": 516_000,
                 "series": (0..7).map(|i| json!({ "at": now - (6 - i) * day, "by": { "claude": 900_000 * (i + 1), "codex": 400_000 * (7 - i) } })).collect::<Vec<_>>(),
                 "chats": [{ "panel": "p", "title": "dev", "place": "Recursion", "open": true, "asked": 20, "per_msg": 400_000, "context": 0.62, "why": ["context", "everyone"], "sum": sum(9_000_000, 3.2) }, { "panel": "gone", "title": "舊的聊天", "place": "", "open": false, "asked": 4, "per_msg": null, "context": null, "why": [], "sum": { "tokens": 120, "cost": 0.0, "unpriced": 0, "turns": 1, "cache_rate": 0.2 } }],
                 "models": [{ "model": "opus-5.6", "turns": 30, "avg_in": 300_000, "avg_out": 2400, "avg_ms": 42_000, "cost_per_turn": 0.1, "priced": 12, "sum": sum(1, 0.0) }, { "model": "?codex", "turns": 11, "avg_in": 90_000, "avg_out": 900, "avg_ms": null, "cost_per_turn": null, "priced": 0, "sum": sum(1, 0.0) }],
-                "top": [{ "panel": "p", "msg": "m", "text": "把設定頁缺的補上，然後跑一次全部的測試", "title": "dev", "place": "Recursion", "open": true, "to": [], "turns": 6, "tokens": 2_100_000, "cost": 0.0, "unpriced": 1, "why": [{ "k": "everyone" }, { "k": "relay", "n": 3 }, { "k": "tools", "n": 41 }] }] }),
+                "top": [{ "panel": "p", "msg": "m", "text": "把設定頁缺的補上，然後跑一次全部的測試", "title": "dev", "place": "Recursion", "open": true, "to": [], "turns": 6, "tokens": 2_100_000, "cost": 0.0, "unpriced": 1, "why": [{ "k": "everyone" }, { "k": "relay", "n": 3 }, { "k": "tools", "n": 41 }] }],
+                "team": team }),
             json!({ "t": "stats_report", "days": 7, "session": null, "runs": "all", "kinds": { "cli": [used("cargo", "", 120, 31), used("git", "", 80, 0)], "mcp": [used("chat_read", "recursion", 40, 1)], "skill": [used("dataviz", "", 3, 0)], "know": [used("架構筆記", "", 6, 0)] } }),
             json!({ "t": "git_report", "days": 7, "projects": [{ "id": "s", "name": "Recursion", "git": true, "repo": "/src/recursion", "trunk": "main", "commits": 34, "agent": 28, "files": 120, "add": 8210, "del": 1402, "daily": [[4, 3, 900, 100, 12], [0, 0, 0, 0, 0], [8, 8, 2000, 300, 30], [6, 5, 1200, 400, 20], [3, 3, 700, 100, 9], [9, 6, 3000, 402, 40], [4, 3, 410, 100, 9]], "top": [["ui/src/App.tsx", 9, 300, 120]], "recent": [{ "hash": "3e8bad2", "at": now - 3_600_000, "subject": "CPUI window: add an agent", "agent": true, "add": 900, "del": 120, "n": 9, "files": [["src/join.rs", 206, 0]] }, { "hash": "603fb76", "at": now - day, "subject": "Release 0.1.39", "agent": false, "add": 4, "del": 4, "n": 2, "files": [["package.json", 1, 1]] }], "trees": [tree("/src/wt/free", "free", ""), tree("/src/wt/dirty", "dirty", "{\"changed\":3,\"untracked\":1}"), tree("/src/wt/gone", "gone", "")] }, { "id": "t", "name": "筆記", "git": false }] }),
             json!({ "t": "memory_stats", "project": null, "mistakes": [mistake(1, "驗證", "沒跑測試", "opus-5.6", ""), mistake(2, "驗證", "沒看畫面", "opus-5.6", "L"), mistake(3, "驗證", "沒跑測試", "gpt-6.3", ""), mistake(5, "範圍", "改太多", "opus-5.6", ""), mistake(7, "", "", "", "")], "lessons": [{ "project": "s", "id": "L", "label": "L7", "at": now - 4 * day, "when": "說完成之前", "off": false, "group": "驗證", "category": "沒跑測試" }] }),
@@ -4478,8 +4492,15 @@ pub mod tests {
         assert_eq!(asked(&h)[1], ("usage_report".into(), 30));
         assert!(h.find(Role::Label, "12.4M").is_none(), "not the week's numbers");
         h.click(Role::Label, "7 天");
-        h.click(Role::Label, "專案活動");
+        // A tab that was kept, and is there no more.
+        h.app.prefs.dash.tab = "project".into();
         calm(&mut h);
+        assert_eq!(h.app.prefs.dash.tab, "usage");
+        h.shortcut(Shortcut::command(','));
+        h.app.page("儲存空間");
+        h.app.sent.borrow_mut().clear();
+        calm(&mut h);
+        assert!(asked(&h).contains(&("git_report".into(), 1)), "{:?}", asked(&h));
         with_reports(&mut h);
         h.settle();
         h.app.sent.borrow_mut().clear();
@@ -4495,6 +4516,8 @@ pub mod tests {
         h.click_at((yes.x + yes.w / 2.0, yes.y + yes.h / 2.0));
         calm(&mut h);
         assert_eq!(h.app.sent.borrow().iter().map(|m| (m["t"].as_str().unwrap().to_string(), m["path"].as_str().unwrap_or("").to_string())).collect::<Vec<_>>(), [("worktree_release".into(), "/src/wt/free".into()), ("git_report".into(), String::new())]);
+        h.key(Key::Escape);
+        h.settle();
         // A chat of the list opens.
         // Not the sidebar's.
         let tab = h.all(Role::Label).into_iter().filter(|e| e.name() == Some("用量")).map(|e| e.center()).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
@@ -4530,9 +4553,9 @@ pub mod tests {
         until(&mut h, "usage", &|w| w.model.reports.usage.is_some());
         h.settle();
         h.assert_snapshot("real-usage");
-        for (tab, name) in [("工具與資料", "real-tools"), ("專案活動", "real-git"), ("錯誤", "real-errors")] {
+        for (tab, name) in [("工具與資料", "real-tools"), ("錯誤", "real-errors")] {
             h.click(Role::Label, tab);
-            until(&mut h, tab, &|w| match name { "real-tools" => w.model.reports.stats.is_some(), "real-git" => w.model.reports.git.is_some(), _ => w.model.reports.mistakes.is_some() });
+            until(&mut h, tab, &|w| match name { "real-tools" => w.model.reports.stats.is_some(), _ => w.model.reports.mistakes.is_some() });
             h.settle();
             h.assert_snapshot(name);
             assert!(h.find(Role::Label, "更新中…").is_none(), "{tab} could be read");
@@ -4900,10 +4923,10 @@ pub mod tests {
         h.app.model.apply(json!({ "t": "state", "state": { "lang": "en", "theme": "claude-dark", "panels": { "p": { "kind": "workspace", "title": "dev" } }, "sessions": [{ "id": "s", "name": "Recursion", "cwd": "/src/recursion", "windows": [{ "id": "w", "root": { "panel": "p" } }] }] } }));
         let mut left = std::collections::BTreeSet::new();
         // What the samples say themselves.
-        let theirs = ["比較一下", "範圍", "驗證", "筆記", "個人", "把設定頁", "舊的聊天", "最強", "預設模型", "工作", "看一個", "畫圖表", "畫架構圖", "程式結束了", "繁體中文", "中文 0Oo"];
+        let theirs = ["比較一下", "請審查我", "請複看", "範圍", "驗證", "筆記", "個人", "把設定頁", "舊的聊天", "最強", "預設模型", "工作", "看一個", "畫圖表", "畫架構圖", "程式結束了", "繁體中文", "中文 0Oo"];
         let mut see = |h: &mut Harness<Window>, name: &str| {
             h.app.model.lang = Some("en".into());
-            if h.app.open.as_deref() == Some(crate::home::DASHBOARD) {
+            if h.app.open.as_deref() == Some(crate::home::DASHBOARD) || name == "settings-storage" {
                 h.advance(Duration::from_millis(200));
                 with_reports(h);
             }
@@ -4931,13 +4954,13 @@ pub mod tests {
             h.app.open(page);
             see(&mut h, name);
         }
-        for tab in ["tools", "project", "errors"] {
+        for tab in ["team", "tools", "errors"] {
             h.app.prefs.dash.tab = tab.into();
             see(&mut h, tab);
         }
         h.app.open("p");
         h.shortcut(Shortcut::command(','));
-        for p in ["General", "Agents", "Accounts", "Extensions", "Spells", "Remote hosts", "Shortcuts", "About"] {
+        for p in ["General", "Agents", "Accounts", "Extensions", "Spells", "Remote hosts", "Storage", "Shortcuts", "About"] {
             h.app.page(p);
             see(&mut h, &format!("settings-{}", p.to_lowercase().replace(' ', "-")));
         }

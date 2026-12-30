@@ -1,11 +1,16 @@
 //! Home's Dashboard: what the agents used, over a span of days, across every chat (the closed
 //! ones too), and which of the human's messages it went on. Read from the chats' messages: each
 //! agent turn's usage is on its first message (`Message::usage`), and a turn belongs to the
-//! human message it followed, relays between agents included.
+//! human message it followed, relays between agents included. What was put away as recaps counts
+//! too, and so do agents that have left.
 
-use crate::workspace::{AgentKind, Body, Member, Message, Spent, TurnUsage};
+use crate::recaps::RecapRef;
+use crate::workspace::{AgentKind, Body, FormerMember, Member, Message, Spent, TurnUsage, Workspace};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+
+mod team;
 
 /// One chat's messages and agents, and where it is.
 pub struct Chat {
@@ -15,10 +20,106 @@ pub struct Chat {
     pub place: String,
     pub session: String,
     pub open: bool,
+    pub kept: Kept,
+}
+
+/// What of a chat the report is made from.
+#[derive(Default)]
+pub struct Kept {
     pub members: Vec<Member>,
+    /// Agents that have left, by member id.
+    pub former: BTreeMap<String, FormerMember>,
     pub messages: Vec<Message>,
     /// Turns a rewind took out of the chat: still counted, tied to no question.
     pub spent: Vec<Spent>,
+    pub recaps: Vec<RecapRef>,
+    /// The tools run in the turns of put away messages, by the turn's first message.
+    tools: HashMap<String, u64>,
+}
+
+impl Kept {
+    pub fn of(ws: &Workspace) -> Kept {
+        Kept { members: ws.members.clone(), former: ws.former.clone(), messages: ws.messages.clone(), spent: ws.spent.clone(), recaps: ws.recaps.clone(), tools: HashMap::new() }
+    }
+
+    /// With what was put away as recaps back before the rest. It reads files: not with a chat locked.
+    pub fn whole(mut self) -> Kept {
+        let mut all = vec![];
+        for p in self.recaps.iter().filter(|r| !r.deleted).filter_map(|r| put_away(&r.project, r.id)) {
+            all.extend(p.messages.iter().cloned());
+            self.tools.extend(p.tools.iter().map(|(k, n)| (k.clone(), *n)));
+        }
+        all.append(&mut self.messages);
+        self.messages = all;
+        self
+    }
+
+    /// The kind of agent a member is or was; of one that nothing is known of, what its model says.
+    fn kind(&self, id: &str, model: Option<&str>) -> Option<AgentKind> {
+        let there = self.members.iter().find(|m| m.id == id).map(|m| m.kind);
+        there.or_else(|| self.former.get(id).map(|f| f.kind)).or_else(|| match model? {
+            m if m.starts_with("claude") => Some(AgentKind::Claude),
+            m if m.starts_with("gpt") || m.starts_with("codex") => Some(AgentKind::Codex),
+            _ => None,
+        })
+    }
+
+    fn alias(&self, id: &str) -> Option<&str> {
+        self.members.iter().find(|m| m.id == id).map(|m| m.alias.as_str()).or_else(|| self.former.get(id).map(|f| f.alias.as_str()))
+    }
+}
+
+/// A recap's messages, only what the report needs of them.
+struct PutAway {
+    messages: Vec<Message>,
+    tools: HashMap<String, u64>,
+}
+
+fn put_away(project: &str, id: u64) -> Option<Arc<PutAway>> {
+    // Read once, as the page asks again every minute. Its number may be another recap's later (one
+    // put back or deleted frees it): what was read goes by its file's time.
+    type Cache = Mutex<HashMap<(String, u64), (std::time::SystemTime, Arc<PutAway>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = (project.to_string(), id);
+    let made = std::fs::metadata(crate::recaps::file(project, id)).and_then(|m| m.modified()).ok();
+    let Some(made) = made else {
+        cache.lock().unwrap().remove(&key);
+        return None;
+    };
+    if let Some((_, p)) = cache.lock().unwrap().get(&key).filter(|x| x.0 == made) {
+        return Some(p.clone());
+    }
+    let p = Arc::new(slim(&crate::recaps::read(project, id).ok()?));
+    cache.lock().unwrap().insert(key, (made, p.clone()));
+    Some(p)
+}
+
+/// The human's messages (their beginning), what agents asked each other, and each turn's usage.
+fn slim(all: &[Message]) -> PutAway {
+    let mut out = PutAway { messages: vec![], tools: HashMap::new() };
+    // member → the first message of its turn.
+    let mut turn: HashMap<&str, &str> = HashMap::new();
+    for m in all {
+        if m.usage.is_some() {
+            turn.insert(&m.from, &m.id);
+        }
+        if matches!(m.body, Body::Tool { .. }) {
+            if let Some(t) = turn.get(m.from.as_str()) {
+                *out.tools.entry(t.to_string()).or_default() += 1;
+            }
+        }
+        let body = match &m.body {
+            Body::Text { text } if m.from == "you" => Body::Text { text: text.chars().take(400).collect() },
+            Body::Inquiry { .. } => m.body.clone(),
+            _ if m.usage.is_some() => Body::Text { text: String::new() },
+            _ => continue,
+        };
+        let mut x: Message = serde_json::from_value(json!({ "id": m.id, "ts": m.ts, "seq": m.seq, "from": m.from, "kind": "text", "text": "" })).expect("a message");
+        (x.to, x.usage, x.ask, x.body) = (m.to.clone(), m.usage.clone(), m.ask.clone(), body);
+        out.messages.push(x);
+    }
+    out
 }
 
 /// A prompt cache's life: after this long without a turn, an agent's next turn reads it all again.
@@ -120,8 +221,8 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
     let mut answered_tokens = 0u64;
 
     for c in chats.iter().filter(|c| session.is_none_or(|s| s == c.session)) {
-        let members: HashMap<&str, &Member> = c.members.iter().map(|m| (m.id.as_str(), m)).collect();
-        let turns = turns_of(c, &members);
+        let k = &c.kept;
+        let turns = turns_of(k);
         let mut sum = Sum::default();
         let mut per_msg: HashMap<usize, PerMsg> = HashMap::new();
         let mut causes = (0u64, 0u64, 0u64, 0u64); // relay tokens, cold tokens, full turns, everyone extra
@@ -164,10 +265,10 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
             }
         }
         // How long turns took, by model: from the turns that say when they started and ended.
-        let usages = c.messages.iter().filter_map(|m| m.usage.as_ref().map(|u| (m.ts, &m.from, u))).chain(c.spent.iter().map(|s| (s.ts, &s.from, &s.usage)));
+        let usages = k.messages.iter().filter_map(|m| m.usage.as_ref().map(|u| (m.ts, &m.from, u))).chain(k.spent.iter().map(|s| (s.ts, &s.from, &s.usage)));
         for (_, from, u) in usages.filter(|(ts, _, _)| *ts >= since) {
             if let (Some(s), Some(e)) = (u.started, u.ended) {
-                let x = by_model.entry(model_of(u, members.get(from.as_str()).map(|m| m.kind))).or_default();
+                let x = by_model.entry(model_of(u, k.kind(from, u.model.as_deref()))).or_default();
                 x.1 += e.saturating_sub(s);
                 x.2 += 1;
             }
@@ -175,7 +276,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
         // Each human message in the span: what its turns came to.
         let mut asked = 0u64;
         let mut on_questions = 0u64;
-        for (i, m) in c.messages.iter().enumerate() {
+        for (i, m) in k.messages.iter().enumerate() {
             let Body::Text { text } = &m.body else { continue };
             if m.from != "you" || m.ts < since {
                 continue;
@@ -205,7 +306,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
             if *tools >= 5 {
                 why.push(json!({ "k": "tools", "n": tools }));
             }
-            let to: Vec<String> = m.to.iter().filter_map(|id| members.get(id.as_str()).map(|x| x.alias.clone())).collect();
+            let to: Vec<String> = m.to.iter().filter_map(|id| k.alias(id).map(str::to_string)).collect();
             let snippet: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
             tops.push(json!({ "panel": c.panel, "msg": m.id, "text": snippet, "title": c.title, "place": c.place, "open": c.open, "to": to, "turns": s.turns, "tokens": s.tokens(), "cost": s.cost, "unpriced": s.unpriced, "why": why }));
         }
@@ -215,7 +316,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
             continue;
         }
         // The chat's fullest agent now, for its context column.
-        let context = c.members.iter().filter(|m| m.context_window > 0).map(|m| m.context_used as f64 / m.context_window as f64).fold(None::<f64>, |a, b| Some(a.map_or(b, |a| a.max(b))));
+        let context = k.members.iter().filter(|m| m.context_window > 0).map(|m| m.context_used as f64 / m.context_window as f64).fold(None::<f64>, |a, b| Some(a.map_or(b, |a| a.max(b))));
         let tokens = sum.tokens().max(1);
         let mut why = vec![];
         if context.is_some_and(|x| x > 0.8) || causes.2 > 0 {
@@ -258,6 +359,7 @@ pub fn report(chats: &[Chat], now: u64, days: u64, tz_min: i64, session: Option<
         "chats": rows,
         "models": models,
         "top": tops,
+        "team": team::report(chats.iter().filter(|c| session.is_none_or(|s| s == c.session)), since, &(0..n_buckets as u64).map(|i| first_bucket + i * bucket).collect::<Vec<_>>()),
     })
 }
 
@@ -281,7 +383,7 @@ fn model_of(u: &TurnUsage, kind: Option<AgentKind>) -> String {
 /// its first words). An agent's first turn for a question addressed to it answers the human; its
 /// other turns for that question were set off by another agent (a relay). Turns a rewind took
 /// out come last, tied to no question.
-fn turns_of(c: &Chat, members: &HashMap<&str, &Member>) -> Vec<Turn> {
+fn turns_of(c: &Kept) -> Vec<Turn> {
     let by_seq: HashMap<u64, usize> = c.messages.iter().enumerate().filter(|(_, m)| m.from == "you" && matches!(m.body, Body::Text { .. })).map(|(i, m)| (m.seq, i)).collect();
     let mut out = vec![];
     let mut human: Option<usize> = None;
@@ -307,8 +409,8 @@ fn turns_of(c: &Chat, members: &HashMap<&str, &Member>) -> Vec<Turn> {
                 let asked = q.to.is_empty() || q.to.contains(&m.from);
                 !(asked && answered.entry(h).or_default().insert(m.from.as_str()))
             });
-            let member = members.get(m.from.as_str()).copied();
-            out.push(Turn { at, kind: member.map(|x| x.kind), model: model_of(u, member.map(|x| x.kind)), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger, relay, cold, full: full(u), tools: 0 });
+            let kind = c.kind(&m.from, u.model.as_deref());
+            out.push(Turn { at, kind, model: model_of(u, kind), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger, relay, cold, full: full(u), tools: c.tools.get(&m.id).copied().unwrap_or(0) });
             open.insert(m.from.as_str(), out.len() - 1);
             last_turn.insert(m.from.as_str(), u.ended.unwrap_or(at));
         }
@@ -320,8 +422,8 @@ fn turns_of(c: &Chat, members: &HashMap<&str, &Member>) -> Vec<Turn> {
     }
     for s in &c.spent {
         let u = &s.usage;
-        let member = members.get(s.from.as_str()).copied();
-        out.push(Turn { at: u.started.unwrap_or(s.ts), kind: member.map(|x| x.kind), model: model_of(u, member.map(|x| x.kind)), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger: None, relay: false, cold: false, full: full(u), tools: 0 });
+        let kind = c.kind(&s.from, u.model.as_deref());
+        out.push(Turn { at: u.started.unwrap_or(s.ts), kind, model: model_of(u, kind), input: u.input, cached: u.cached, output: u.output, cost: u.cost_usd, trigger: None, relay: false, cold: false, full: full(u), tools: 0 });
     }
     out
 }
@@ -351,7 +453,7 @@ mod tests {
     }
 
     fn chat(messages: Vec<Message>) -> Chat {
-        Chat { panel: "p".into(), title: "t".into(), place: "proj".into(), session: "s".into(), open: true, members: vec![member("a", AgentKind::Claude), member("b", AgentKind::Codex)], messages, spent: vec![] }
+        Chat { panel: "p".into(), title: "t".into(), place: "proj".into(), session: "s".into(), open: true, kept: Kept { members: vec![member("a", AgentKind::Claude), member("b", AgentKind::Codex)], messages, ..Default::default() } }
     }
 
     const NOW: u64 = 100 * DAY_MS;
@@ -434,9 +536,9 @@ mod tests {
         let mut u = used(100, 0, 0, None).unwrap();
         u.model = Some("opus".into());
         let mut c = chat(vec![text("you", t, &[], None), text("a", t + 1, &[], Some(u.clone()))]);
-        c.spent = vec![Spent { ts: t - 10, from: "a".into(), usage: TurnUsage { model: Some("sonnet".into()), ..used(50, 0, 0, None).unwrap() } }];
+        c.kept.spent = vec![Spent { ts: t - 10, from: "a".into(), usage: TurnUsage { model: Some("sonnet".into()), ..used(50, 0, 0, None).unwrap() } }];
         // An older turn, from before the model was kept.
-        c.messages.push(text("b", t + 2, &[], used(7, 0, 0, None)));
+        c.kept.messages.push(text("b", t + 2, &[], used(7, 0, 0, None)));
         let r = report(&[c], NOW, 7, 0, None);
         assert_eq!(r["total"]["tokens"], 157);
         let models: Vec<&str> = r["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap()).collect();
@@ -489,5 +591,51 @@ mod tests {
         assert!((opus["cost_per_turn"].as_f64().unwrap() - 0.2).abs() < 1e-9);
         let sum: u64 = models.iter().map(|m| m["sum"]["tokens"].as_u64().unwrap()).sum();
         assert_eq!(sum, 11110);
+    }
+
+    #[test]
+    fn agents_that_left_count_as_what_they_were() {
+        let t = NOW - HOUR_MS;
+        let on = |model: &str| Some(TurnUsage { model: Some(model.into()), ..used(100, 0, 0, None).unwrap() });
+        let mut c = chat(vec![text("gone", t, &[], used(10, 0, 0, None)), text("x", t, &[], on("gpt-6.3-astra")), text("y", t, &[], on("claude-opus-5-6")), text("z", t, &[], on("qwen3"))]);
+        c.kept.former.insert("gone".into(), FormerMember { alias: "codex".into(), kind: AgentKind::Codex });
+        let r = report(&[c], NOW, 7, 0, None);
+        let by = |k: &str| r["series"].as_array().unwrap().iter().filter_map(|b| b["by"][k].as_u64()).sum::<u64>();
+        assert_eq!((by("codex"), by("claude"), by("other")), (110, 100, 100));
+    }
+
+    #[test]
+    fn what_was_put_away_as_a_recap_still_counts() {
+        let t = NOW - HOUR_MS;
+        let mut long = text("you", t, &["b"], None);
+        long.body = Body::Text { text: "word ".repeat(1000) };
+        let mut all = vec![long, text("b", t + 1, &[], used(1000, 0, 10, None))];
+        all.extend((0..6).map(|i| tool("b", t + 2 + i)));
+        all.push(text("b", t + 20, &[], None));
+        let project = format!("usage-{}", uuid::Uuid::new_v4().simple());
+        let r = crate::recaps::made(1, &project, "p", "t", 1, 9, &all);
+        crate::recaps::store(&r, &all, &[], &HashMap::new()).unwrap();
+        let mut c = chat(vec![text("a", t + 30, &[], used(5, 0, 0, None))]);
+        c.kept.recaps = serde_json::from_value(json!([{ "id": 1, "project": project, "from": 1, "to": 9, "title": "" }, { "id": 2, "project": project, "from": 10, "to": 12, "title": "no file" }])).unwrap();
+        c.kept = c.kept.whole();
+        // Only what the report needs is kept of it.
+        assert_eq!(c.kept.messages.len(), 3);
+        let r = report(&[c], NOW, 7, 0, None);
+        assert_eq!((&r["total"]["tokens"], &r["asked"]), (&json!(1015), &json!(1)));
+        assert_eq!(r["top"][0]["tokens"], 1015);
+        assert!(r["top"][0]["why"].as_array().unwrap().contains(&json!({ "k": "tools", "n": 6 })), "{}", r["top"][0]);
+        // Put back in the chat, and another made that gets its number: that one's, not what was read before.
+        crate::recaps::remove(&project, 1).unwrap();
+        let whole = |project: &str| {
+            let mut c = chat(vec![]);
+            c.kept.recaps = serde_json::from_value(json!([{ "id": 1, "project": project, "from": 1, "to": 9, "title": "" }])).unwrap();
+            c.kept = c.kept.whole();
+            report(&[c], NOW, 7, 0, None)["total"]["tokens"].clone()
+        };
+        assert_eq!(whole(&project), 0);
+        let other = [text("b", t, &[], used(70, 0, 7, None))];
+        crate::recaps::store(&crate::recaps::made(1, &project, "p", "t", 1, 9, &other), &other, &[], &HashMap::new()).unwrap();
+        assert_eq!(whole(&project), 77);
+        let _ = std::fs::remove_dir_all(crate::recaps::dir(&project));
     }
 }

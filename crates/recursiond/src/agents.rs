@@ -883,8 +883,8 @@ impl Hub {
     }
 
     /// A chat's agents and messages as they are now, for the usage Dashboard.
-    pub fn chat_data(&self, panel: &str) -> (Vec<Member>, Vec<Message>, Vec<crate::workspace::Spent>) {
-        self.with_ws(panel, |ws| (ws.members.clone(), ws.messages.clone(), ws.spent.clone()))
+    pub fn chat_data(&self, panel: &str) -> crate::usage::Kept {
+        self.with_ws(panel, |ws| crate::usage::Kept::of(ws))
     }
 
     /// Each chat's last words, newest chat first, for Home's Welcome: when, who, the start of
