@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 mod about;
 mod chat;
 mod ends;
+pub mod fresh;
 pub mod recap;
 pub mod decide;
 pub mod catalog;
@@ -326,6 +327,12 @@ struct Runtime {
     compacting: HashMap<String, String>,
     /// Of those, the ones whose process is still to start: whether they were stopped meanwhile.
     compact_starts: HashMap<String, bool>,
+    /// Of those, the ones whose summary is being written (agents/fresh.rs): dropped, the writer stops.
+    fresh_stops: HashMap<String, tokio::sync::oneshot::Sender<()>>,
+    /// Those whose summary failed: not tried again by itself.
+    fresh_failed: HashSet<String>,
+    #[cfg(test)]
+    fresh_in_test: bool,
     /// Compacting members a round skipped: they get their own round once the compact is done.
     missed: HashSet<String>,
     /// member → whether its turn (the one in progress, or its last) is a Parallel one, as what it
@@ -356,6 +363,8 @@ impl Runtime {
         self.missed.remove(member);
         self.compacting.remove(member);
         self.compact_starts.remove(member);
+        self.fresh_stops.remove(member);
+        self.fresh_failed.remove(member);
         self.answers_held.remove(member);
         self.turn_list.remove(member);
         self.reminding.remove(member);
@@ -2015,7 +2024,10 @@ impl Hub {
     /// wrong later is said in the chat.
     pub async fn compact(self: &Arc<Self>, panel: &str, member: &str, cwd: String) -> Result<(), String> {
         let m = self.compact_begin(panel, member, &cwd)?;
-        self.compact_run(panel, &m, cwd).await;
+        // By itself: a summary (agents/fresh.rs) takes a minute or two, and who asked for it (the
+        // window, whose next word may be to stop it) isn't to wait for that.
+        let (hub, panel) = (self.clone(), panel.to_string());
+        tokio::spawn(async move { hub.compact_run(&panel, &m, cwd).await });
         Ok(())
     }
 
@@ -2043,6 +2055,9 @@ impl Hub {
     }
 
     async fn compact_run(self: &Arc<Self>, panel: &str, m: &Member, cwd: String) {
+        if self.compact_fresh(panel, m, &cwd).await {
+            return;
+        }
         let running = self.procs.lock().unwrap().contains_key(&(panel.to_string(), m.id.clone()));
         let up = if running {
             Ok(())
@@ -2102,7 +2117,15 @@ impl Hub {
 
     /// The compact finished (or failed): say so, then give it what it missed.
     async fn compact_done(self: &Arc<Self>, panel: &str, member: &str, tokens: Option<(u64, u64)>, error: Option<String>) {
-        let Some(cwd) = self.rt(panel, |r| r.compacting.remove(member)) else { return };
+        self.compact_over(panel, member, tokens, error, None).await;
+    }
+
+    /// `said`: what the chat is told of one that went well, in place of the usual line.
+    async fn compact_over(self: &Arc<Self>, panel: &str, member: &str, tokens: Option<(u64, u64)>, error: Option<String>, said: Option<String>) {
+        let Some(cwd) = self.rt(panel, |r| {
+            r.fresh_stops.remove(member);
+            r.compacting.remove(member)
+        }) else { return };
         // Claude's "after" count leaves out its system prompt and tools, so it reads far lower than
         // the context really is: what those took before (the context then, less the "before"
         // count) is added back. Codex says nothing of the size after. Either way the real figure
@@ -2114,10 +2137,14 @@ impl Hub {
                 m.context_estimated = true;
             }
         });
+        if error.is_none() && said.is_none() {
+            self.codex_compacted(panel, member);
+        }
         let alias = self.alias_of(panel, member).unwrap_or_default();
         match (error, tokens) {
             (Some(e), _) => self.system(panel, member, tr!("agent.compactFailed", alias = alias, error = e), true),
             (None, Some((before, _))) => self.system(panel, member, tr!("agent.compacted", alias = alias, before = before), false),
+            (None, None) if said.is_some() => self.system(panel, member, said.unwrap_or_default(), false),
             (None, None) => self.system(panel, member, tr!("agent.compactedPlain", alias = alias), false),
         }
         // What it missed meanwhile comes as a round of its own, so it never held anyone else's up.
@@ -2307,6 +2334,8 @@ impl Hub {
         let gone = self.with_ws(panel, |ws| {
             let gone = ws.members.iter().find(|m| m.id == member).cloned();
             ws.members.retain(|m| m.id != member);
+            ws.told.remove(member);
+            ws.handovers.remove(member);
             if let Some(g) = &gone {
                 ws.former.insert(g.id.clone(), crate::workspace::FormerMember { alias: g.alias.clone(), kind: g.kind });
             }
@@ -2889,6 +2918,7 @@ impl Hub {
             self.trigger(&panel, &member, &cwd).await;
         } else {
             self.member_done(&panel, &member, &cwd).await;
+            self.room_after_turn(&panel, &member, &cwd);
         }
     }
 
@@ -3298,7 +3328,11 @@ impl Hub {
             let queued: HashSet<String> = r.queue.iter().filter(|b| !b.open && (!b.parallel || b.needs(&members).contains(&m.id))).flat_map(|b| b.msgs.iter().map(|x| x.0.clone())).collect();
             (waiting, answering, r.held.get(&m.id).cloned().unwrap_or_default(), queued)
         });
-        let joining = m.seen == 0 && m.temp_run.is_none();
+        // A new conversation of one that had another (agents/fresh.rs): its summary of that, and the
+        // chat's latest again, its own words too.
+        let handover = self.with_ws(panel, |ws| ws.handovers.get(&m.id).filter(|h| h.owed).cloned());
+        let joining = (m.seen == 0 || handover.is_some()) && m.temp_run.is_none();
+        let (again, from) = (handover.is_some(), if handover.is_some() { 0 } else { m.seen });
         let (batch, upto, images, held, latest, entries) = self.with_ws(panel, |ws| {
             let names = ws.names();
             let m_id = m.id.as_str();
@@ -3323,13 +3357,17 @@ impl Hub {
                     && ws.members.iter().any(|a| a.id == x.from && a.status != MemberStatus::Idle)
                     && ws.turns.get(&x.from).and_then(|t| t.last()).is_none_or(|t| t.end.is_some() || x.seq > t.upto)
             };
-            let new = |x: &&Message| ((x.seq > m.seen && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some()) && (x.run.is_none() || x.from == m.id) && !queued.contains(&x.id) && ours(x) && parallel::told(ws, x, &m.id);
+            let new = |x: &&Message| ((x.seq > from && x.seq < upto) || late.contains(&x.seq)) && (x.from != m.id || x.from_thread.is_some() || (again && matches!(x.body, Body::Text { .. }))) && (x.run.is_none() || x.from == m.id) && !queued.contains(&x.id) && ours(x) && parallel::told(ws, x, &m.id);
             let (held, unseen): (Vec<&Message>, Vec<&Message>) = ws.messages.iter().filter(new).partition(|x| in_hand(ws, x));
             let held: HashSet<u64> = held.iter().map(|x| x.seq).collect();
             // `seen` is the last seq handed over, so the next delivery starts after it.
             let upto = upto - 1;
-            let latest = entry_request(&unseen, &m.id);
-            let attach = |x: &Message| x.from == "you" && (!joining || Some(x.seq) == latest);
+            // (What it answered in its conversation before isn't asked again.)
+            let latest = entry_request(&unseen, &m.id).filter(|n| !again || *n > m.seen);
+            // Codex keeps a picture for good and sends it again at each step: one sent to another
+            // agent it is only told of.
+            let its = |x: &Message| m.kind != AgentKind::Codex || x.to.is_empty() || x.to.contains(&m.id);
+            let attach = |x: &Message| x.from == "you" && if joining { Some(x.seq) == latest } else { its(x) };
             let images: Vec<String> = unseen.iter().filter(|x| attach(x)).flat_map(|x| x.files.iter().filter(|f| crate::files::is_image(f)).cloned()).collect();
             // What a message answers, for its header: `, replying to @x's message #12: "…"`, or
             // with a part of it selected, that part exactly.
@@ -3372,7 +3410,7 @@ impl Hub {
                             files.push_str(&format!("\n(attached files, read them yourself: {})", other.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")));
                         }
                         if !pics.is_empty() {
-                            let hint = if attach(x) { "attached images" } else { "earlier images, read by path if needed" };
+                            let hint = if attach(x) { "attached images" } else if joining { "earlier images, read by path if needed" } else { "images, sent to another agent: read by path if needed" };
                             files.push_str(&format!("\n({hint}: {})", pics.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")));
                         }
                         for r in &x.refs {
@@ -3445,7 +3483,8 @@ impl Hub {
             .collect();
         let mut batch = batch;
         let (omitted, first_out, last_out) = trim_history(&mut batch, joining);
-        if batch.is_empty() {
+        // (Nothing new, all it was shown before: no turn for that.)
+        if batch.is_empty() || (again && !self.with_ws(panel, |ws| ws.messages.iter().any(|x| late.contains(&x.seq) || (x.seq > m.seen && x.seq <= upto && x.from != m.id && (x.from != "system" || matches!(&x.body, Body::Run { woke: Some(w), .. } if *w == m.id)))))) {
             return Ok(false);
         }
         // Who is who: each one's kind and model, and the roles it holds here.
@@ -3471,6 +3510,7 @@ impl Hub {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        self.recall_told(panel, m, &roster);
         let (ver, seen_ver) = self.rt(panel, |r| (r.roster_version, r.roster_seen.get(&m.id).copied()));
         let mut text = String::new();
         // Its own copy of the project, when what it answers was said in Parallel.
@@ -3485,6 +3525,12 @@ impl Hub {
         if seen_ver != Some(ver) {
             text.push_str(&format!("[Recursion] Members of this chat: {roster}. You are @{}.\n", m.alias));
             self.rt(panel, |r| r.roster_seen.insert(m.id.clone(), ver));
+        }
+        if let Some(h) = &handover {
+            text.push_str(&format!(
+                "[Recursion] Your conversation before this one had grown long and was closed; you go on in this new one. The chat is the same. Your own handover from it, written after message #{}:\n<handover>\n{}\n</handover>\nThe messages up to #{} below were shown to you there: they are here for what follows, not to be answered again.\n",
+                h.upto, h.text, h.upto
+            ));
         }
         if joining {
             text.push_str(&self.entry_guide(panel, &m.id, latest));
@@ -3597,7 +3643,8 @@ impl Hub {
             };
             text.push_str(&format!("[Recursion] ({omitted} earlier messages omitted{range}; read them with the chat_read tool if you need them)\n"));
         }
-        if entries {
+        let how = entries && !self.knows_how(panel, m);
+        if how {
             text.push_str(about::HOW);
         }
         text.push_str(&batch.join("\n\n"));
@@ -3682,6 +3729,10 @@ impl Hub {
                 return Err(e);
             }
         }
+        // Its conversation was gone and Codex began another: handed what one that joins is.
+        if let Some(m) = self.lost_conversation(panel, m).filter(|_| !running) {
+            return Box::pin(self.deliver(panel, &m, cwd)).await;
+        }
         // Read now: starting it again just above may have ended some.
         let lost = self.with_ws(panel, |ws| ws.members.iter().find(|x| x.id == m.id).map(|x| x.bg_lost.clone())).unwrap_or_default();
         if !lost.is_empty() {
@@ -3732,6 +3783,7 @@ impl Hub {
             if !lost.is_empty() {
                 self.update_member(panel, &m.id, |x| x.bg_lost.clear());
             }
+            self.keep_told(panel, m, &roster, how);
             if let Some(told) = mode_told {
                 self.with_ws(panel, |ws| ws.mode.told.insert(m.id.clone(), told));
             }

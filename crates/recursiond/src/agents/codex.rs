@@ -28,6 +28,18 @@ impl Rpc {
         Rpc { next_id: AtomicU64::new(1), pending: Mutex::new(HashMap::new()), thread_id: Mutex::new(None), turn_id: Mutex::new(None) }
     }
 
+    #[cfg(test)]
+    pub(super) fn for_test(thread: &str) -> Self {
+        let rpc = Rpc::new();
+        *rpc.thread_id.lock().unwrap() = Some(thread.into());
+        rpc
+    }
+
+    #[cfg(test)]
+    pub(super) fn answer_for_test(&self, id: u64) {
+        self.resolve(id, json!({ "result": { "turn": { "id": "t" } } }));
+    }
+
     async fn call(&self, hub: &Hub, panel: &str, member: &str, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -655,6 +667,12 @@ impl Reader {
                 if let Some(id) = self.items.get(item).cloned() {
                     self.turn_text.push_str(&delta);
                     hub.more_text(&panel, &id, &delta);
+                }
+            }
+            // In the middle of a turn, by itself (one asked for is seen to as it ends).
+            "item/completed" if params["item"]["type"] == "contextCompaction" => {
+                if !hub.is_compacting(&panel, &member) {
+                    hub.codex_compacted(&panel, &member);
                 }
             }
             "item/completed" => {
