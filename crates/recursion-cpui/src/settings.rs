@@ -142,6 +142,8 @@ pub fn step(from: f32, up: bool) -> f32 {
 }
 
 /// A few common ones to pick from, of those installed; any other can be written (ui/src/Settings.tsx).
+/// Codex's conversation begun again from a summary (the daemon's agents/fresh.rs).
+const FRESH: &str = "codex.fresh.on";
 const SANS: [&str; 6] = ["Inter", "Noto Sans TC", "PingFang TC", "Source Han Sans TC", "Roboto", "Ubuntu"];
 const MONO: [&str; 8] = ["JetBrains Mono", "SF Mono", "Menlo", "Fira Code", "Cascadia Code", "Hack", "Iosevka", "Noto Sans Mono CJK TC"];
 
@@ -543,9 +545,9 @@ impl Window {
     }
 
     fn agent_tools(&mut self, ui: &mut Ui<'_>, l: Look) {
-        hint(ui, l, tr!("Recursion 幫各家 agent 開的工具，預設全開；改了之後，agent 下次啟動才生效。"));
+        hint(ui, l, tr!("Recursion 幫各家 agent 開的工具，除了另外註明的，預設全開；改了之後，agent 下次啟動才生效。"));
         let tools_there: [(&str, &[(&str, &str, &str)]); 3] = [
-            ("Codex", &[("codex.update_plan", "update_plan", tr!("Codex 的計畫：工作時在聊天裡顯示待辦清單")), ("codex.reasoning", "reasoning summary", tr!("Codex 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）"))]),
+            ("Codex", &[("codex.update_plan", "update_plan", tr!("Codex 的計畫：工作時在聊天裡顯示待辦清單")), ("codex.reasoning", "reasoning summary", tr!("Codex 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）")), (FRESH, "fresh conversation", tr!("Codex 對話變長時（約 11 萬 token），做完手上的事就寫摘要、換一個新對話，比較省用量；手動壓縮也一樣。整理約要 1～2 分鐘，聊天記錄不變。預設關閉，換了馬上生效"))]),
             ("Claude · Gemini · ACP", &[("recursion.todo_update", "todo_update", tr!("Recursion 提供的待辦工具，給沒有內建計畫的 agent 用"))]),
             ("Claude", &[("claude.thinking", "thinking", tr!("Claude 的思考摘要：工作時在聊天裡顯示一行（只給你看，不給 agent）"))]),
         ];
@@ -559,11 +561,13 @@ impl Window {
                                 ui.text(name).mono().text_size(13);
                                 hint(ui, l, what);
                             });
-                            let on = !self.model.tools_off.iter().any(|x| x == id);
+                            // (This one is off unless listed, the others on.)
+                            let listed = self.model.tools_off.iter().any(|x| x == id);
+                            let on = listed == (*id == FRESH);
                             if flick(ui, on, name) {
                                 let mut off = self.model.tools_off.clone();
                                 off.retain(|x| x != id);
-                                if on {
+                                if !listed {
                                     off.push(id.to_string());
                                 }
                                 self.acts.push(Act::Send(json!({ "t": "set_tools_off", "off": off })));

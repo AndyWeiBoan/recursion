@@ -25,7 +25,7 @@ impl Hub {
         self.send_to(panel, only, text, cwd, None, reply_to, None, files, refs, asks, skill, spells, vec![], &[]).await
     }
 
-    async fn rewind_to(self: &Arc<Self>, panel: &str, target: &str, cwd: &str) -> Result<(), String> {
+    pub(super) async fn rewind_to(self: &Arc<Self>, panel: &str, target: &str, cwd: &str) -> Result<(), String> {
         let seq_of = || self.with_ws(panel, |ws| ws.messages.iter().find(|m| m.id == target && m.from == "you").map(|m| m.seq));
         seq_of().ok_or_else(|| tr!("chat.err.rewindGone"))?;
         // Stop whatever runs and drop what waits, then let the answers wind down: nothing they
@@ -70,7 +70,9 @@ impl Hub {
         let members = self.with_ws(panel, |ws| ws.members.clone());
         for m in members {
             let marks = self.with_ws(panel, |ws| ws.turns.get(&m.id).cloned().unwrap_or_default());
-            let back = Back::plan(m.kind, &marks, seq);
+            // Back to before its conversation began again: that summary tells of what is gone.
+            let undone = self.with_ws(panel, |ws| ws.handovers.get(&m.id).is_some_and(|h| seq <= h.upto) && ws.handovers.remove(&m.id).is_some());
+            let back = if undone { Back::Fresh } else { Back::plan(m.kind, &marks, seq) };
             if back == Back::Keep {
                 continue;
             }
@@ -89,6 +91,9 @@ impl Hub {
                 }
             });
             let fresh = back == Back::Fresh;
+            if fresh {
+                self.starts_over(panel, &m.id);
+            }
             let seen = match back {
                 Back::To { seen, .. } => seen,
                 _ => 0,
@@ -155,6 +160,7 @@ impl Hub {
             return;
         }
         self.with_ws(panel, |ws| ws.turns.remove(member));
+        self.starts_over(panel, member);
         self.update_member(panel, member, |m| {
             m.cli_session_id = None;
             m.seen = 0;
@@ -207,6 +213,7 @@ impl Hub {
             }
         });
         if failed {
+            self.starts_over(panel, member);
             self.update_member(panel, member, |m| m.seen = 0);
         }
         self.mark_dirty(panel);

@@ -907,6 +907,12 @@ pub struct Workspace {
     /// member id → the last recap it was told about.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub recaps_told: std::collections::BTreeMap<String, u64>,
+    /// member id → what its Codex conversation was told, and the summary of the one before it
+    /// (agents/fresh.rs).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub told: std::collections::BTreeMap<String, crate::agents::fresh::Told>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub handovers: std::collections::BTreeMap<String, crate::agents::fresh::Handover>,
     /// Turns a rewind took out of the chat, kept for the usage they cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spent: Vec<Spent>,
