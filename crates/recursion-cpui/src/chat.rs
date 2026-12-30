@@ -82,6 +82,8 @@ pub enum Row {
     End(usize),
     /// An agent asks whether it may.
     Ask(usize),
+    /// The master stopped: it goes on, or another takes over.
+    Stopped(usize),
     Poll(usize),
     Doc(usize),
     Note(usize),
@@ -99,7 +101,7 @@ impl Row {
     /// The message it is of, and which of that one's rows.
     fn at(&self) -> (usize, u8) {
         match self {
-            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) | Row::Changed(at) | Row::Asked(at) => (*at, 0),
+            Row::Text { at, .. } | Row::Note(at) | Row::Ask(at) | Row::Stopped(at) | Row::Poll(at) | Row::Doc(at) | Row::Change(at) | Row::Changed(at) | Row::Asked(at) => (*at, 0),
             Row::Tools(calls) | Row::Subs(calls) => (calls[0], 0),
             Row::Name(at) => (*at, 1),
             Row::Think { at, .. } => (*at, 0),
@@ -164,6 +166,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
                 "text" if redo(m) => out.push(Row::Redo(t[0])),
                 "text" => out.push(Row::Text { at: t[0], head: true }),
                 "poll" => out.push(Row::Poll(t[0])),
+                "master_stopped" => out.push(Row::Stopped(t[0])),
                 // How it ended is for the agents: its card shows it.
                 "knowledge" if m.change.as_ref().is_some_and(|c| !c.outcome.is_empty()) => {}
                 "knowledge" if m.change.is_some() => out.push(Row::Change(t[0])),
@@ -180,7 +183,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
         let of = |kind: &str| t.iter().copied().filter(|&i| messages[i].kind == kind).collect::<Vec<_>>();
         let words: Vec<usize> = of("text").into_iter().filter(|&i| !messages[i].text.is_empty() || messages[i].streaming).collect();
         let calls = of("tool");
-        let plans: Vec<usize> = of("todo").into_iter().filter(|&i| !messages[i].todos.is_empty()).collect();
+        let plans: Vec<usize> = of("todo").into_iter().filter(|&i| !messages[i].todos.is_empty() || messages[i].split.is_some()).collect();
         let cards: Vec<Row> = t.iter().filter_map(|&i| match messages[i].kind.as_str() {
             "permission" => Some(Row::Ask(i)),
             "inquiry" => Some(Row::Asked(i)),
@@ -210,7 +213,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
         let lists: Vec<Row> = plans.iter().map(|&at| Row::Todo { at, calls: calls.clone(), thought: mind }).collect();
         let took: Vec<&Msg> = calls.iter().map(|&i| &messages[i]).filter(|c| !keeps_list(c)).collect();
         let calls: Vec<usize> = calls.into_iter().filter(|&i| !plans.iter().any(|&p| step_of(&messages[p].todos, &took, &messages[i]).is_some()) && !(told && !messages[i].is_error && keeps_list(&messages[i]))).collect();
-        let (subs, calls): (Vec<usize>, Vec<usize>) = calls.into_iter().partition(|&i| messages[i].sub.is_some());
+        let (subs, calls): (Vec<usize>, Vec<usize>) = calls.into_iter().partition(|&i| messages[i].is_sub());
         if !subs.is_empty() {
             out.push(Row::Subs(subs));
         }
@@ -271,7 +274,7 @@ fn modes(lines: &mut Vec<Row>, chat: &Chat) {
         let begins = |l: &Row| match l {
             Row::Text { head, .. } => *head,
             Row::Note(i) => ["system", "you", ""].contains(&all[*i].from.as_str()),
-            Row::Name(_) | Row::Redo(_) | Row::Earlier(_) | Row::Poll(_) | Row::Change(_) => true,
+            Row::Name(_) | Row::Redo(_) | Row::Earlier(_) | Row::Poll(_) | Row::Change(_) | Row::Stopped(_) => true,
             _ => false,
         };
         let before = lines.iter().position(|l| begins(l) && l.at().0 >= at).unwrap_or(lines.len());
@@ -501,6 +504,7 @@ impl Window {
                         }),
                         Row::Asked(at) => ui.column().w_fill().pl(into - 8).py(3).children(|ui| inquiry(ui, acts, chat, &chat.messages[*at], panel, unfolded)),
                         Row::Ask(at) => ui.column().w_fill().pl(into).py(6).children(|ui| ask(ui, acts, chat, &chat.messages[*at])),
+                        Row::Stopped(at) => ui.column().w_fill().pl(into).py(6).children(|ui| stopped(ui, acts, chat, &chat.messages[*at], panel)),
                         Row::Poll(at) => ui.column().w_fill().pl(into).py(8).children(|ui| match chat.polls.iter().find(|p| p.id == chat.messages[*at].poll) {
                             Some(p) => poll(ui, acts, chat, p, panel),
                             None => drop(ui.text(tr!("這場投票不在了")).text_size(12.5).text_color(l.dim)),
@@ -1111,7 +1115,7 @@ fn tools(ui: &mut Ui<'_>, calls: &[&Msg], busy: bool, turns: bool, unfolded: &mu
     let id = &calls[0].id;
     let open = unfolded.contains(id);
     let now = calls.iter().position(|c| busy && c.under_way());
-    let failed = calls.iter().filter(|c| c.is_error).count();
+    let failed = calls.iter().filter(|c| c.failed()).count();
     let label = match (now, failed) {
         // Which, and what for.
         (Some(i), _) => {
@@ -1455,14 +1459,15 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
     let open = unfolded.contains(&key);
     let result = c.result.as_deref().map(str::trim).filter(|r| !r.is_empty());
     let began = format!("{}:{:02}", clock(c.ts), c.ts / 1000 % 60);
+    let (held, failed) = (c.held_back(), c.failed());
     let (_, r) = ui.row().w_fill().h(26).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
         ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
-        let ran = c.ended.map(|e| took(e.saturating_sub(c.ts))).unwrap_or(if busy && c.under_way() { "…".into() } else { "—".into() });
+        let ran = if held { tr!("沒有執行").into() } else { c.ended.map(|e| took(e.saturating_sub(c.ts))).unwrap_or(if busy && c.under_way() { "…".into() } else { "—".into() }) };
         if !step {
             ui.text(&began).mono().text_size(11.5).text_color(l.dim2);
             ui.text(&ran).mono().text_size(11.5).text_color(l.dim2);
         }
-        ui.text(&c.name).text_size(12.5).font_semibold().text_color(if c.is_error { l.err } else { ink });
+        ui.text(&c.name).text_size(12.5).font_semibold().text_color(if failed { l.err } else if held { l.dim } else { ink });
         ui.text(c.summary.lines().next().unwrap_or("")).text_size(12.5).text_color(l.dim).truncate().w_fill();
         if step {
             ui.text(&ran).text_size(12).text_color(l.dim2);
@@ -1476,7 +1481,7 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
         }
     }
     if !open {
-        if let Some(why) = result.filter(|_| c.is_error) {
+        if let Some(why) = result.filter(|_| failed) {
             ui.row().w_fill().pl(26).pb(4).children(|ui| drop(ui.text(why.lines().next().unwrap_or("")).mono().text_size(12).text_color(l.err).truncate()));
         }
         return;
@@ -1486,7 +1491,7 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
             ui.text(&c.detail).mono().text_size(12).text_color(l.dim).selectable().line_clamp(12);
         }
         match result {
-            Some(r) => drop(ui.text(r).mono().text_size(12).text_color(if c.is_error { l.err } else { ink }).selectable().line_clamp(12)),
+            Some(r) => drop(ui.text(r).mono().text_size(12).text_color(if failed { l.err } else { ink }).selectable().line_clamp(12)),
             None => drop(ui.text(if busy && c.under_way() { tr!("執行中…") } else { tr!("沒有輸出") }).text_size(12).text_color(l.dim)),
         }
     }));
@@ -1584,6 +1589,44 @@ fn ask(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg) {
         } else {
             ui.text(&m.summary).mono().text_size(12).text_color(l.dim).truncate();
         }
+    });
+}
+
+/// The chat's master stopped before it was through: why, what is still open, and who goes on.
+fn stopped(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, panel: &str) {
+    let l = look(ui);
+    let done = match m.state.as_str() {
+        "again" => Some(tr!("已請它繼續")),
+        "moved" => Some(tr!("已換人接手")),
+        "over" => Some(tr!("已不需要處理")),
+        _ => None,
+    };
+    ui.column().w_fill().px(14).py(10).gap(8).rounded(10).border(1, if done.is_none() { l.warn.alpha(0.6) } else { l.line }).children(|ui| {
+        ui.row().w_fill().gap(8).children(|ui| {
+            ui.text(tr!("master @{} 停下來了", chat.name(&m.who))).text_size(13.5).font_semibold();
+            if let Some(d) = done {
+                ui.spacer();
+                ui.text(d).text_size(12.5).text_color(l.dim);
+            }
+        });
+        ui.text(&m.why).text_size(12.5).text_color(if done.is_none() { l.fg2 } else { l.dim }).w_fill().line_clamp(if done.is_none() { 4 } else { 1 });
+        if done.is_some() {
+            return;
+        }
+        if !m.left.is_empty() {
+            ui.text(&m.left).text_size(12.5).text_color(l.fg2);
+        }
+        let mut send = |member: Option<&str>| acts.push(Act::Send(json!({ "t": "ws_master_again", "panel": panel, "msg": m.id, "member": member })));
+        ui.row().w_fill().gap(8).flex_wrap().children(|ui| {
+            if ui.button(tr!("讓它繼續")).primary().small().clicked() {
+                send(None);
+            }
+            for x in chat.members.iter().filter(|x| x.id != m.who && !x.muted && x.temp_run.is_null() && x.temp_task.is_null()) {
+                if ui.key(&x.id, |ui| ui.button(tr!("換 @{} 接手", x.alias)).small().clicked()) {
+                    send(Some(&x.id));
+                }
+            }
+        });
     });
 }
 

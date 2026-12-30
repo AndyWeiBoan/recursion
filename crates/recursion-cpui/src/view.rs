@@ -2434,6 +2434,29 @@ pub mod tests {
     }
 
     #[test]
+    fn a_master_that_stopped_goes_on_or_another_takes_over() {
+        let mut card = msg("2", 2, "system", "master_stopped", "");
+        (card["who"], card["why"], card["left"], card["state"]) = (json!("a"), json!("API Error: 500"), json!("待辦還有 2 步沒做完"), json!("open"));
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        let members = json!([{ "id": "a", "alias": "claude" }, { "id": "b", "alias": "codex" }, { "id": "c", "alias": "quiet", "muted": true }]);
+        h.app.got(json!({ "t": "ws_state", "panel": "p", "ws": { "members": members, "master": "a", "messages": [msg("1", 1, "you", "text", "go"), card.clone()] } }));
+        h.settle();
+        picture(&mut h, "master-stopped");
+        assert!(shows(&h, "master @claude 停下來了") && shows(&h, "API Error: 500") && shows(&h, "待辦還有 2 步沒做完"));
+        assert!(h.find(Role::Button, "換 @claude 接手").is_none() && h.find(Role::Button, "換 @quiet 接手").is_none());
+        h.click(Role::Button, "讓它繼續");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_master_again", "panel": "p", "msg": "2", "member": null }));
+        h.click(Role::Button, "換 @codex 接手");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_master_again", "panel": "p", "msg": "2", "member": "b" }));
+        card["state"] = json!("moved");
+        h.app.got(json!({ "t": "ws_msg", "panel": "p", "msg": card }));
+        h.settle();
+        assert!(shows(&h, "已換人接手") && h.find(Role::Button, "讓它繼續").is_none());
+    }
+
+    #[test]
     fn the_master_is_picked_in_the_list_and_what_it_asked_opens_and_stops() {
         let mut q = msg("2", 2, "a", "inquiry", "look at x.rs");
         q["whom"] = json!("b");
@@ -2702,6 +2725,24 @@ pub mod tests {
         h.settle();
         h.get(Role::Button, "任務頁重做 1 / 6");
         picture(&mut h, "todo-named");
+    }
+
+    #[test]
+    fn what_a_master_decided_on_sharing_stands_over_its_list_or_alone() {
+        let list = |id: &str, seq: u64, how: &str, why: &str, todos: Value| json!({ "id": id, "seq": seq, "from": "a", "kind": "todo", "turn": true, "title": "重做登入", "split": { "how": how, "why": why }, "todos": todos });
+        let step = |id: u32, text: &str, state: &str| json!({ "id": id, "text": text, "state": state });
+        let long = "Codex 改登入畫面，我改後端驗證，兩邊的檔案互不重疊，最後由 Codex 獨立檢查一次我改的權限判斷";
+        let mut h = window(vec![msg("1", 1, "you", "text", "做"), list("2", 2, "share", long, json!([step(1, "看舊版", "done"), step(2, "改後端", "doing")])),
+            msg("3", 3, "you", "text", "再改一個"), list("4", 4, "own", "只改一個設定，拆開沒有好處", json!([]))]);
+        h.settle();
+        assert!(shows(&h, "分工") && shows(&h, long));
+        assert!(shows(&h, "自己做") && shows(&h, "只改一個設定，拆開沒有好處"));
+        assert!(!shows(&h, "重做登入 0 / 0"), "with no list there is none to open");
+        picture(&mut h, "todo-split");
+        // Shut and over, it goes with the list.
+        h.click(Role::Button, "重做登入 1 / 2 · 已停止");
+        h.settle();
+        assert!(!shows(&h, long) && shows(&h, "自己做"));
     }
 
     #[test]
@@ -3950,6 +3991,35 @@ pub mod tests {
         let folder = h.app.prefs.side;
         picture(&mut h, "side-narrow");
         assert!(folder >= 280.0 && r > 0, "{folder}");
+    }
+
+    #[test]
+    fn a_subagent_turned_back_before_it_ran_is_none_and_no_failure() {
+        let agent = |id: &str, seq: u64, what: &str, result: &str, bad: bool| {
+            let mut m = msg(id, seq, "a", "tool", "");
+            (m["name"], m["summary"], m["result"], m["is_error"], m["sub"]) = ("Agent".into(), what.into(), result.into(), bad.into(), json!({ "tools": 0, "done": true, "report": result }));
+            m
+        };
+        let late = "PreToolUse:Agent hook error: Not run yet: the human follows your to-do list, and you haven't updated it for over two minutes.";
+        let mut m = msg("2", 2, "a", "text", "派人看。");
+        m["turn"] = true.into();
+        let mut h = window(vec![
+            msg("1", 1, "you", "text", "做"), m,
+            agent("3", 3, "標準審查", late, true),
+            agent("4", 4, "規格審查", "看過了", false),
+            agent("5", 5, "相容審查", &format!("{}{late}", "x".repeat(200)), true),
+        ]);
+        let calm = |h: &mut Harness<Window>| drop(h.advance(Duration::from_millis(600)));
+        calm(&mut h);
+        // (What only quotes those words, further on, did fail.)
+        assert!(h.app.lines["p"].1.contains(&Row::Subs(vec![3, 4])) && h.app.lines["p"].1.contains(&Row::Tools(vec![2])));
+        for words in ["2 個 subagent", "1 個失敗", "1 個完成"] {
+            assert!(shows(&h, words), "{words}");
+        }
+        h.click(Role::Button, "跑了 1 個工具");
+        calm(&mut h);
+        assert!(shows(&h, "沒有執行") && shows(&h, "標準審查") && !shows(&h, late), "why, when opened");
+        picture(&mut h, "held-back");
     }
 
     #[test]

@@ -33,8 +33,8 @@ pub fn over(m: &Msg) -> Option<u64> {
 /// theirs isn't ticked yet.
 pub fn step_of(todos: &[Step], calls: &[&Msg], m: &Msg) -> Option<usize> {
     let begun = step_at(todos, m.ts);
-    let Some(at) = calls.iter().position(|c| c.id == m.id).filter(|_| m.sub.is_some()) else { return begun };
-    let with = |c: &&&Msg| c.sub.is_some() && step_at(todos, c.ts) == begun;
+    let Some(at) = calls.iter().position(|c| c.id == m.id).filter(|_| m.is_sub()) else { return begun };
+    let with = |c: &&&Msg| c.is_sub() && step_at(todos, c.ts) == begun;
     let group: Vec<&&Msg> = calls[..at].iter().rev().take_while(with).chain(calls[at..].iter().take_while(with)).collect();
     let now = now();
     let within = |s: &Step| {
@@ -113,6 +113,9 @@ pub struct Plan<'a> {
 impl Plan<'_> {
     pub fn show(&self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, unfolded: &mut HashSet<String>) {
         let (l, m, n) = (look(ui), self.m, self.m.todos.len());
+        if n == 0 {
+            return self.split(ui);
+        }
         let done = m.todos.iter().filter(|t| t.state == "done").count();
         let waits = if self.live || done == n { vec![] } else { self.chat.shared(m).0 };
         let stopped = if self.live || done == n {
@@ -155,6 +158,10 @@ impl Plan<'_> {
                 ui.text(tr!("{again} 項重查中")).text_size(12.5).text_color(l.err);
             }
         });
+        // What it is at now says so even when shut; what is over only once opened.
+        if !shut || self.live {
+            ui.column().w_fill().pl(18).children(|ui| self.split(ui));
+        }
         if !shut {
             let every = format!("all:{}", m.id);
             let all = unfolded.contains(&every);
@@ -177,6 +184,15 @@ impl Plan<'_> {
         }
     }
 
+    /// What a master decided on sharing the work, and why.
+    fn split(&self, ui: &mut Ui<'_>) {
+        let (l, Some(s)) = (look(ui), &self.m.split) else { return };
+        ui.row().w_fill().gap(8).pb(4).children(|ui| {
+            ui.text(if s.how == "share" { tr!("分工") } else { tr!("自己做") }).text_size(13).line_height(20).text_color(l.dim);
+            ui.text(&s.why).text_size(13).line_height(20).text_color(l.dim2).w_fill();
+        });
+    }
+
     /// Whether its subagents may be at work: one in the background goes on after its turn.
     fn alive(&self) -> bool {
         self.live || self.chat.members.iter().any(|m| m.id == self.m.from && !m.bg_tasks.is_empty())
@@ -187,7 +203,7 @@ impl Plan<'_> {
     }
 
     fn stands(&self, c: &Msg) -> Option<Stands> {
-        c.sub.is_some().then(|| stands(self.chat, c, self.alive()))
+        c.is_sub().then(|| stands(self.chat, c, self.alive()))
     }
 
     fn open_redo(&self, s: &Step) -> bool {
@@ -225,7 +241,7 @@ impl Plan<'_> {
 
     fn bits(&self, i: usize) -> Vec<Bit<'_>> {
         let of = |ts| step_at(&self.m.todos, ts) == Some(i);
-        let mut all: Vec<Bit> = self.calls.iter().filter(|c| step_of(&self.m.todos, &self.calls, c) == Some(i)).map(|c| if c.sub.is_some() { Bit::Sub(c) } else { Bit::Call(c) }).collect();
+        let mut all: Vec<Bit> = self.calls.iter().filter(|c| step_of(&self.m.todos, &self.calls, c) == Some(i)).map(|c| if c.is_sub() { Bit::Sub(c) } else { Bit::Call(c) }).collect();
         if let Some(m) = self.thoughts {
             all.extend(m.steps.iter().filter(|t| !t.text.trim().is_empty() && of(t.start)).map(|t| Bit::Thought(t, format!("thought:{}:{}", m.id, t.start))));
         }

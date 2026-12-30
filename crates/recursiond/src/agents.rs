@@ -16,6 +16,7 @@ use tokio::sync::broadcast;
 
 mod about;
 mod chat;
+mod ends;
 pub mod recap;
 pub mod decide;
 pub mod catalog;
@@ -39,7 +40,9 @@ pub mod master;
 mod parallel;
 mod translate;
 mod tidy;
+mod split;
 mod steps;
+mod stuck;
 pub use auto::{allow_workflow_checks, pick_parts, run_dir, run_rule, try_check, try_star_script};
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
@@ -255,6 +258,8 @@ struct Runtime {
     /// The lists an agent was reminded of (once each), and whose turn in progress is only that.
     list_told: HashSet<String>,
     reminding: HashSet<String>,
+    /// Who stopped, and was told of (agents/stuck.rs).
+    stuck: stuck::Told,
     /// Who was told it is the chat's master.
     master_told: HashSet<String>,
     /// member → what its turn in progress may write, in a chat with a master (agents/holds.rs),
@@ -278,6 +283,16 @@ struct Runtime {
     turn_start: HashMap<String, (u64, Option<u64>)>,
     /// Members told to stop in the turn they are in.
     stopped: HashSet<String>,
+    /// Turns on their way to an agent or being wound up; the look for what no turn keeps, on or
+    /// not, and since when each idle agent kept something; the process each one's turn was handed
+    /// to (agents/ends.rs).
+    transit: HashMap<String, ends::Way>,
+    looking: bool,
+    loose_since: HashMap<String, u64>,
+    turn_gen: HashMap<String, u64>,
+    /// How many rounds each agent was let go with: more than when it was looked at, and what it has
+    /// is a new round's.
+    handed: HashMap<String, u64>,
     /// member → its to-do list's message in the turn in progress (updated in place).
     turn_todo: HashMap<String, String>,
     /// member → its thinking card in the turn in progress, and when the card was last sent to
@@ -299,6 +314,8 @@ struct Runtime {
     slips_checked: HashMap<String, u64>,
     /// Members sitting out for the chat's usage limit (told once each time).
     limited: HashSet<String>,
+    /// Those that compacted for a plan that waited for them (auto.rs), and at which turn of theirs.
+    made_room: HashMap<String, u64>,
     /// Each member's own rules as it was last told them.
     agent_seen: HashMap<String, String>,
     /// What each agent was last told its roles carry (roles.rs `standing`).
@@ -307,6 +324,8 @@ struct Runtime {
     todos_seen: HashMap<String, String>,
     /// Members compacting their conversation → the chat's folder, to deliver what waited meanwhile.
     compacting: HashMap<String, String>,
+    /// Of those, the ones whose process is still to start: whether they were stopped meanwhile.
+    compact_starts: HashMap<String, bool>,
     /// Compacting members a round skipped: they get their own round once the compact is done.
     missed: HashSet<String>,
     /// member → whether its turn (the one in progress, or its last) is a Parallel one, as what it
@@ -335,6 +354,8 @@ impl Runtime {
         self.more.remove(member);
         self.asking.remove(member);
         self.missed.remove(member);
+        self.compacting.remove(member);
+        self.compact_starts.remove(member);
         self.answers_held.remove(member);
         self.turn_list.remove(member);
         self.reminding.remove(member);
@@ -627,6 +648,8 @@ fn failed_exit(out: &str) -> bool {
     })
 }
 
+/// How long an agent's process may take to start, to compact.
+const COMPACT_START: std::time::Duration = std::time::Duration::from_secs(90);
 /// How long an agent told to stop has to do so before its process is killed.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 4000 });
 
@@ -1359,6 +1382,8 @@ impl Hub {
                 .iter()
                 .filter(|m| m.from == member && from.is_none_or(|f| m.seq >= f))
                 .filter_map(|m| match &m.body {
+                    // Held back by us (gate.rs) it failed at nothing: there is nothing to learn.
+                    Body::Tool { result: Some(r), is_error: true, .. } if crate::gate::held_back(r) => None,
                     Body::Tool { name, result: Some(r), is_error, .. } => Some((name.clone(), *is_error || failed_exit(r))),
                     _ => None,
                 })
@@ -1986,40 +2011,93 @@ impl Hub {
 
     /// Has an idle agent summarise its own conversation (Claude's `/compact`, Codex's
     /// `thread/compact/start`) to free context. Rounds meanwhile go on without it; what it missed
-    /// reaches it afterwards in a round of its own.
+    /// reaches it afterwards in a round of its own. Err: it can't now, nothing was begun; what goes
+    /// wrong later is said in the chat.
     pub async fn compact(self: &Arc<Self>, panel: &str, member: &str, cwd: String) -> Result<(), String> {
+        let m = self.compact_begin(panel, member, &cwd)?;
+        self.compact_run(panel, &m, cwd).await;
+        Ok(())
+    }
+
+    /// It is compacting from here on, before anything is waited for: no round is handed to it, though
+    /// its process may take seconds to start (`compact_run`, to be called next).
+    fn compact_begin(self: &Arc<Self>, panel: &str, member: &str, cwd: &str) -> Result<Member, String> {
         let m = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).cloned()).ok_or_else(|| tr!("err.noAgent"))?;
-        if m.status != MemberStatus::Idle {
-            return Err(tr!("agent.err.busyCompact", alias = m.alias));
-        }
-        if m.cli_session_id.is_none() {
+        if m.cli_session_id.is_none() && m.status == MemberStatus::Idle {
             return Err(tr!("agent.err.nothingToCompact", alias = m.alias));
         }
-        let running = self.procs.lock().unwrap().contains_key(&(panel.to_string(), m.id.clone()));
-        if !running {
-            let cwd = self.member_dir(panel, &m.id).unwrap_or_else(|| cwd.clone());
-            match m.kind {
-                AgentKind::Claude => self.spawn(panel, &m, &cwd).await?,
-                AgentKind::Codex => self.spawn_codex(panel, &m, &cwd).await?,
-                AgentKind::Acp => self.spawn_acp(panel, &m, &cwd).await?,
+        // A round on its way to it has its lock already, before it says it is at work.
+        let free = m.status == MemberStatus::Idle && self.rt(panel, |r| {
+            let free = !r.busy.contains(member) && !r.compacting.contains_key(member);
+            if free {
+                r.compacting.insert(member.to_string(), cwd.to_string());
+                r.compact_starts.insert(member.to_string(), false);
             }
+            free
+        });
+        if !free {
+            return Err(tr!("agent.err.busyCompact", alias = m.alias));
         }
-        self.rt(panel, |r| r.compacting.insert(m.id.clone(), cwd));
-        self.update_member(panel, &m.id, |x| x.status = MemberStatus::Compacting);
-        let sent = match m.kind {
-            AgentKind::Claude => self.write(panel, &m.id, json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "/compact" }] } })).await,
-            AgentKind::Codex => {
-                let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).ok_or("Codex is not running")?;
-                rpc.compact(self, panel, &m.id).await
+        self.update_member(panel, member, |x| x.status = MemberStatus::Compacting);
+        Ok(m)
+    }
+
+    async fn compact_run(self: &Arc<Self>, panel: &str, m: &Member, cwd: String) {
+        let running = self.procs.lock().unwrap().contains_key(&(panel.to_string(), m.id.clone()));
+        let up = if running {
+            Ok(())
+        } else {
+            let cwd = self.member_dir(panel, &m.id).unwrap_or(cwd);
+            let start = async {
+                match m.kind {
+                    AgentKind::Claude => self.spawn(panel, m, &cwd).await,
+                    AgentKind::Codex => self.spawn_codex(panel, m, &cwd).await,
+                    AgentKind::Acp => self.spawn_acp(panel, m, &cwd).await,
+                }
+            };
+            // One that never comes up would keep it compacting for good: a stop waits for it too.
+            match tokio::time::timeout(COMPACT_START, start).await {
+                Ok(up) => up,
+                Err(_) => {
+                    self.kill(panel, &m.id).await;
+                    Err(tr!("agent.err.compactStart", secs = COMPACT_START.as_secs()))
+                }
             }
-            AgentKind::Acp => self.compact_acp(panel, &m.id).await,
+        };
+        if !self.compact_up(panel, &m.id).await {
+            return;
+        }
+        let sent = match (up, m.kind) {
+            (Err(e), _) => Err(e),
+            (_, AgentKind::Claude) => self.write(panel, &m.id, json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "/compact" }] } })).await,
+            (_, AgentKind::Codex) => {
+                let rpc = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone());
+                match rpc {
+                    Some(rpc) => rpc.compact(self, panel, &m.id).await,
+                    None => Err("Codex is not running".into()),
+                }
+            }
+            (_, AgentKind::Acp) => self.compact_acp(panel, &m.id).await,
         };
         if let Err(e) = sent {
-            self.rt(panel, |r| r.compacting.remove(&m.id));
-            self.update_member(panel, &m.id, |x| x.status = MemberStatus::Idle);
-            return Err(e);
+            self.compact_done(panel, &m.id, None, Some(e)).await;
         }
-        Ok(())
+    }
+
+    /// Its process is there to compact. False: it was stopped while that started, and only now is
+    /// there something to end (`interrupt`).
+    async fn compact_up(self: &Arc<Self>, panel: &str, member: &str) -> bool {
+        // It left the chat meanwhile: its process has no place in it.
+        if !self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member)) {
+            self.kill(panel, member).await;
+            return false;
+        }
+        if self.rt(panel, |r| r.compact_starts.remove(member)) != Some(true) {
+            return self.is_compacting(panel, member);
+        }
+        self.kill(panel, member).await;
+        self.compact_done(panel, member, None, Some(tr!("chat.stopped"))).await;
+        false
     }
 
     /// The compact finished (or failed): say so, then give it what it missed.
@@ -2046,8 +2124,11 @@ impl Hub {
         if self.rt(panel, |r| r.missed.remove(member) | r.pending.remove(member)) {
             // As what it missed was said.
             let parallel = self.rt(panel, |r| r.turn_parallel.get(member).copied()).unwrap_or_else(|| self.is_parallel(panel));
-            self.queue_as(panel, Some(vec![member.to_string()]), cwd, None, parallel);
+            self.queue_as(panel, Some(vec![member.to_string()]), cwd.clone(), None, parallel);
         }
+        // No turn of its keeps files now: what waited for them goes.
+        self.let_files_go(panel, member);
+        self.pump(panel, &cwd).await;
     }
 
     /// The roles a member holds (roles.rs), as they are written now.
@@ -2444,10 +2525,11 @@ impl Hub {
                 })
                 .collect()
         });
-        // Named with @ (outside the quotes), or else whoever wrote what it quotes, or else everyone.
+        // Named with @ (outside the quotes), or else the master, where there is one, whatever it quotes
+        // (the one quoted may be the master of before), or else whoever wrote that, or else everyone.
         // In Parallel each has a box of its own: the one for everyone is for everyone, whatever it quotes.
         let mut targeted = mentions(&crate::workspace::without_quotes(&text), &members, None);
-        if targeted.is_empty() && !self.is_parallel(panel) {
+        if targeted.is_empty() && !self.is_parallel(panel) && self.master_of(panel).is_none() {
             // And whoever made a picture, video or sound it quotes (its owner, not everyone).
             let owners = self.with_ws(panel, |ws| media_owners(ws, &files, &refs));
             for from in replies.iter().map(|r| &r.from).chain(owners.iter()) {
@@ -2657,7 +2739,11 @@ impl Hub {
         let cwd = &self.home(panel, cwd);
         let members = self.speakers(panel);
         let terms = self.terms(panel, cwd);
-        let (go, mut released) = self.rt(panel, |r| (r.release_on(&members, &terms), std::mem::take(&mut r.released)));
+        let (go, mut released) = self.rt(panel, |r| {
+            let go = r.release_on(&members, &terms);
+            go.iter().for_each(|m| *r.handed.entry(m.clone()).or_default() += 1);
+            (go, std::mem::take(&mut r.released))
+        });
         self.holds_shown(panel);
         // Recursion's own wakes waiting behind for no one but agents going now go with them: one
         // turn reads them all (three hand-ins in a row are one wake, not three). A human's message
@@ -2681,6 +2767,9 @@ impl Hub {
         self.arrive(panel, &released);
         self.came_late(panel, &released, &go);
         self.emit_round(panel);
+        self.look_if_kept(panel);
+        // (Each is handed its turn in turn: those after aren't taken for idle with a lock meanwhile.)
+        let _on_way: Vec<ends::Transit> = go.iter().map(|m| self.transit(panel, m, "handed")).collect();
         for t in go {
             self.trigger(panel, &t, cwd).await;
         }
@@ -2688,11 +2777,14 @@ impl Hub {
 
     /// Deliver to an agent now, or after its in-flight (interrupted) turn ends.
     async fn trigger(self: &Arc<Self>, panel: &str, member: &str, cwd: &str) {
+        let _on_way = self.transit(panel, member, "trigger");
         let Some(m) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).cloned()) else { return };
         if m.status != MemberStatus::Idle {
             self.rt(panel, |r| r.pending.insert(member.to_string()));
             return;
         }
+        // Something new for it: that it was stopped before is over, whether it can begin or not.
+        self.rt(panel, |r| r.stuck.halted.remove(member));
         // Muted: it sits out (and reads what it missed once it may speak again), unless a run woke
         // it for a task, which it does out of the chat's sight, or a poll asks for its vote.
         // An agent added for a workflow run likewise: it does its run's tasks, nothing else.
@@ -2743,9 +2835,10 @@ impl Hub {
     async fn member_done(self: &Arc<Self>, panel: &str, member: &str, cwd: &str) {
         self.inquiries_dropped(panel, member);
         self.let_files_go(panel, member);
-        if self.rt(panel, |r| r.busy.remove(member)) {
-            self.pump(panel, cwd).await;
-        }
+        // Its files going frees what waits for them too, and its lock may have been taken from it
+        // already ("Interrupt and send"): what waits is looked at whatever it had.
+        self.rt(panel, |r| r.busy.remove(member));
+        self.pump(panel, cwd).await;
         // A 👎 it never came to in its turn.
         if let Err(e) = Box::pin(self.step_wake(panel, member, cwd.to_string())).await {
             tracing::warn!(panel, error = e, "sending an agent back to a step");
@@ -2755,6 +2848,7 @@ impl Hub {
     /// Called when an agent's turn ends: hide [PASS], then either re-deliver (it was interrupted
     /// by a forced send) or free its lock. @mentions never wake anyone.
     async fn turn_ended(self: &Arc<Self>, panel: String, member: String, text: String, text_ids: Vec<String>, cwd: String) {
+        let _winding = self.transit(&panel, &member, "turn_ended");
         self.keep_copy(&panel, &member).await;
         let own = cwd;
         let cwd = self.home(&panel, &own);
@@ -2914,6 +3008,11 @@ impl Hub {
         // what it missed meanwhile goes to it then, as when a compact ends (else it would wait
         // for an end that never comes, and the agent not hear what is sent to it).
         if self.is_compacting(panel, &member) {
+            // (Its process still starts: it is ended once it is there, `compact_up`; what waits for
+            // it would start another beside it.)
+            if self.rt(panel, |r| r.compact_starts.get_mut(&member).map(|stop| *stop = true)).is_some() {
+                return;
+            }
             self.kill(panel, &member).await;
             self.compact_done(panel, &member, None, Some(tr!("chat.stopped"))).await;
             return;
@@ -2929,13 +3028,7 @@ impl Hub {
         if acp.is_none() && rpc.as_ref().is_some_and(|rpc| rpc.turn_id.lock().unwrap().is_none()) {
             self.kill(panel, &member).await;
             if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle)) {
-                self.update_member(panel, &member, |m| m.status = MemberStatus::Idle);
-                let (again, cwd) = self.rt(panel, |r| (r.pending.remove(&member), r.cwd.clone()));
-                if again {
-                    spawn_trigger(self.clone(), panel.to_string(), member.clone(), cwd);
-                } else {
-                    spawn_member_done(self.clone(), panel.to_string(), member.clone(), cwd);
-                }
+                ends::spawn_turn_over(self.clone(), panel.to_string(), member.clone(), self.rt(panel, |r| r.cwd.clone()));
             }
             return;
         }
@@ -2958,15 +3051,14 @@ impl Hub {
             }
             if busy && same {
                 hub.kill(&panel, &member).await;
-                hub.cut_short(&panel, &member);
-                hub.think_over(&panel, &member);
-                hub.update_member(&panel, &member, |m| m.status = MemberStatus::Idle);
-                // It never reported the end of its turn: hand it the next round now if one is waiting.
-                let (again, cwd) = hub.rt(&panel, |r| (r.pending.remove(&member), r.cwd.clone()));
-                if again {
-                    spawn_trigger(hub.clone(), panel.clone(), member.clone(), cwd);
-                } else {
-                    spawn_member_done(hub.clone(), panel.clone(), member.clone(), cwd);
+                // Its end may have come while it was being ended, and been seen to: not twice.
+                let same = hub.rt(&panel, |r| r.turns_started.get(&member).copied().unwrap_or(0) == turn);
+                let busy = hub.with_ws(&panel, |ws| ws.members.iter().any(|m| m.id == member && m.status != MemberStatus::Idle));
+                if same && busy {
+                    hub.cut_short(&panel, &member);
+                    hub.think_over(&panel, &member);
+                    // It never reported the end of its turn: it ends here.
+                    ends::spawn_turn_over(hub.clone(), panel.clone(), member.clone(), hub.rt(&panel, |r| r.cwd.clone()));
                 }
             }
         });
@@ -3185,6 +3277,7 @@ impl Hub {
         const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
         // Its files are its alone from here: whatever could still write them is gone first.
         if let Some(hold) = self.hold_of(panel, &m.id) {
+            self.at_stage(panel, &m.id, "make_way");
             self.make_way(panel, &m.id, hold).await?;
             // Stopped meanwhile.
             if self.hold_of(panel, &m.id).is_none() {
@@ -3653,6 +3746,7 @@ impl Hub {
             self.steps_begin(panel, &m.id);
             let turn = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).and_then(|p| p.codex.clone()).and_then(|rpc| rpc.turn_id.lock().unwrap().clone());
             self.turn_started(panel, &m.id, m.kind, upto.max(m.seen), turn);
+            self.turn_on(panel, &m.id);
             if m.kind == AgentKind::Claude {
                 self.watch_stall(panel, &m.id, m.seen, recap_before, sent_at, cwd);
             }
@@ -3671,7 +3765,7 @@ impl Hub {
             tokio::time::sleep(std::time::Duration::from_secs(stall_secs())).await;
             match hub.on_stall(&panel, &member, turn, before, recap_before, sent_at).await {
                 Some(true) => spawn_trigger(hub.clone(), panel, member, cwd),
-                Some(false) => spawn_member_done(hub.clone(), panel, member, cwd),
+                Some(false) => ends::spawn_turn_over(hub.clone(), panel, member, cwd),
                 None => {}
             }
         });
@@ -3729,7 +3823,7 @@ impl Hub {
     async fn spawn(self: &Arc<Self>, panel: &str, m: &Member, cwd: &str) -> Result<(), String> {
         let env = self.env().await;
         let bin = env.claude.clone().ok_or_else(|| tr!("err.noCli", cli = "claude"))?;
-        let prompt = group_prompt(&m.alias);
+        let prompt = claude_prompt(&m.alias);
         let mut cmd = Command::new(bin);
         // Guidance files reach it from Recursion, only those the human ticked (guides.rs).
         cmd.env(crate::guides::CLAUDE_DISABLE.0, crate::guides::CLAUDE_DISABLE.1);
@@ -3840,7 +3934,7 @@ impl Hub {
                     reader.handle(v);
                 }
             }
-            let status = child.lock().await.wait().await.ok();
+            let status = ends::exited(&child).await;
             let current = hub.procs.lock().unwrap().get(&(panel_s.clone(), member_s.clone())).map(|p| p.generation);
             if current == Some(generation) {
                 hub.procs.lock().unwrap().remove(&(panel_s.clone(), member_s.clone()));
@@ -3856,16 +3950,14 @@ impl Hub {
                 if failed && err.contains("No message found with message.uuid") && hub.rewind_point(&panel_s, &member_s).is_some() {
                     hub.rewind_unreachable(&panel_s, &member_s, cwd_done.clone());
                     if was_busy {
-                        hub.update_member(&panel_s, &member_s, |m| m.status = MemberStatus::Idle);
-                        spawn_member_done(hub.clone(), panel_s.clone(), member_s.clone(), cwd_done.clone());
+                        ends::spawn_turn_over(hub.clone(), panel_s.clone(), member_s.clone(), cwd_done.clone());
                     }
                 } else if was_busy || (failed && !err.is_empty()) {
                     let code = status.and_then(|s| s.code()).map(|c| c.to_string()).unwrap_or_else(|| "?".into());
                     let detail = if err.is_empty() { String::new() } else { format!("\n\n```\n{}\n```", err.chars().take(1500).collect::<String>()) };
                     hub.system(&panel_s, &member_s, format!("{}{detail}", tr!("agent.crashed", cli = "Claude", code = code)), true);
                     if was_busy {
-                        hub.update_member(&panel_s, &member_s, |m| m.status = MemberStatus::Idle);
-                        spawn_member_done(hub.clone(), panel_s.clone(), member_s.clone(), cwd_done.clone());
+                        ends::spawn_turn_over(hub.clone(), panel_s.clone(), member_s.clone(), cwd_done.clone());
                     }
                 }
             }
@@ -4289,6 +4381,14 @@ impl ClaudeReader {
                 }
             }
             "result" => {
+                // Of a process since replaced, its turn followed by one on the new process: not
+                // that turn's end (it would let go of its lock and files).
+                if !self.current() && hub.stale_end(&panel, &member, self.generation) {
+                    self.blocks.clear();
+                    self.turn_text.clear();
+                    self.turn_text_ids.clear();
+                    return;
+                }
                 // What this turn added to its conversation's total (which a resumed conversation
                 // carries over: the first turn after a restart isn't the whole history's cost).
                 let total = v["total_cost_usd"].as_f64();
@@ -4383,6 +4483,12 @@ fn squash(s: &str) -> String {
 }
 
 /// Instructions shared by every agent kind.
+/// `group_prompt`, with what only Claude needs. Its CLI stops for the human, in full access too and
+/// whatever they allowed before, at a command it can't read as the shell will (2.1.358: `${(f)x}`).
+fn claude_prompt(alias: &str) -> String {
+    format!("{}\n- In shell commands don't use zsh's expansion flags (`${{(f)x}}`, `${{(@)x}}`, `${{(s:,:)x}}`): Claude Code can't read them, so each such command stops and waits for the human's yes, even in full access. For a line at a time pipe into `while IFS= read -r x; do …; done` (or `xargs`) instead.", group_prompt(alias))
+}
+
 fn group_prompt(alias: &str) -> String {
     let (todo, about) = (todo_rule(), about::RULE);
     format!(
@@ -4496,6 +4602,16 @@ fn ask_brief(a: &str) -> &'static str {
         "redo" => "\n(the human set your answer quoted here aside and asks you to answer what it answered again: think it over afresh rather than repeat it; they still see the earlier one)",
         "recheck" => steps::recheck_brief(),
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod claude_prompt_tests {
+    #[test]
+    fn only_claude_is_told_what_its_cli_stops_at() {
+        let said = super::claude_prompt("c");
+        assert!(said.starts_with(&super::group_prompt("c")) && said.contains("`${(f)x}`") && said.contains("read -r"), "{said}");
+        assert!(!super::group_prompt("c").contains("${(f)x}"));
     }
 }
 
@@ -5047,6 +5163,13 @@ mod quote_tests {
         let text = format!("> ↩#{} @claude\n> 壓縮\n\n@opus 你覺得呢", one.seq);
         hub.send(&panel, text, "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], vec![], &[]).await.unwrap();
         assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().unwrap().to.clone()), vec!["c"], "an @ outside the quotes decides");
+        // With a master it is the master's, though another (the one before it) is quoted.
+        hub.set_master(&panel, Some("a")).unwrap();
+        hub.set_master(&panel, Some("c")).unwrap();
+        for (words, to) in [("你來接手", "c"), ("@codex 你看", "b")] {
+            hub.send(&panel, format!("> ↩#{} @claude\n\n{words}", one.seq), "/tmp".into(), None, None, None, vec![], vec![], vec![], None, vec![], vec![], &[]).await.unwrap();
+            assert_eq!(hub.with_ws(&panel, |ws| ws.messages.last().unwrap().to.clone()), vec![to], "{words}");
+        }
     }
 }
 

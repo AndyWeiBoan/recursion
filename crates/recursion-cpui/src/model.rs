@@ -39,6 +39,9 @@ pub struct Msg {
     /// What the master asked: whom, and what came of it (`state`: how far it is).
     pub whom: String,
     pub answer: String,
+    /// Which master stopped before it was through, and what is still open of its work (`why`, `state`).
+    pub who: String,
+    pub left: String,
     /// Which files it may change for it, what more it asked for and why, and whose turn (ids) has
     /// some it waits for.
     pub may: Vec<String>,
@@ -55,6 +58,8 @@ pub struct Msg {
     pub translations: Vec<Translation>,
     /// What an agent means to do in its turn.
     pub todos: Vec<Step>,
+    /// What its master decided on sharing that work: its list may have no steps then.
+    pub split: Option<Split>,
     /// What it thought in its turn, as its CLI sums it up; `live`: it thinks now.
     pub steps: Vec<Thought>,
     pub live: bool,
@@ -151,6 +156,15 @@ pub struct Thought {
     pub end: Option<u64>,
 }
 
+/// What a chat's master decided on sharing its work (recursiond's agents/split.rs): `how` is
+/// "share" or "own", `why` its own line on it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Split {
+    pub how: String,
+    pub why: String,
+}
+
 /// `state`: "todo", "doing" or "done".
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -243,6 +257,23 @@ impl Msg {
     /// A tool's, that hasn't come back.
     pub fn under_way(&self) -> bool {
         self.result.is_none() && self.ended.is_none()
+    }
+
+    /// Turned back by Recursion before it ran, its agent told to do something else first and make it
+    /// again (the daemon's `gate::held_back`): nothing went wrong, and no subagent was sent out.
+    pub fn held_back(&self) -> bool {
+        const FIRST: [&str; 3] = ["Not run yet: the human follows", "Not run: the human pressed", "Not done yet: you are this chat's master"];
+        // At its start, after what the CLI puts before it: not in what a command printed.
+        self.is_error && self.result.as_ref().is_some_and(|r| FIRST.iter().any(|w| r.find(w).is_some_and(|at| at < 80)))
+    }
+
+    pub fn failed(&self) -> bool {
+        self.is_error && !self.held_back()
+    }
+
+    /// A subagent that was sent out.
+    pub fn is_sub(&self) -> bool {
+        self.sub.is_some() && !self.held_back()
     }
 }
 
@@ -662,14 +693,14 @@ impl Chat {
         format!("{quote}{}{}{rest}", who.join(" "), if block { "\n\n" } else { " " }).into()
     }
 
-    /// Who a text would go to (the daemon decides in the same way): those named, else those quoted
-    /// (not in Parallel, where each has a box of its own), else everyone. The flag: they were not picked, it is everyone.
+    /// Who a text would go to (the daemon decides in the same way): those named, else the master, else
+    /// those quoted (not in Parallel, where each has a box of its own), else everyone. The flag: they were not picked, it is everyone.
     pub fn to(&self, text: &str) -> (Vec<&Member>, bool) {
         let names = named(text);
         let all = |n: &String| ["all", tr!("全部"), tr!("所有人")].contains(&n.as_str());
         let picked: Vec<&Member> = if names.iter().any(all) {
             vec![]
-        } else if names.is_empty() && self.mode.parallel {
+        } else if names.is_empty() && (self.mode.parallel || self.chief().is_some()) {
             vec![]
         } else if names.is_empty() {
             let from: Vec<&str> = quoted(text).iter().filter_map(|n| self.messages.iter().find(|m| m.seq == *n)).map(|m| m.from.as_str()).collect();

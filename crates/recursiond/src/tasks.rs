@@ -35,7 +35,7 @@ fn done(messages: &[Message], recap: Option<u64>) -> Vec<Done> {
     let mut last: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut out = Vec::new();
     for (i, m) in messages.iter().enumerate() {
-        let Body::Todo { title, todos } = &m.body else { continue };
+        let Body::Todo { title, todos, .. } = &m.body else { continue };
         let was = last.remove(m.from.as_str()).unwrap_or_default();
         let ticked: Vec<_> = todos.iter().filter(|t| t.state == "done").collect();
         if let Some(new) = ticked.iter().rfind(|t| !was.contains(&t.text.as_str())) {
@@ -94,7 +94,7 @@ fn runs(ws: &Workspace) -> Vec<Value> {
     ws.members.iter().enumerate().filter(|(_, m)| at_work(m)).map(|(n, m)| {
         let (from, to) = turn(&ws.messages, &m.id, "").filter(|&(from, _)| ws.messages[from].ts >= m.busy_at).unwrap_or((ws.messages.len(), ws.messages.len()));
         let list = ws.messages[from..to].iter().rev().find_map(|x| match &x.body {
-            Body::Todo { title, todos } if x.from == m.id && !todos.is_empty() => Some((x, todos, title)),
+            Body::Todo { title, todos, .. } if x.from == m.id && !todos.is_empty() => Some((x, todos, title)),
             _ => None,
         });
         let on = list.and_then(|(_, t, _)| t.iter().position(|s| s.state == "doing").or(t.iter().position(|s| s.state != "done")));
