@@ -1,6 +1,7 @@
 //! The Tasks page: what every agent at work is on, what the to-do lists of every chat had done, and
 //! one turn with all it took.
 
+use crate::matters::{self, Round};
 use crate::recaps::{self, RecapRef};
 use crate::workspace::{Body, Member, MemberStatus, Message, PermState, Workspace};
 use serde_json::{json, Value};
@@ -52,7 +53,7 @@ fn done(messages: &[Message], recap: Option<u64>) -> Vec<Done> {
 
 /// The human's words to call a list by: not what they quote, nor whom they say it to. None if they
 /// say too little ("go on").
-fn own_words(text: &str) -> Option<String> {
+pub fn own_words(text: &str) -> Option<String> {
     let own = text.lines().filter(|l| !l.trim_start().starts_with('>')).flat_map(str::split_whitespace);
     let all: Vec<&str> = own.filter(|w| !w.starts_with("↩#") && !w.starts_with('@')).collect();
     let all = all.join(" ");
@@ -69,16 +70,16 @@ fn turn(all: &[Message], who: &str, msg: &str) -> Option<(usize, usize)> {
 }
 
 /// The human's words a turn answers.
-fn asked<'a>(all: &'a [Message], who: &str, from: usize) -> Option<&'a Message> {
+pub fn asked<'a>(all: &'a [Message], who: &str, from: usize) -> Option<&'a Message> {
     all[..from].iter().rev().find(|m| m.from == "you" && matches!(m.body, Body::Text { .. }) && (m.to.is_empty() || m.to.iter().any(|t| t == who)))
 }
 
-fn words(m: &Message) -> &str {
+pub fn words(m: &Message) -> &str {
     if let Body::Text { text } = &m.body { text } else { "" }
 }
 
 /// What an agent may not do without a yes that hasn't come: its own, or a subagent's of its.
-fn asks<'a>(all: &'a [Message], who: &'a str) -> impl Iterator<Item = (usize, &'a Message)> {
+pub fn asks<'a>(all: &'a [Message], who: &'a str) -> impl Iterator<Item = (usize, &'a Message)> {
     all.iter().enumerate().filter(move |(_, m)| m.from == who && matches!(m.body, Body::Permission { state: PermState::Pending, .. }))
 }
 
@@ -136,28 +137,36 @@ struct Read {
     rest: Vec<Value>,
     done: Vec<Done>,
     names: Value,
+    matters: Vec<Value>,
 }
 
 fn read(ws: &Workspace) -> Read {
     let former = ws.former.iter().map(|(id, f)| (id.clone(), json!({ "alias": f.alias, "kind": f.kind })));
     let names = former.chain(ws.members.iter().map(|m| (m.id.clone(), json!({ "alias": m.alias, "kind": m.kind })))).collect::<serde_json::Map<_, _>>();
-    let mut all: Vec<Done> = ws.recaps.iter().filter(|r| !r.deleted).flat_map(put_away).collect();
+    let (mut all, mut away) = (vec![], vec![]);
+    for (d, r) in ws.recaps.iter().filter(|r| !r.deleted).map(put_away) {
+        all.extend(d);
+        away.extend(r);
+    }
     all.extend(done(&ws.messages, None));
     // One still worked on is not over: it is told by its agent.
     let runs = runs(ws);
     all.retain(|d| d.recap.is_some() || !runs.iter().any(|r| r["msg"] == d.msg));
-    Read { runs, rest: rests(ws, &all), done: all, names: names.into() }
+    Read { runs, rest: rests(ws, &all), done: all, names: names.into(), matters: matters::told(ws, away) }
 }
 
-/// What a stretch put away had done: it doesn't change, so it is read once.
-fn put_away(r: &RecapRef) -> Vec<Done> {
-    static KEPT: OnceLock<Mutex<HashMap<(String, u64), Vec<Done>>>> = OnceLock::new();
+/// What a stretch put away had done, and its rounds.
+type Away = (Vec<Done>, Vec<Round>);
+
+/// A stretch put away doesn't change, so it is read once.
+fn put_away(r: &RecapRef) -> Away {
+    static KEPT: OnceLock<Mutex<HashMap<(String, u64), Away>>> = OnceLock::new();
     let (kept, key) = (KEPT.get_or_init(Default::default), (r.project.clone(), r.id));
     if let Some(d) = kept.lock().unwrap().get(&key) {
         return d.clone();
     }
-    let Ok(all) = recaps::messages(&r.project, r.id) else { return vec![] };
-    let d = done(&all, Some(r.id));
+    let Ok(all) = recaps::messages(&r.project, r.id) else { return Default::default() };
+    let d = (done(&all, Some(r.id)), matters::rounds(&all, Some(r.id)));
     kept.lock().unwrap().insert(key, d.clone());
     d
 }
@@ -179,7 +188,7 @@ fn from_file(panel: &str) -> Value {
 
 fn told(panel: &str, r: Read) -> Value {
     let done: Vec<Value> = r.done.iter().map(|d| json!({ "msg": d.msg, "text": d.text, "from": d.from, "at": d.at, "took": d.took, "done": d.done, "of": d.of, "recap": d.recap })).collect();
-    json!({ "panel": panel, "names": r.names, "runs": r.runs, "rest": r.rest, "done": done })
+    json!({ "panel": panel, "names": r.names, "runs": r.runs, "rest": r.rest, "done": done, "matters": r.matters })
 }
 
 /// Marks an answer by what is in it; only the mark if the page has it already.
@@ -211,7 +220,7 @@ pub fn report(panels: &[String], have: &str, open: impl Fn(&str, &mut dyn FnMut(
     marked(json!({ "t": "tasks", "chats": chats }), have)
 }
 
-fn cut(s: &mut String) {
+pub fn cut(s: &mut String) {
     if let Some((at, _)) = s.char_indices().nth(CUT) {
         s.truncate(at);
         s.push_str("\n…");

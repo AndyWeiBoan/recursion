@@ -571,12 +571,15 @@ pub struct Message {
 }
 
 /// A reply in short, by the agent that wrote it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct About {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub topic: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
+    /// What it waits for the human to decide or do.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub needs: String,
 }
 
 /// The task of a running plan a message was said doing.
@@ -922,6 +925,9 @@ pub struct Workspace {
     /// conversation's, a resumed one's too: a turn costs what it adds to it.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub cli_costs: std::collections::HashMap<String, f64>,
+    /// Matters (matters.rs) the human said are over, and when.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub closed: std::collections::BTreeMap<String, u64>,
 }
 
 /// An agent's own copy of the project (a git worktree): its top folder and branch.

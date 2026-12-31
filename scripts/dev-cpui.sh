@@ -14,6 +14,10 @@ case "$RECURSION_HOME" in
   "$HOME/.recursion" | "$HOME/.recursion/") echo "RECURSION_HOME is the Recursion in use: pick another folder" >&2; exit 1 ;;
 esac
 mkdir -p "$RECURSION_HOME/projects/demo"
+# One at a time: a second daemon on the same data would take it from the first.
+if ps -p "$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$RECURSION_HOME/daemon.json" 2>/dev/null | head -1)" -o command= 2>/dev/null | grep -q recursiond; then
+  echo "the dev Recursion is open already (data: $RECURSION_HOME)" >&2; exit 1
+fi
 from=""
 [ "${1:-}" = "--from" ] && from="${2:?--from needs a chat name or id}"
 
