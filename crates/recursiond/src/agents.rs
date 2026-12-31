@@ -275,10 +275,9 @@ struct Runtime {
     asked_more: HashMap<String, usize>,
     #[cfg(test)]
     held_in_test: bool,
+    /// As on a system with no sandbox.
     #[cfg(test)]
-    stuck_in_test: Option<(String, boxed::Hold)>,
-    #[cfg(test)]
-    unread_in_test: Option<String>,
+    nowall_in_test: bool,
     /// member → when its turn in progress was handed to it (ms), and the `seq` of the human
     /// message it had last been given then.
     turn_start: HashMap<String, (u64, Option<u64>)>,
@@ -548,10 +547,6 @@ pub struct Hub {
     /// The plans of the chats let go of, so Home's 任務 still lists them (`all_plans`).
     pub(crate) let_go_plans: Mutex<HashMap<String, Vec<crate::workspace::Plan>>>,
     procs: Mutex<HashMap<(String, String), Proc>>,
-    /// The agents' processes held to files, by chat, till all they started is gone (agents/holds.rs).
-    boxes: holds::Boxes,
-    watching: std::sync::atomic::AtomicBool,
-    adopting: tokio::sync::Mutex<()>,
     perms: Mutex<HashMap<String, PendingPerm>>,
     dirty: Mutex<HashSet<String>>,
     /// Of those, the ones to save without waiting for their agents (see `flush_due`).
@@ -680,9 +675,6 @@ impl Hub {
             env: tokio::sync::RwLock::new(None),
             models: Default::default(),
             generation: Default::default(),
-            boxes: Default::default(),
-            watching: Default::default(),
-            adopting: Default::default(),
             heard: Default::default(),
             port: Default::default(),
             mcp: Default::default(),
@@ -2347,7 +2339,6 @@ impl Hub {
         });
         self.inquiries_left(panel, member).await;
         self.kill(panel, member).await;
-        self.clear_own(panel, member).await;
         // One started just before it left (its delivery was under way) goes too.
         if self.procs.lock().unwrap().contains_key(&(panel.to_string(), member.to_string())) {
             self.kill(panel, member).await;
@@ -3227,12 +3218,19 @@ impl Hub {
         };
         if let Some(p) = proc {
             let mut child = p.child.lock().await;
+            #[cfg(target_os = "linux")]
+            let walled = child.id().filter(|_| p.hold.is_some()).map(|pid| boxed::inside(pid as i32)).unwrap_or_default();
             // Asked first: Claude then ends the background commands it started. Killed outright,
             // it leaves them running with no one to stop them (each is in a process group of its own).
             #[cfg(unix)]
             if let Some(pid) = child.id() {
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGTERM);
+                // (In a sandbox, the agent itself: bubblewrap would end at once and pass nothing on.)
+                #[cfg(target_os = "linux")]
+                let asked = boxed::ask(&walled);
+                #[cfg(not(target_os = "linux"))]
+                let asked = false;
+                if !asked {
+                    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
                 }
                 if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await.is_err() {
                     let _ = child.kill().await;
@@ -3240,6 +3238,8 @@ impl Hub {
             }
             #[cfg(not(unix))]
             let _ = child.kill().await;
+            #[cfg(target_os = "linux")]
+            boxed::end(walled);
             drop(child);
             if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && !m.bg_tasks.is_empty())) {
                 self.update_member(panel, member, Member::lose_bg_tasks);
@@ -3302,15 +3302,6 @@ impl Hub {
         /// At most this many attached pictures per delivery, each at most this big (what the models take).
         const MAX_IMAGES: usize = 5;
         const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
-        // Its files are its alone from here: whatever could still write them is gone first.
-        if let Some(hold) = self.hold_of(panel, &m.id) {
-            self.at_stage(panel, &m.id, "make_way");
-            self.make_way(panel, &m.id, hold).await?;
-            // Stopped meanwhile.
-            if self.hold_of(panel, &m.id).is_none() {
-                return Ok(false);
-            }
-        }
         // Its human messages still waiting (and anything after) aren't its to answer yet; others'
         // answers still being written go next time, whole.
         let members: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|x| x.id.clone()).collect());
@@ -3678,9 +3669,18 @@ impl Hub {
         });
         // The session's MCP servers, or its model, effort or mode changed since it started: start
         // it again (its conversation resumes).
-        let (hold, role) = (self.hold_of(panel, &m.id), self.role_of(panel, &m.id));
+        let (hold, role) = (self.wall_of(panel, &m.id), self.role_of(panel, &m.id));
+        // Stopped while it is started (again): what it was to be held to is gone, and it doesn't begin.
+        let had_files = self.hold_of(panel, &m.id).is_some();
+        let halted = || had_files && self.hold_of(panel, &m.id).is_none();
         let stale = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.mcp != self.member_mcp(panel, &m.id) || p.spec != spec(m) || p.skills != self.member_skills(panel, &m.id) || p.ro != self.files_ro(panel, &m.id) || (!p.dir.is_empty() && p.dir != place.dir) || (!cfg!(test) && (p.hold != hold || p.role != role)) || self.token_changed.lock().unwrap().get(&self.accounts.resolve(m.kind, m.account.as_deref())).is_some_and(|g| p.generation <= *g));
         if stale {
+            // What it left running can't be kept to anything else than it was started with: it goes.
+            let lost = self.with_ws(panel, |ws| ws.members.iter().find(|x| x.id == m.id).map(|x| x.bg_tasks.iter().map(|t| t.description.clone()).collect::<Vec<_>>())).unwrap_or_default();
+            let moved = self.procs.lock().unwrap().get(&(panel.to_string(), m.id.clone())).is_some_and(|p| p.hold != hold);
+            if moved && !lost.is_empty() {
+                self.system(panel, "system", tr!("master.restarted", alias = m.alias, what = lost.iter().take(5).map(|d| d.chars().take(80).collect::<String>()).collect::<Vec<_>>().join(", ")), false);
+            }
             self.kill(panel, &m.id).await;
         }
         let running = self.procs.lock().unwrap().contains_key(&(panel.to_string(), m.id.clone()));
@@ -3713,6 +3713,10 @@ impl Hub {
                 };
             })
         };
+        if halted() {
+            undo_seen();
+            return Ok(false);
+        }
         if !running {
             // A project's worker works in its own copy of the project (agents/worktree.rs).
             let cwd = place.dir.as_str();
@@ -3724,6 +3728,11 @@ impl Hub {
             if let Err(e) = started {
                 undo_seen();
                 return Err(e);
+            }
+            if halted() {
+                self.kill(panel, &m.id).await;
+                undo_seen();
+                return Ok(false);
             }
         }
         // Its conversation was gone and Codex began another: handed what one that joins is.
@@ -3942,8 +3951,7 @@ impl Hub {
         let dir = self.run_in(panel, cwd)?;
         cmd.current_dir(&dir).env("PATH", &env.path).env("CLAUDE_CODE_ENTRYPOINT", "recursion").env(crate::gate::ENV, crate::gate::file(panel, &m.id));
         self.accounts.apply(&mut cmd, m.kind, m.account.as_deref());
-        self.clear_own(panel, &m.id).await;
-        let (mut cmd, held) = self.hold_in(panel, m, &dir, cmd, &env.path).await?;
+        let (mut cmd, hold) = self.hold_in(panel, m, &dir, cmd, &env.path).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         self.update_member(panel, &m.id, |m| m.status = MemberStatus::Starting);
         let mut child = cmd.spawn().map_err(|e| tr!("err.spawn", cli = "claude", error = e))?;
@@ -3951,10 +3959,6 @@ impl Hub {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let generation = self.generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let hold = held.as_ref().map(|h| h.0.clone());
-        if held.is_some() {
-            self.boxed_started(panel, &m.id, generation, child.id(), held);
-        }
         let child = Arc::new(tokio::sync::Mutex::new(child));
         self.procs.lock().unwrap().insert((panel.to_string(), m.id.clone()), Proc { stdin: Arc::new(tokio::sync::Mutex::new(stdin)), child: child.clone(), generation, codex: None, acp: None, mcp: enabled, spec: spec(m), skills, ro, dir: cwd.to_string(), hold, role: self.role_of(panel, &m.id) });
 

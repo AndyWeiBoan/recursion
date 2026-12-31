@@ -5,20 +5,19 @@
 //! - any other turn: all but what others hold; while another has "all but", it only reads.
 //!
 //! Two that could write one file never work at once: the later waits. All a turn needs it gets at
-//! once and gives back when it ends, so no two can wait for each other. An agent's process outlives
-//! its turn, and so may what it started: before files go to another, those that could write them are
-//! ended and seen to be gone (`make_way`); where that can't be told, the files aren't handed over.
+//! once and gives back when it ends, so no two can wait for each other. What an agent left running
+//! in the background goes on when its files go to another, who is told of it: ending it took the
+//! tests and servers of others with it.
+//!
+//! The master itself is in no sandbox: it is told what others are changing, and minds it.
 //!
 //! Other chats, the human and their editor aren't held to anything here.
 
-use super::boxed::{self, Hold, Kin, Left};
+use super::boxed::{self, Hold};
 use super::{Body, Hub, Runtime};
-use crate::i18n::tr;
-use crate::workspace::{AgentKind, MemberStatus, PermMode};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use crate::workspace::{AgentKind, PermMode};
+use std::collections::HashSet;
+use std::path::Path;
 
 /// What holds in a chat for the turns about to go out.
 #[derive(Default)]
@@ -35,22 +34,6 @@ pub(super) struct Terms {
     /// Messages that hand out a task: its agent has to write, so it waits rather than only read.
     pub tasks: HashSet<String>,
 }
-
-/// One process of an agent and all it started, from its start until all of it is known to be gone.
-pub(super) struct Boxed {
-    pub member: String,
-    pub generation: u64,
-    pub hold: Hold,
-    pub mark: PathBuf,
-    /// In a sandbox (Codex keeps its own outside full access, and one started before there was a
-    /// master is in none).
-    pub walled: bool,
-    pub kin: Kin,
-    /// Held by who is ending it. It stays known (`Boxes`) until it is seen to be gone.
-    pub ending: Arc<tokio::sync::Mutex<()>>,
-}
-
-pub(super) type Boxes = Mutex<HashMap<String, Vec<Boxed>>>;
 
 impl Runtime {
     /// What a member's next turn may write, or None: it has to wait. `held`: what others have, or
@@ -74,10 +57,20 @@ impl Runtime {
         if task && !but.is_empty() {
             return None;
         }
-        if !but.is_empty() && terms.whole.contains(m) {
+        // (Not the master: nothing holds it.)
+        if !but.is_empty() && terms.whole.contains(m) && m != terms.master {
             return Some(Hold::Only(vec![]));
         }
         Some(Hold::Rest(boxed::tidy(but)))
+    }
+}
+
+/// What the master is told of it: nothing but itself keeps it to that.
+fn told_master(hold: &Hold) -> String {
+    match hold {
+        Hold::Rest(but) if but.is_empty() => "[Recursion] You may change any file of the project again.\n".into(),
+        Hold::Rest(but) => format!("[Recursion] Others are changing {} now. Nothing stops you from writing there, so mind it yourself: leave those alone in this turn, and don't commit, stash or switch branches until they are through.\n", but.iter().map(|p| if p.is_empty() { "the whole project".into() } else { format!("`{p}`") }).collect::<Vec<_>>().join(", ")),
+        Hold::Only(_) => "[Recursion] Another agent may change any file of the project now. Nothing stops you from writing there too, so mind it yourself: only read in this turn.\n".into(),
     }
 }
 
@@ -117,7 +110,7 @@ impl Hub {
     pub(super) fn unheld(&self, panel: &str, cwd: &str) -> Option<String> {
         let _ = (panel, cwd);
         #[cfg(test)]
-        return (!self.rt(panel, |r| r.held_in_test)).then(|| "a test".into());
+        return self.rt(panel, |r| if r.nowall_in_test { Some("no bwrap".into()) } else { (!r.held_in_test).then(|| "a test".into()) });
         #[cfg(not(test))]
         match Path::new(cwd).canonicalize() {
             Ok(p) => boxed::unable(&p),
@@ -130,9 +123,49 @@ impl Hub {
         self.rt(panel, |r| r.writes.get(member).cloned())
     }
 
-    /// Said to an agent before its turn, when it isn't what it was told last.
+    /// What a member's process is to be kept to by a sandbox: nothing where it may write all, nor
+    /// ever the master.
+    pub(super) fn wall_of(&self, panel: &str, member: &str) -> Option<Hold> {
+        self.hold_of(panel, member).filter(|h| !h.free() && self.master_of(panel).as_deref() != Some(member))
+    }
+
+    /// Why nothing keeps the agents of this chat to files, though its master would have them kept.
+    pub(super) fn no_wall(&self, panel: &str) -> Option<String> {
+        self.unheld(panel, &self.rt(panel, |r| r.cwd.clone())).filter(|why| !(cfg!(test) && why == "a test"))
+    }
+
+    /// What others left running that may still write where this one is to: their name and what it is.
+    fn runs_on(&self, panel: &str, member: &str, hold: &Hold) -> Vec<String> {
+        let procs: Vec<(String, Option<Hold>)> = self.procs.lock().unwrap().iter().filter(|((p, m), _)| p == panel && m != member).map(|((_, m), p)| (m.clone(), p.hold.clone())).collect();
+        self.with_ws(panel, |ws| {
+            ws.members.iter().filter(|m| m.id != member && !m.bg_tasks.is_empty()).filter(|m| {
+                procs.iter().find(|p| p.0 == m.id).is_some_and(|p| p.1.as_ref().unwrap_or(&Hold::Rest(vec![])).meets(hold))
+            }).flat_map(|m| m.bg_tasks.iter().take(5).map(|t| format!("@{}: {}", m.alias, t.description.chars().take(80).collect::<String>()))).collect()
+        })
+    }
+
+    /// Said to an agent before its turn: what it may write, when that isn't what it was told last,
+    /// and what others left running there.
     pub(super) fn hold_news(&self, panel: &str, member: &str) -> Option<String> {
-        let asked = self.rt(panel, |r| r.bg.contains(member)) && self.master_of(panel).as_deref() != Some(member);
+        let master = self.master_of(panel);
+        let asked = self.rt(panel, |r| r.bg.contains(member)) && master.as_deref() != Some(member);
+        let Some(hold) = self.hold_of(panel, member) else {
+            let why = self.no_wall(panel).filter(|_| asked && master.is_some());
+            return why.map(|_| "[Recursion] Agents can't be held to files here, so nothing stops your changes: in this turn change no file but those you are told you may.\n".into()).or_else(|| self.hold_told(panel, member, asked, false));
+        };
+        let on = if hold == Hold::Only(vec![]) { vec![] } else { self.runs_on(panel, member, &hold) };
+        let mut out = self.hold_told(panel, member, asked, master.as_deref() == Some(member)).unwrap_or_default();
+        if !on.is_empty() {
+            out.push_str(&format!("[Recursion] Left running in the background by others, and it may still write where you may: {}. If a file changes under you, look there first; don't end it without a word to whose it is.\n", on.join("; ")));
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn hold_told(&self, panel: &str, member: &str, asked: bool, master: bool) -> Option<String> {
+        // Its roles say that it only reads.
+        if master && self.files_ro(panel, member) {
+            return None;
+        }
         self.rt(panel, |r| {
             let now = r.writes.get(member).cloned();
             let was = r.hold_told.get(member).cloned();
@@ -145,20 +178,18 @@ impl Hub {
                 Some(h) => r.hold_told.insert(member.to_string(), h.clone()),
                 None => r.hold_told.remove(member),
             };
-            Some(told(&now.unwrap_or(Hold::Rest(vec![])), asked))
+            let now = now.unwrap_or(Hold::Rest(vec![]));
+            Some(if master { told_master(&now) } else { told(&now, asked) })
         })
     }
 
-    /// Of the command an agent is started with, one that keeps it to what its turn may write.
-    /// Whether it is in a sandbox, and its mark.
-    pub(super) async fn hold_in(&self, panel: &str, m: &crate::workspace::Member, cwd: &str, cmd: tokio::process::Command, path: &str) -> Result<(tokio::process::Command, Option<(Hold, PathBuf, bool)>), String> {
-        let Some(hold) = self.hold_of(panel, &m.id) else { return Ok((cmd, None)) };
-        if cfg!(test) {
-            return Ok((cmd, None));
-        }
-        let mark = boxed::mark(panel, &format!("{}-{}", m.id, super::mid()));
-        if !holdable(m.kind, m.mode) {
-            return Ok((cmd, Some((hold, mark, false))));
+    /// Of the command an agent is started with, one that keeps it to what its turn may write; and
+    /// what that is, if it is kept to anything.
+    pub(super) async fn hold_in(&self, panel: &str, m: &crate::workspace::Member, cwd: &str, cmd: tokio::process::Command, path: &str) -> Result<(tokio::process::Command, Option<Hold>), String> {
+        let Some(hold) = self.wall_of(panel, &m.id) else { return Ok((cmd, None)) };
+        // (Codex outside full access keeps its commands in a sandbox of its own.)
+        if cfg!(test) || !holdable(m.kind, m.mode) {
+            return Ok((cmd, Some(hold)));
         }
         let project = Path::new(cwd).canonicalize().map_err(|e| e.to_string())?;
         // Folders it is given may be gone since.
@@ -168,208 +199,10 @@ impl Hub {
         for p in paths.iter().filter(|p| cfg!(target_os = "linux") && !project.join(p).exists()) {
             std::fs::create_dir_all(project.join(p)).map_err(|e| format!("{p}: {e}"))?;
         }
-        let open = if hold == Hold::Rest(vec![]) { vec![] } else { boxed::outputs(&project, path).await };
-        let mut c = boxed::wrap(cmd, &project, &hold, &open, &mark)?;
+        let open = boxed::outputs(&project, path).await;
+        let mut c = boxed::wrap(cmd, &project, &hold, &open, &boxed::mark(panel, &m.id))?;
         c.env("PATH", path);
-        Ok((c, Some((hold, mark, true))))
-    }
-
-    /// An agent's process was started: it, and what it starts, is watched from now.
-    pub(super) fn boxed_started(self: &Arc<Self>, panel: &str, member: &str, generation: u64, pid: Option<u32>, held: Option<(Hold, PathBuf, bool)>) {
-        // (With no master too: one may be set while it runs.)
-        let (hold, mark, walled) = held.unwrap_or((Hold::Rest(vec![]), PathBuf::new(), false));
-        // One that can't be looked at is kept as well: its files go to nobody until it is seen to be gone.
-        let kin = pid.and_then(|p| Kin::of(p as i32)).unwrap_or_else(|| {
-            tracing::warn!(panel, member, ?pid, "an agent's process can't be followed");
-            Kin::lost()
-        });
-        let kin = if walled { kin } else { kin.loose() };
-        self.boxes.lock().unwrap().entry(panel.to_string()).or_default().push(Boxed { member: member.to_string(), generation, hold, mark, walled, kin, ending: Default::default() });
-        if !self.watching.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            let hub = self.clone();
-            std::thread::spawn(move || hub.watch_kin());
-        }
-    }
-
-    /// Notes what the agents' processes start, while there are any: one whose parent is gone since
-    /// is still known then.
-    fn watch_kin(self: Arc<Self>) {
-        #[cfg(target_os = "macos")]
-        let mut watch = boxed::Watch::new();
-        let mut last = std::time::Instant::now();
-        loop {
-            let need = {
-                let mut boxes = self.boxes.lock().unwrap();
-                boxes.retain(|_, b| !b.is_empty());
-                if boxes.is_empty() {
-                    self.watching.store(false, std::sync::atomic::Ordering::Relaxed);
-                    return;
-                }
-                #[cfg(target_os = "macos")]
-                if let Some(w) = &mut watch {
-                    w.follow(boxes.values_mut().flatten().map(|b| &mut b.kin));
-                }
-                boxes.values().flatten().any(|b| !b.kin.settled())
-            };
-            #[cfg(target_os = "macos")]
-            if let Some(w) = &watch {
-                let from = w.wait(300);
-                self.boxes.lock().unwrap().values_mut().flatten().for_each(|b| boxed::Watch::note(&mut b.kin, &from));
-            }
-            #[cfg(not(target_os = "macos"))]
-            std::thread::sleep(Duration::from_millis(300));
-            if need && last.elapsed() >= Duration::from_millis(300) {
-                last = std::time::Instant::now();
-                self.note_all(None);
-            }
-        }
-    }
-
-    /// Notes what those of a chat (or of all) have started. The system is asked while no one else
-    /// notes: by an older list one just noted would be taken for gone.
-    fn note_all(&self, panel: Option<&str>) {
-        let mut boxes = self.boxes.lock().unwrap();
-        if let Some(all) = boxed::all() {
-            boxes.iter_mut().filter(|(p, _)| panel.is_none_or(|x| x == *p)).flat_map(|(_, b)| b).for_each(|b| b.kin.note(&all));
-        }
-    }
-
-    /// Before `hold` is `member`'s: every process that could still write there is ended, and seen to
-    /// be gone. Where one isn't, or it can't be told, those files aren't handed over: a turn that was
-    /// to have them doesn't start (Err), any other does without them.
-    pub(super) async fn make_way(self: &Arc<Self>, panel: &str, member: &str, hold: Hold) -> Result<(), String> {
-        let stuck = self.end_those(panel, member, &hold).await;
-        let Some((why, _)) = stuck.first() else { return Ok(()) };
-        let Hold::Rest(mut but) = hold else { return Err(why.clone()) };
-        let mut less = None;
-        for (_, h) in &stuck {
-            match h {
-                Hold::Only(p) => but.extend(p.iter().cloned()),
-                Hold::Rest(_) => less = Some(Hold::Only(vec![])),
-            }
-        }
-        let less = less.unwrap_or(Hold::Rest(boxed::tidy(but)));
-        self.rt(panel, |r| {
-            if let Some(h) = r.writes.get_mut(member) {
-                *h = less;
-            }
-        });
-        self.system(panel, "system", why.clone(), false);
-        Ok(())
-    }
-
-    /// Those that couldn't be ended for `hold`: why, and what they may write.
-    async fn end_those(self: &Arc<Self>, panel: &str, member: &str, hold: &Hold) -> Vec<(String, Hold)> {
-        #[cfg(test)]
-        if let Some((why, h)) = self.rt(panel, |r| r.stuck_in_test.clone()) {
-            return if h.meets(hold) { vec![(why, h)] } else { vec![] };
-        }
-        // Those started before there was a master are in no box: watched from now, to be ended.
-        // (One hand-over at a time: until it is watched, or gone, another wouldn't know of it.)
-        let one = self.adopting.lock().await;
-        let plain: Vec<(String, u64, Arc<tokio::sync::Mutex<tokio::process::Child>>)> = {
-            let boxes = self.boxes.lock().unwrap();
-            let known = |m: &str, g: u64| boxes.get(panel).into_iter().flatten().any(|b| b.member == m && b.generation == g);
-            self.procs.lock().unwrap().iter().filter(|((p, m), x)| p == panel && m != member && !cfg!(test) && x.hold.is_none() && !known(m, x.generation)).map(|((_, m), x)| (m.clone(), x.generation, x.child.clone())).collect()
-        };
-        let fresh = !plain.is_empty();
-        for (m, g, child) in plain {
-            let pid = child.lock().await.id();
-            self.boxed_started(panel, &m, g, pid, None);
-        }
-        if fresh {
-            self.note_all(Some(panel));
-        }
-        drop(one);
-        let meeting = || -> Vec<(String, u64, Hold)> { self.boxes.lock().unwrap().get(panel).into_iter().flatten().filter(|b| b.member != member && b.hold.meets(hold)).map(|b| (b.member.clone(), b.generation, b.hold.clone())).collect() };
-        let mut stuck = vec![];
-        // What was left running when Recursion was last closed: known only by its box, so told of, not ended.
-        if *hold != Hold::Only(vec![]) {
-            let p = panel.to_string();
-            #[cfg(test)]
-            let unread = self.rt(panel, |r| r.unread_in_test.clone());
-            let found = tokio::task::spawn_blocking(move || {
-                #[cfg(test)]
-                if let Some(why) = unread {
-                    return Err(why);
-                }
-                boxed::earlier(&p)
-            }).await.unwrap_or_else(|e| Err(e.to_string()));
-            // What can't be read may be of one that writes anywhere.
-            let found = found.unwrap_or_else(|why| {
-                stuck.push((tr!("master.left.unread", why = why), Hold::Rest(vec![])));
-                vec![]
-            });
-            for (mark, theirs) in found {
-                if theirs.meets(hold) {
-                    let names = boxed::names(&mark, &Kin::default());
-                    let what = if names.is_empty() { String::new() } else { tr!("master.left.what", what = names.join(", ")) };
-                    stuck.push((tr!("master.left.before", what = what), theirs));
-                }
-            }
-        }
-        for (other, generation, theirs) in meeting() {
-            // On its way out of a turn (stopped, or on by itself after background work): a while.
-            for _ in 0..150 {
-                if !self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == other && m.status != MemberStatus::Idle)) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            if let Err(why) = self.end_box(panel, &other, generation).await {
-                stuck.push((why, theirs));
-            }
-        }
-        stuck
-    }
-
-    /// Ends one process of an agent with all it started. Err: something is left, or may be. Two that
-    /// want it ended come one after the other, and it is known of all the while: the second would
-    /// otherwise take the files for free while the first is still at it.
-    async fn end_box(self: &Arc<Self>, panel: &str, member: &str, generation: u64) -> Result<(), String> {
-        let that = |b: &Boxed| b.member == member && b.generation == generation;
-        let find = || self.boxes.lock().unwrap().get(panel).into_iter().flatten().find(|b| that(b)).map(|b| (b.ending.clone(), b.mark.clone(), b.walled, b.kin.is_lost()));
-        let Some((ending, mark, walled, lost)) = find() else { return Ok(()) };
-        let _one = ending.lock().await;
-        // Ended by another meanwhile, and seen to be gone.
-        if find().is_none() {
-            return Ok(());
-        }
-        self.kill_that(panel, member, Some(generation)).await;
-        // One that couldn't be followed: none of it is known, so none is ended here. Of a sandbox the
-        // system can still say whether anyone is in it; of what runs in none, nobody can.
-        let mut gone = if lost { walled } else { Kin::end(|f| self.boxes.lock().unwrap().get_mut(panel)?.iter_mut().find(|b| that(b)).map(|b| f(&mut b.kin))).await };
-        // Linux: with the first of a box gone the kernel has ended all that was in it. On macOS one
-        // may have got away before it was noted: the system is asked for those.
-        if gone && walled && (lost || cfg!(target_os = "macos")) {
-            let mark = mark.clone();
-            gone = tokio::task::spawn_blocking(move || boxed::left(&mark)).await.is_ok_and(|l| l == Left::Nothing);
-        }
-        if gone {
-            if walled {
-                boxed::forget(&mark);
-            }
-            if let Some(of) = self.boxes.lock().unwrap().get_mut(panel) {
-                of.retain(|b| !that(b));
-            }
-            return Ok(());
-        }
-        let kin = self.boxes.lock().unwrap().get(panel).into_iter().flatten().find(|b| that(b)).map(|b| b.kin.clone()).unwrap_or_default();
-        let what = boxed::names(&mark, &kin);
-        let alias = self.with_ws(panel, |ws| ws.names().remove(member)).unwrap_or_default();
-        let what = if what.is_empty() { String::new() } else { tr!("master.left.what", what = what.join(", ")) };
-        Err(if lost && !walled { tr!("master.left.lost", alias = alias) } else { tr!("master.left", alias = alias, what = what) })
-    }
-
-    /// An agent's own earlier processes, before it starts another: ended as far as they are known.
-    /// What is left keeps nobody but those from its files who are given them later.
-    pub(super) async fn clear_own(self: &Arc<Self>, panel: &str, member: &str) {
-        let old: Vec<u64> = self.boxes.lock().unwrap().get(panel).into_iter().flatten().filter(|b| b.member == member).map(|b| b.generation).collect();
-        for g in old {
-            if let Err(e) = self.end_box(panel, member, g).await {
-                tracing::warn!(panel, member, error = e, "an agent's earlier process left something running");
-            }
-        }
+        Ok((c, Some(hold)))
     }
 
     /// Says in what was asked why it doesn't start: whose turn has the files.
@@ -414,6 +247,9 @@ impl Hub {
             return None;
         }
         // (Between its turns what it left running may still ask: it is held as it was started.)
+        if self.master_of(panel).as_deref() == Some(member) {
+            return None;
+        }
         let hold = self.hold_of(panel, member).or_else(|| self.procs.lock().unwrap().get(&(panel.to_string(), member.to_string()))?.hold.clone())?;
         match hold {
             Hold::Rest(but) if but.is_empty() => None,

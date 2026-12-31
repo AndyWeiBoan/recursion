@@ -214,8 +214,7 @@ impl Hub {
                 None => tracing::warn!(panel, "this Codex doesn't take the hook that keeps its to-do list up to date"),
             }
         }
-        self.clear_own(panel, &m.id).await;
-        let (mut cmd, held) = self.hold_in(panel, m, &dir, cmd, &env.path).await?;
+        let (mut cmd, hold) = self.hold_in(panel, m, &dir, cmd, &env.path).await?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         self.update_member(panel, &m.id, |m| m.status = MemberStatus::Starting);
         let mut child = cmd.spawn().map_err(|e| tr!("err.spawn", cli = "codex", error = e))?;
@@ -223,10 +222,6 @@ impl Hub {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        let hold = held.as_ref().map(|h| h.0.clone());
-        if held.is_some() {
-            self.boxed_started(panel, &m.id, generation, child.id(), held);
-        }
         let child = Arc::new(tokio::sync::Mutex::new(child));
         let rpc = Arc::new(Rpc::new());
         self.procs.lock().unwrap().insert(
