@@ -121,10 +121,28 @@ pub fn breaks(m: &Msg) -> bool {
     m.from == "you" || m.from == "system" && !(m.kind == "run" && m.text.is_empty())
 }
 
+/// Whether a reply of `who` ends at a message: it broke it, or it is what that one did for the
+/// master, which stands with what it was asked. (Said while others are at work, it is by the box and
+/// ends nothing yet.)
+fn ends(messages: &[Msg], m: &Msg, who: &str, waiting: &[Waiting]) -> bool {
+    breaks(m) && !waiting.iter().any(|w| w.msgs.contains(&m.id)) || m.from == who && m.run.is_none() && m.ask.as_ref().is_some_and(|a| !messages.iter().any(|x| x.id == *a && x.kind == "todo"))
+}
+
 /// Where the reply a turn is of begins, by where the turn does.
-fn reply_of(messages: &[Msg], turn: usize) -> usize {
+fn reply_of(messages: &[Msg], turn: usize, waiting: &[Waiting]) -> usize {
     let who = &messages[turn].from;
-    messages[..turn].iter().enumerate().rev().take_while(|(_, m)| !breaks(m)).filter(|(_, m)| m.turn && m.from == *who && m.run.is_none()).last().map_or(turn, |(i, _)| i)
+    messages[..turn].iter().enumerate().rev().take_while(|(_, m)| !ends(messages, m, who, waiting)).filter(|(_, m)| m.turn && m.from == *who && m.run.is_none()).last().map_or(turn, |(i, _)| i)
+}
+
+/// What each turn of a reply took, by any message of its first turn.
+pub fn spent<'a>(messages: &'a [Msg], id: &str, waiting: &[Waiting]) -> Vec<&'a crate::model::Spent> {
+    let Some(i) = messages.iter().rposition(|x| x.id == id) else { return vec![] };
+    let who = messages[i].from.as_str();
+    // Kept with the first of its turn, which may be a thought or a tool.
+    let first = messages[..=i].iter().rev().filter(|x| x.from == who).find(|x| x.turn || x.usage.is_some()).and_then(|x| x.usage.as_ref());
+    // Woken again it went on in the same reply.
+    let more = messages[i + 1..].iter().take_while(|x| !ends(messages, x, who, waiting)).filter(|x| x.from == who && x.turn && x.run.is_none()).filter_map(|x| x.usage.as_ref());
+    first.into_iter().chain(more).collect()
 }
 
 /// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet;
@@ -141,6 +159,8 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
     // Woken to go on with their replies, and where each did.
     let mut woken: HashSet<&str> = HashSet::new();
     let mut again_at: HashSet<usize> = HashSet::new();
+    // What was said of each since its latest words: the lines of the chat's own.
+    let mut notes: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut asks = Vec::new();
     let mut answering: HashSet<&str> = HashSet::new();
     // Tools the chat was cut in the middle of wait for the rest of theirs: their line would become
@@ -165,6 +185,9 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
             continue;
         }
         if m.from == "you" || m.from == "system" || !OWN.contains(&m.kind.as_str()) {
+            if m.kind == "system" && m.from != "system" {
+                notes.entry(&m.from).or_default().push(turns.len());
+            }
             turns.push(vec![i]);
             continue;
         }
@@ -178,12 +201,14 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
                 // Woken: what was said of it meanwhile stands before what it says to that.
                 if woken.remove(m.from.as_str()) || m.turn && m.kind != "changes" {
                     again_at.insert(i);
-                    let last = *turns[t].last().unwrap_or(&i);
-                    // Those said of an earlier waking have left theirs empty.
-                    let notes: Vec<usize> = turns.iter().filter_map(|x| x.first().copied()).filter(|&x| x > last && messages[x].kind == "system" && messages[x].from == m.from).collect();
-                    turns.iter_mut().filter(|x| x.first().is_some_and(|f| notes.contains(f))).for_each(Vec::clear);
-                    turns[t].extend(notes);
+                    for n in notes.remove(m.from.as_str()).unwrap_or_default() {
+                        let said = std::mem::take(&mut turns[n]);
+                        turns[t].extend(said);
+                    }
+                    // What it did since is all here, whatever is missing of what was before.
+                    cut.retain(|c| *c != t);
                 }
+                notes.remove(m.from.as_str());
                 turns[t].push(i);
             }
             was => {
@@ -191,6 +216,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
                     cut.push(turns.len());
                 }
                 open.insert(&m.from, turns.len());
+                notes.remove(m.from.as_str());
                 turns.push(vec![i]);
             }
         }
@@ -248,7 +274,7 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
         }
         let thought = |go: &[usize]| go.iter().copied().find(|i| minds.contains(i)).filter(|&i| messages[i].steps.iter().any(|s| !s.text.trim().is_empty() && apart(s.start)));
         let first = thought(&goes[0]);
-        if words.is_empty() && (calls.is_empty() && goes.iter().all(|g| thought(g).is_none()) && cards.is_empty() && plans.is_empty() || all > 1 && cut.contains(&n)) {
+        if words.is_empty() && (calls.is_empty() && goes.iter().all(|g| thought(g).is_none()) && cards.is_empty() && plans.is_empty() || all > 1 && plans.is_empty() && cut.contains(&n)) {
             continue;
         }
         // Its name is over its first words, unless something else comes before those.
@@ -414,7 +440,7 @@ impl Window {
                     if m.ts < who.busy_at {
                         return None;
                     }
-                    began = reply_of(&chat.messages, i);
+                    began = reply_of(&chat.messages, i, &chat.waiting);
                     break;
                 }
             }
@@ -1024,20 +1050,16 @@ impl Say<'_> {
     /// What ran a turn, when, for how long, and what it took.
     fn about(&self, who: Option<&Member>) -> String {
         let (m, none) = (self.m, crate::model::Spent::default());
-        // Kept with the first of its turn, which may be a thought or a tool.
-        let i = self.chat.messages.iter().rposition(|x| x.id == m.id).unwrap_or(0);
-        let mut turn = self.chat.messages[..=i].iter().rev().filter(|x| x.from == m.from);
-        let u = turn.find(|x| x.turn || x.usage.is_some()).and_then(|x| x.usage.as_ref()).unwrap_or(&none);
+        // All of it, not the wait between.
+        let all = spent(&self.chat.messages, &m.id, &self.chat.waiting);
+        let u = all.first().copied().unwrap_or(&none);
         // The one it ran on: the agent may have another by now.
         let model = u.model.as_deref().map(named_model).or(who.map(|w| w.model_name())).unwrap_or_default();
         let began = u.started.unwrap_or(m.ts);
-        // Woken again it went on in the same reply: all it took, not the wait between.
-        let more: Vec<_> = self.chat.messages[i + 1..].iter().take_while(|x| !breaks(x)).filter(|x| x.from == m.from && x.turn && x.run.is_none()).filter_map(|x| x.usage.as_ref()).collect();
-        let all = || std::iter::once(u).chain(more.iter().copied());
-        let took = u.ended.map(|_| took(all().filter_map(|u| Some(u.ended?.saturating_sub(u.started?))).sum()));
-        let used = all().map(|u| u.input + u.output).sum::<u64>();
+        let took = u.ended.map(|_| took(all.iter().filter_map(|u| Some(u.ended?.saturating_sub(u.started?))).sum()));
+        let used = all.iter().map(|u| u.input + u.output).sum::<u64>();
         let tokens = (used > 0).then(|| format!("{} tokens", crate::dash::tokens(used)));
-        let cost = all().filter_map(|u| u.cost_usd).reduce(|a, b| a + b).map(|c| if c < 0.01 { "<$0.01".into() } else { format!("${c:.2}") });
+        let cost = all.iter().filter_map(|u| u.cost_usd).reduce(|a, b| a + b).map(|c| if c < 0.01 { "<$0.01".into() } else { format!("${c:.2}") });
         let all = [(!self.numbered).then(|| format!("#{}", m.seq)), Some(model), self.logins.get(m.from.as_str()).cloned(), Some(clock(began)), took, tokens, cost];
         all.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
     }

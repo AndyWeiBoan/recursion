@@ -60,6 +60,8 @@ pub struct Msg {
     pub todos: Vec<Step>,
     /// A list of an earlier turn its agent is at again now.
     pub going: bool,
+    /// A list that waits for what its agent left running, which wakes it.
+    pub bg_on: bool,
     /// What its master decided on sharing that work: its list may have no steps then.
     pub split: Option<Split>,
     /// What it thought in its turn, as its CLI sums it up; `live`: it thinks now.
@@ -719,26 +721,16 @@ impl Chat {
         }
     }
 
-    /// A list of what its agent asked others for as well: whom it still waits for, and whether it goes
-    /// on with it over its turns (`open_list` in crates/recursiond/src/agents/master.rs).
-    pub fn shared(&self, list: &Msg) -> (Vec<&str>, bool) {
+    /// A list of what its agent asked others for as well: whom it still waits for.
+    pub fn shared(&self, list: &Msg) -> Vec<&str> {
         let said = |ts: u64| self.messages.iter().filter(|m| m.from == "you" && m.ts <= ts).map(|m| m.ts).max();
         let of = said(list.ts);
-        let asked: Vec<&Msg> = self.messages.iter().filter(|m| m.kind == "inquiry" && m.from == list.from && m.state != "cancelled" && said(m.ts) == of).collect();
-        let waits = asked.iter().filter(|m| ["waiting", "answering"].contains(&m.state.as_str())).map(|m| self.name(&m.whom)).collect();
-        let last = self.messages.iter().rev().find(|m| m.kind == "todo" && m.from == list.from).is_some_and(|m| m.id == list.id);
-        (waits, last && !asked.is_empty() && list.todos.iter().any(|t| t.state != "done"))
+        self.messages.iter().filter(|m| m.kind == "inquiry" && m.from == list.from && ["waiting", "answering"].contains(&m.state.as_str()) && said(m.ts) == of).map(|m| self.name(&m.whom)).collect()
     }
 
     /// Whether an agent at work, woken, is at a list of a turn before this one.
     pub fn goes_on(&self, list: &Msg) -> bool {
-        self.members.iter().any(|m| m.id == list.from && !m.idle()) && (list.going || self.shared(list).1)
-    }
-
-    /// Whether a list not through waits for what its agent left running: its latest such.
-    pub fn runs_on(&self, list: &Msg) -> bool {
-        self.members.iter().any(|m| m.id == list.from && !m.bg_tasks.is_empty())
-            && self.messages.iter().rev().find(|m| m.from == list.from && m.todos.iter().any(|t| t.state != "done")).is_some_and(|m| m.id == list.id)
+        self.members.iter().any(|m| m.id == list.from && !m.idle()) && list.going
     }
 
     /// The chat's master, where it counts: not muted, and not in Parallel.

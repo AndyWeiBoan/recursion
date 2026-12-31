@@ -2453,9 +2453,15 @@ pub mod tests {
         h.settle();
         assert!(h.find(Role::Button, "研究 1 / 2 · 等 @codex").is_some());
         q["state"] = json!("answered");
+        list["going"] = json!(true);
         h.app.got(state(&q, &list, "thinking"));
         h.settle();
         assert!(h.find(Role::Button, "研究 1 / 2").is_some(), "it goes on");
+        // At something else the human said, it isn't.
+        list["going"] = json!(false);
+        h.app.got(state(&q, &list, "thinking"));
+        let chat = &h.app.model.chats["p"];
+        assert!(!chat.goes_on(chat.messages.iter().find(|m| m.kind == "todo").unwrap()));
         h.app.got(state(&q, &list, "idle"));
         h.settle();
         assert!(h.find(Role::Button, "研究 1 / 2 · 已停止").is_some());
@@ -2463,8 +2469,8 @@ pub mod tests {
 
     #[test]
     fn a_list_that_waits_for_what_runs_in_the_background_is_not_stopped() {
-        let list = |id: &str, seq: u64, title: &str, going: bool| json!({ "id": id, "seq": seq, "ts": seq * 10, "from": "a", "kind": "todo", "turn": true, "going": going, "title": title, "todos": [{ "id": 1, "text": "合併", "state": "done" }, { "id": 2, "text": "打包", "state": "doing" }] });
-        let state = |bg: Value, status: &str, going: bool| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": status, "bg_tasks": bg }], "messages": [msg("1", 1, "you", "text", "發"), list("2", 2, "舊的", false), msg("3", 3, "you", "text", "再發"), list("4", 4, "發版", going), msg("5", 5, "a", "text", "打包中，好了跟你說")] } });
+        let list = |id: &str, seq: u64, title: &str, going: bool, on: bool| json!({ "id": id, "seq": seq, "ts": seq * 10, "from": "a", "kind": "todo", "turn": true, "going": going, "bg_on": on, "title": title, "todos": [{ "id": 1, "text": "合併", "state": "done" }, { "id": 2, "text": "打包", "state": "doing" }] });
+        let state = |bg: Value, status: &str, going: bool| { let bg_on = status == "idle" && bg != json!([]); json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": status, "bg_tasks": bg }], "messages": [msg("1", 1, "you", "text", "發"), list("2", 2, "舊的", false, false), msg("3", 3, "you", "text", "再發"), list("4", 4, "發版", going, bg_on), msg("5", 5, "a", "text", "打包中，好了跟你說")] } }) };
         let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
         h.app.got(state(json!([{ "id": "t", "kind": "local_bash", "description": "build" }]), "idle", false));
         h.settle();
@@ -2521,6 +2527,79 @@ pub mod tests {
         // A turn for what the human said anew begins its own, as ever.
         let two = [of(1, "a", "text", "one", turn()), of(2, "you", "text", "x", json!({})), of(3, "a", "text", "two", turn())];
         assert_eq!(heads(&read(&two)), 3);
+    }
+
+    #[test]
+    fn what_a_reply_took_is_of_what_is_shown_as_one() {
+        let of = |id: u64, from: &str, kind: &str, more: Value| serde_json::from_value::<Msg>({ let mut m = msg(&id.to_string(), id, from, kind, "x"); more.as_object().unwrap().iter().for_each(|(k, v)| m[k] = v.clone()); m }).unwrap();
+        let took = |n: u64, ask: Value| json!({ "turn": true, "ask": ask, "usage": { "input": n, "output": 0 } });
+        let sum = |all: &[Msg], id: &str, w: &[crate::model::Waiting]| crate::chat::spent(all, id, w).iter().map(|u| u.input).sum::<u64>();
+        let heads = |all: &[Msg], w: &[crate::model::Waiting]| rows(all, false, &Default::default(), w).iter().filter(|r| matches!(r, Row::Name(_) | Row::Text { head: true, .. })).count();
+        // Said while it was at work, not handed to it yet: it goes on in the reply it had.
+        let all = [of(1, "a", "text", took(1, json!(null))), of(2, "you", "text", json!({})), of(3, "a", "text", took(2, json!(null)))];
+        let queued: Vec<crate::model::Waiting> = serde_json::from_value(json!([{ "msgs": ["2"], "on": ["a"] }])).unwrap();
+        assert_eq!((heads(&all, &queued), sum(&all, "1", &queued)), (1, 3));
+        assert_eq!((heads(&all, &[]), sum(&all, "1", &[]), sum(&all, "3", &[])), (3, 1, 2));
+        // What it did for the master between two is of neither.
+        let all = [of(1, "a", "text", took(1, json!(null))), of(2, "a", "text", took(4, json!("q"))), of(3, "a", "text", took(2, json!(null)))];
+        assert_eq!((heads(&all, &[]), sum(&all, "1", &[]), sum(&all, "3", &[])), (2, 1, 2));
+        // Of what only keeps its list too, where that is all a waking began with.
+        let mut all = vec![of(1, "a", "text", took(1, json!(null))), of(2, "a", "todo", json!({ "todos": [{ "id": 1, "text": "t", "state": "doing" }] })), of(3, "a", "tool", took(2, json!("2"))), of(4, "a", "text", json!({}))];
+        assert_eq!((heads(&all, &[]), sum(&all, "1", &[])), (1, 3));
+        // Only the later part fetched, from its list on: that stays when it is woken.
+        all.remove(0);
+        all.insert(1, of(5, "a", "system", json!({})));
+        all.truncate(3);
+        all.push(of(6, "a", "tool", json!({})));
+        let all: Vec<Msg> = std::iter::once(of(9, "you", "text", json!({}))).chain(all).collect();
+        assert!(rows(&all, true, &Default::default(), &[]).iter().any(|r| matches!(r, Row::Todo { .. })));
+    }
+
+    /// Whatever order things come in, the chat is drawn, with all that was said in it once.
+    #[test]
+    fn a_chat_in_any_order_is_all_there_once() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut any = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        const KINDS: [&str; 16] = ["text", "text", "text", "tool", "tool", "todo", "think", "inquiry", "doc", "changes", "error", "permission", "system", "run", "poll", "knowledge"];
+        for round in 0..20_000 {
+            let all: Vec<Msg> = (0..2 + any(16)).map(|i| {
+                let who = ["you", "system", "a", "a", "a", "b"][any(6)];
+                let mut m = Msg { id: i.to_string(), seq: i as u64 + 1, ts: i as u64, from: who.into(), kind: (if who == "you" { "text" } else { KINDS[any(KINDS.len())] }).into(), ..Default::default() };
+                if m.kind == "text" && any(8) > 0 || any(5) == 0 {
+                    m.text = "x".into();
+                }
+                if who != "you" && who != "system" {
+                    m.turn = any(3) == 0;
+                    m.ask = (any(5) == 0 && i > 0).then(|| any(i).to_string());
+                }
+                if m.kind == "todo" {
+                    m.todos = serde_json::from_value(json!([{ "id": 1, "text": "t", "state": "doing" }])).unwrap();
+                }
+                if m.kind == "think" && any(2) == 0 {
+                    m.steps = serde_json::from_value(json!([{ "text": "hm", "start": i }])).unwrap();
+                }
+                m
+            }).collect();
+            let waiting: Vec<crate::model::Waiting> = (0..any(3)).map(|_| crate::model::Waiting { msgs: vec![any(all.len()).to_string()], ..Default::default() }).collect();
+            let more = any(2) == 0;
+            let out = rows(&all, more, &Default::default(), &waiting);
+            for (i, m) in all.iter().enumerate().filter(|(_, m)| m.kind == "text" && !m.text.is_empty()) {
+                let hidden = waiting.iter().any(|w| w.msgs.contains(&m.id)) || m.ask.is_some();
+                let n = out.iter().filter(|r| matches!(r, Row::Text { at, .. } if *at == i)).count();
+                assert_eq!(n, !hidden as usize, "round {round}, message {i}: {out:?}\n{:?}", all.iter().map(|m| (&m.from, &m.kind, m.turn, &m.ask)).collect::<Vec<_>>());
+            }
+            for (i, m) in all.iter().enumerate().filter(|(_, m)| m.kind == "todo" && m.from != "system") {
+                let hidden = waiting.iter().any(|w| w.msgs.contains(&m.id)) || m.ask.is_some();
+                let n = out.iter().filter(|r| matches!(r, Row::Todo { at, .. } if *at == i)).count();
+                assert_eq!(n, !hidden as usize, "round {round}, list {i}, more {more}: {out:?}\n{:?}", all.iter().map(|m| (&m.from, &m.kind, m.turn, &m.ask)).collect::<Vec<_>>());
+            }
+            all.iter().for_each(|m| drop(crate::chat::spent(&all, &m.id, &waiting)));
+        }
     }
 
     #[test]

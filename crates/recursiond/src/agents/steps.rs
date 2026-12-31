@@ -6,8 +6,9 @@
 use super::{msg, Hub};
 use crate::gate;
 use crate::i18n::tr;
-use crate::workspace::{now_ms, AgentKind, Body, MemberStatus, Message, Split, TodoStep};
+use crate::workspace::{now_ms, AgentKind, BgTask, Body, MemberStatus, Message, Split, TodoStep};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The longest an agent works on without saying how far it is.
@@ -67,6 +68,15 @@ fn merge(old: &[TodoStep], new: Vec<TodoStep>, at: u64, ran: impl Fn(u64) -> boo
     out
 }
 
+/// A list, and the background work of its agent it waits for. `due`: some of that ended since its
+/// agent was last woken (1: since its last turn, 2: in that turn).
+#[derive(Default)]
+pub(super) struct Waits {
+    pub list: String,
+    pub on: HashSet<String>,
+    due: u8,
+}
+
 impl Hub {
     /// Show a turn's to-do list: a card of the turn's, updated in place. An empty one shows nothing.
     /// `title`: what it is all for; empty: as it was.
@@ -110,33 +120,126 @@ impl Hub {
         }
     }
 
-    /// A turn is over: a list not through, with background work of its agent still running, waits
-    /// for that.
+    /// A turn is over. A list of it not through waits for what its agent started in it and left
+    /// running: that wakes it. (Only Claude is woken so; Codex says nothing until it is spoken to.)
     pub(super) fn list_waits(&self, panel: &str, member: &str) {
-        let Some(id) = self.rt(panel, |r| r.turn_todo.get(member).cloned()) else { return };
-        let bg = self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && !m.bg_tasks.is_empty()));
-        let waits = bg && self.left_of(panel, &id);
+        let running: HashSet<String> = self.with_ws(panel, |ws| ws.members.iter().filter(|m| m.id == member && m.kind == AgentKind::Claude).flat_map(|m| m.bg_tasks.iter().map(|t| t.id.clone())).collect());
+        let list = self.rt(panel, |r| r.turn_todo.get(member).cloned());
+        let left = list.as_deref().is_some_and(|id| self.left_of(panel, id));
         self.rt(panel, |r| {
-            if waits {
-                r.bg_list.insert(member.to_string(), id);
-            } else if r.bg_list.get(member) == Some(&id) {
-                r.bg_list.remove(member);
+            let new = r.bg_new.remove(member).unwrap_or_default();
+            r.bg_over.remove(member);
+            let all = r.bg_lists.entry(member.to_string()).or_default();
+            // What ended in this turn or the one before: if it was to wake its agent, it has.
+            all.retain_mut(|w| {
+                w.on.retain(|t| running.contains(t));
+                w.due = if w.due == 1 { 2 } else { 0 };
+                !w.on.is_empty() || w.due > 0
+            });
+            if let Some(id) = list {
+                let mut w = all.iter().position(|w| w.list == id).map_or(Waits { list: id, ..Default::default() }, |i| all.remove(i));
+                // (Through just before the turn was: it may still wake it.)
+                if new.iter().any(|t| !running.contains(t)) {
+                    w.due = 2;
+                }
+                w.on.extend(new.into_iter().filter(|t| running.contains(t)));
+                if left && (!w.on.is_empty() || w.due > 0) {
+                    all.push(w);
+                }
             }
         });
+        self.bg_marks(panel, member);
     }
 
-    /// An agent is at work by itself: what it left running came in. It goes on with the list that
-    /// waited for it, not a new one.
-    pub(super) fn list_woken(&self, panel: &str, member: &str) {
-        let Some(id) = self.rt(panel, |r| r.bg_list.remove(member)) else { return };
-        if !self.left_of(panel, &id) {
-            return;
-        }
+    /// What an agent has running in the background changed.
+    pub(super) fn bg_moved(self: &Arc<Self>, panel: &str, member: &str, new: Vec<String>, ended: &[BgTask]) {
         self.rt(panel, |r| {
-            r.turn_todo.insert(member.to_string(), id.clone());
-            r.turn_list.insert(member.to_string(), id.clone());
+            r.bg_new.entry(member.to_string()).or_default().extend(new);
+            for t in ended {
+                let mut of = None;
+                for w in r.bg_lists.get_mut(member).into_iter().flatten() {
+                    if w.on.remove(&t.id) {
+                        w.due = 1;
+                        of = Some(w.list.clone());
+                    }
+                }
+                // One of the turn in progress is looked at when that ends.
+                if of.is_some() || !r.bg_new.get(member).is_some_and(|n| n.contains(&t.id)) {
+                    let over = r.bg_over.entry(member.to_string()).or_default();
+                    over.1 |= of.is_none();
+                    over.0 = of.or(over.0.take());
+                }
+            }
         });
-        self.list_going(panel, member, Some(&id));
+        // Its agent is woken in a moment: till then the list isn't said to have stopped.
+        if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && m.status == MemberStatus::Idle)) {
+            let (hub, panel, member) = (self.clone(), panel.to_string(), member.to_string());
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                hub.bg_marks(&panel, &member);
+            });
+        } else {
+            self.bg_marks(panel, member);
+        }
+    }
+
+    /// What an agent left running went with its process: no list waits for it.
+    pub(super) fn bg_gone(&self, panel: &str, member: &str) {
+        self.rt(panel, |r| {
+            r.bg_lists.remove(member);
+            r.bg_new.remove(member);
+            r.bg_over.remove(member);
+        });
+        self.bg_marks(panel, member);
+    }
+
+    /// An agent is at work by itself: something it left running came in. It goes on with the list
+    /// that waited for that, not a new one; with none, when it was something else.
+    pub(super) fn list_woken(&self, panel: &str, member: &str) {
+        let id = self.rt(panel, |r| {
+            let (of, other) = r.bg_over.remove(member).unwrap_or_default();
+            let all = r.bg_lists.get_mut(member)?;
+            let id = of.or_else(|| all.iter().rev().find(|w| w.due > 0 && !other).map(|w| w.list.clone()));
+            all.retain_mut(|w| {
+                w.due = 0;
+                !w.on.is_empty()
+            });
+            id
+        });
+        if let Some(id) = id.filter(|id| self.left_of(panel, id)) {
+            self.rt(panel, |r| {
+                r.turn_todo.insert(member.to_string(), id.clone());
+                r.turn_list.insert(member.to_string(), id.clone());
+            });
+            self.list_going(panel, member, Some(&id));
+        }
+        self.bg_marks(panel, member);
+    }
+
+    /// Says on each list of an agent whether it waits for what runs in the background.
+    fn bg_marks(&self, panel: &str, member: &str) {
+        let on: HashSet<String> = self.rt(panel, |r| r.bg_lists.get(member).into_iter().flatten().filter(|w| !w.on.is_empty()).map(|w| w.list.clone()).collect());
+        let other: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.bg_on != on.contains(&m.id)).map(|m| m.id.clone()).collect());
+        for x in other {
+            self.update_msg(panel, &x, |m| m.bg_on = on.contains(&x));
+        }
+    }
+
+    /// Woken to go on with a list, it sent one for something else: that is a list of its own, and
+    /// the one it had stays as it was.
+    fn list_anew(&self, panel: &str, member: &str, title: &str, todos: &[TodoStep]) {
+        let Some(id) = self.rt(panel, |r| r.turn_list.get(member).cloned().filter(|id| r.turn_todo.get(member) == Some(id))) else { return };
+        let same = self.with_ws(panel, |ws| match ws.message_mut(&id).map(|m| &m.body) {
+            Some(Body::Todo { title: was, todos: had, .. }) => title.is_empty() || title == was || todos.is_empty() || todos.iter().any(|t| had.iter().any(|h| h.id == t.id && t.id != 0 || h.text == t.text)),
+            _ => true,
+        });
+        if !same {
+            self.rt(panel, |r| {
+                r.turn_todo.remove(member);
+                r.turn_list.remove(member);
+            });
+            self.list_going(panel, member, None);
+        }
     }
 
     /// Whether anything of a list is not done yet.
@@ -154,14 +257,15 @@ impl Hub {
 
     /// The `todo_update` MCP tool: any agent's to-do list, whatever its own tools are.
     pub fn todo_list_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
-        let said = self.split_said(panel, member, args)?;
         let none = vec![];
+        let said = self.split_said(panel, member, args)?;
         let steps = args["steps"].as_array().or(said.is_some().then_some(&none)).ok_or("Give `steps`: a list of {text, state}.")?;
         let todos: Vec<_> = steps
             .iter()
             .map(|s| TodoStep { id: s["id"].as_u64().unwrap_or(0) as u32, ..TodoStep::new(s["text"].as_str().unwrap_or("").trim(), s["state"].as_str().unwrap_or("")) })
             .collect();
         let title = args["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+        self.list_anew(panel, member, &title, &todos);
         if todos.iter().all(|t| t.text.is_empty()) {
             let Some(split) = said else { return Err("The list is empty.".into()) };
             gate::decided(panel, member);

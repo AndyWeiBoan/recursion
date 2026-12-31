@@ -245,10 +245,7 @@ impl Hub {
         if self.rt(panel, |r| r.stopped.contains(member)) {
             return Err("The human stopped you.".into());
         }
-        // A single file is its folder on Linux (boxed.rs `path_of`): said, or the master wouldn't know.
-        let said: Vec<&str> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).chain(args["files"].as_str()).map(|f| f.trim().trim_start_matches("./").trim_end_matches('/')).collect();
-        let wide: Vec<String> = files.iter().filter(|f| !said.contains(&f.as_str()) && !(f.is_empty() && said.contains(&"."))).map(|f| if f.is_empty() { "the whole project".into() } else { format!("`{f}/`") }).collect();
-        let wide = if wide.is_empty() { String::new() } else { format!(" A single file can't be handed out by itself here, so it may change {}.", wide.join(", ")) };
+        let wide = self.wider(panel, &args["files"]);
         let used = self.with_ws(panel, |ws| asked_since(ws, member));
         if used >= MAX_ASKS {
             return Err(format!("You have asked {MAX_ASKS} times since the human last spoke, the most there is. Answer the human with what you have; they can tell you to go on."));
@@ -416,6 +413,18 @@ impl Hub {
         Ok(boxed::tidy(list.into_iter().map(|p| boxed::path_of(std::path::Path::new(&cwd), p)).collect::<Result<_, _>>()?))
     }
 
+    /// Which folders were given for a single file (Linux: boxed.rs `path_of`): said, or the master
+    /// wouldn't know.
+    fn wider(&self, panel: &str, said: &Value) -> String {
+        let cwd = self.home(panel, &self.rt(panel, |r| r.cwd.clone()));
+        let all: Vec<&str> = said.as_array().into_iter().flatten().filter_map(|f| f.as_str()).chain(said.as_str()).collect();
+        let wide: Vec<String> = boxed::tidy(all.into_iter().filter_map(|f| boxed::widened(std::path::Path::new(&cwd), f)).collect());
+        if wide.is_empty() {
+            return String::new();
+        }
+        format!(" A single file can't be handed out by itself here, so it may change {}.", wide.iter().map(|f| if f.is_empty() { "the whole project".into() } else { format!("`{f}/`") }).collect::<Vec<_>>().join(", "))
+    }
+
     /// Whether an agent can be given files at all.
     fn may_have(&self, panel: &str, m: &crate::workspace::Member, files: &[String]) -> Result<(), String> {
         if files.is_empty() {
@@ -495,10 +504,11 @@ impl Hub {
         }
         said.push_str("Go on with what you were asked. Your answer when this turn ends is what the master gets: put all of it in.");
         let more = More { ask: Some(id.to_string()), files: files.clone(), said: Some(said) };
+        let wide = self.wider(panel, &args["files"]);
         // It waits for this.
         if self.rt(panel, |r| r.asking.remove(&whom.id)).is_some() {
             self.goes_on(panel, &whom.id, more);
-            return Ok(format!("@{} goes on once nobody else may change those files (yours when your turn ends). Its answer comes back to you by itself.", whom.alias));
+            return Ok(format!("@{} goes on once nobody else may change those files (yours when your turn ends). Its answer comes back to you by itself.{wide}", whom.alias));
         }
         if add.is_empty() {
             return Err(format!("@{} hasn't asked for any.", whom.alias));
@@ -508,12 +518,12 @@ impl Hub {
             self.rt(panel, |r| r.queue.iter_mut().filter(|b| b.ask.as_deref() == Some(id)).for_each(|b| b.hold = Some(Hold::Only(files.clone()))));
             self.files_are(panel, id, files);
             self.pump_soon(panel);
-            return Ok(format!("@{} hasn't begun; it starts with those too.", whom.alias));
+            return Ok(format!("@{} hasn't begun; it starts with those too.{wide}", whom.alias));
         }
         // At work: stopped, and it goes on with more (what a process may write is settled when it starts).
         self.rt(panel, |r| r.more.insert(whom.id.clone(), more));
         self.interrupt(panel, &whom.id).await;
-        Ok(format!("@{} is stopped for a moment and goes on with those files too, once nobody else may change them (yours when your turn ends).", whom.alias))
+        Ok(format!("@{} is stopped for a moment and goes on with those files too, once nobody else may change them (yours when your turn ends).{wide}", whom.alias))
     }
 
     fn files_are(&self, panel: &str, id: &str, now: Vec<String>) {
@@ -647,8 +657,9 @@ impl Hub {
         if let Some((id, _)) = self.open_list(panel, member) {
             self.rt(panel, |r| {
                 r.turn_todo.insert(member.to_string(), id.clone());
-                r.turn_list.insert(member.to_string(), id);
+                r.turn_list.insert(member.to_string(), id.clone());
             });
+            self.list_going(panel, member, Some(&id));
             crate::gate::shut(panel, member, now_ms() + steps::SILENT, steps::LATE);
         }
     }
@@ -663,7 +674,7 @@ impl Hub {
         self.list_going(panel, member, None);
         let waits = self.with_ws(panel, |ws| ws.messages.iter().any(|m| m.from == member && matches!(&m.body, Body::Inquiry { state, .. } if open(*state))));
         // (What it left running wakes it, and it goes on with the list then.)
-        if waits || self.master_of(panel).as_deref() != Some(member) || self.rt(panel, |r| r.stopped.contains(member) || r.bg_list.contains_key(member) || r.round_for(member)) {
+        if waits || self.master_of(panel).as_deref() != Some(member) || self.rt(panel, |r| r.stopped.contains(member) || r.bg_lists.get(member).is_some_and(|w| w.iter().any(|w| !w.on.is_empty())) || r.round_for(member)) {
             return;
         }
         let Some((id, steps)) = self.open_list(panel, member) else { return };
@@ -782,6 +793,7 @@ impl Hub {
 pub(crate) fn settle(ws: &mut Workspace) {
     let mut lost = vec![];
     for m in ws.messages.iter_mut() {
+        (m.going, m.bg_on) = (false, false);
         if let Body::Inquiry { whom, state, answer, ended, needs, waits, .. } = &mut m.body {
             if open(*state) {
                 needs.clear();

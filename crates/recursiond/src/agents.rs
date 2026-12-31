@@ -256,8 +256,11 @@ struct Runtime {
     answers_held: HashMap<String, (String, u64)>,
     /// member → its list of an earlier turn, which its turn in progress goes on with.
     turn_list: HashMap<String, String>,
-    /// member → its list that waits for background work it left running: that wakes it, and it goes on with it.
-    bg_list: HashMap<String, String>,
+    /// member → its lists that wait for what it left running (agents/steps.rs), what it started
+    /// since its last turn ended, and what ended since: a list of its, and whether anything else.
+    bg_lists: HashMap<String, Vec<steps::Waits>>,
+    bg_new: HashMap<String, HashSet<String>>,
+    bg_over: HashMap<String, (Option<String>, bool)>,
     /// The lists an agent was reminded of (once each), and whose turn in progress is only that.
     list_told: HashSet<String>,
     reminding: HashSet<String>,
@@ -368,7 +371,9 @@ impl Runtime {
         self.fresh_failed.remove(member);
         self.answers_held.remove(member);
         self.turn_list.remove(member);
-        self.bg_list.remove(member);
+        self.bg_lists.remove(member);
+        self.bg_new.remove(member);
+        self.bg_over.remove(member);
         self.reminding.remove(member);
         self.turn_ask.remove(member);
         self.turn_asks.remove(member);
@@ -612,7 +617,7 @@ pub fn excerpt(text: &str) -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, parallel: false, after: Default::default(), reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, ask: None, about: None, going: false, cut: false, tail: String::new(), body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, parallel: false, after: Default::default(), reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, ask: None, about: None, going: false, bg_on: false, cut: false, tail: String::new(), body }
 }
 
 
@@ -3248,6 +3253,7 @@ impl Hub {
             if self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && !m.bg_tasks.is_empty())) {
                 self.update_member(panel, member, Member::lose_bg_tasks);
             }
+            self.bg_gone(panel, member);
         }
         let stale: Vec<String> = self.perms.lock().unwrap().iter().filter(|(_, v)| v.panel == panel && v.member == member).map(|(k, _)| k.clone()).collect();
         for k in stale {
@@ -3717,8 +3723,13 @@ impl Hub {
                 };
             })
         };
-        if halted() {
+        // (Not left as starting: nothing would ever end that.)
+        let halt = || {
             undo_seen();
+            self.update_member(panel, &m.id, |x| x.status = MemberStatus::Idle);
+        };
+        if halted() {
+            halt();
             return Ok(false);
         }
         if !running {
@@ -3735,7 +3746,7 @@ impl Hub {
             }
             if halted() {
                 self.kill(panel, &m.id).await;
-                undo_seen();
+                halt();
                 return Ok(false);
             }
         }
@@ -3998,6 +4009,7 @@ impl Hub {
                 hub.todo_release_all(&panel_s, &member_s);
                 if hub.with_ws(&panel_s, |ws| ws.members.iter().any(|m| m.id == member_s && !m.bg_tasks.is_empty())) {
                     hub.update_member(&panel_s, &member_s, Member::lose_bg_tasks);
+                    hub.bg_gone(&panel_s, &member_s);
                 }
                 let was_busy = hub.with_ws(&panel_s, |ws| ws.members.iter().any(|m| m.id == member_s && m.status != MemberStatus::Idle));
                 let err = err_buf.lock().unwrap().trim().to_string();
@@ -4138,8 +4150,10 @@ impl ClaudeReader {
                     .unwrap_or_default();
                 let before = hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.clone())).unwrap_or_default();
                 if before != tasks {
+                    let new: Vec<String> = tasks.iter().filter(|t| !before.iter().any(|b| b.id == t.id)).map(|t| t.id.clone()).collect();
                     let ended: Vec<BgTask> = before.into_iter().filter(|b| !tasks.iter().any(|t| t.id == b.id)).collect();
                     hub.update_member(&panel, &member, |m| m.bg_tasks = tasks);
+                    hub.bg_moved(&panel, &member, new, &ended);
                     for t in &ended {
                         self.sub_over(&t.id, false);
                         hub.bg_ended(&panel, &member, t, false);
@@ -5287,38 +5301,163 @@ mod subagent_fold {
         r.handle(json!({"type":"system","subtype":"task_notification","task_id":"t77","status":"completed"}));
         assert!(card(&hub)["sub"]["done"] == true && card(&hub)["sub"]["ended"].is_u64());
     }
+    struct Left {
+        hub: Arc<Hub>,
+        panel: String,
+    }
+    impl Left {
+        fn new(kind: &str) -> Left {
+            let (hub, panel) = (Hub::new(), crate::model::new_id());
+            let member: Member = serde_json::from_value(json!({"id":"c","alias":"c","kind":kind})).unwrap();
+            hub.with_ws(&panel, |ws| ws.members.push(member));
+            Left { hub, panel }
+        }
+        fn list(&self, title: &str, two: &str) {
+            self.hub.todo_list_tool(&self.panel, "c", &json!({ "title": title, "steps": [{ "text": format!("start {title}"), "state": "done" }, { "text": format!("look at {title}"), "state": two }] })).unwrap();
+        }
+        /// What runs in the background now, as Claude says it.
+        fn runs(&self, on: &[&str]) {
+            let before = self.hub.with_ws(&self.panel, |ws| ws.members[0].bg_tasks.clone());
+            let tasks: Vec<BgTask> = on.iter().map(|t| BgTask { id: t.to_string(), kind: "local_bash".into(), description: String::new() }).collect();
+            let new = tasks.iter().filter(|t| !before.iter().any(|b| b.id == t.id)).map(|t| t.id.clone()).collect();
+            let ended: Vec<BgTask> = before.into_iter().filter(|b| !tasks.iter().any(|t| t.id == b.id)).collect();
+            self.hub.update_member(&self.panel, "c", |m| m.bg_tasks = tasks);
+            self.hub.bg_moved(&self.panel, "c", new, &ended);
+        }
+        fn begins(&self) {
+            self.hub.update_member(&self.panel, "c", |m| m.status = MemberStatus::Thinking);
+        }
+        /// It is at work by itself.
+        fn wakes(&self) {
+            self.hub.list_woken(&self.panel, "c");
+            self.begins();
+        }
+        fn ends(&self) {
+            self.hub.finish_turn(&self.panel, "c", None);
+            self.hub.list_going(&self.panel, "c", None);
+            self.hub.rt(&self.panel, |r| r.turn_list.remove("c"));
+            self.hub.update_member(&self.panel, "c", |m| m.status = MemberStatus::Idle);
+        }
+        /// Each list: its title, steps done, whether its agent goes on with it, or it waits.
+        fn lists(&self) -> Vec<(String, usize, &'static str)> {
+            self.hub.with_ws(&self.panel, |ws| ws.messages.iter().filter_map(|m| match &m.body {
+                Body::Todo { title, todos, .. } => Some((title.clone(), todos.iter().filter(|t| t.state == "done").count(), if m.going { "goes on" } else if m.bg_on { "waits" } else { "" })),
+                _ => None,
+            }).collect())
+        }
+        fn are(&self, want: &[(&str, usize, &'static str)]) {
+            assert_eq!(self.lists(), want.iter().map(|w| (w.0.to_string(), w.1, w.2)).collect::<Vec<_>>());
+        }
+    }
+
     #[tokio::test]
     async fn woken_by_what_it_left_running_an_agent_goes_on_with_its_list() {
-        let hub = Hub::new();
-        let panel = crate::model::new_id();
-        let member: Member = serde_json::from_value(json!({"id":"c","alias":"c","kind":"claude"})).unwrap();
-        hub.with_ws(&panel, |ws| ws.members.push(member));
-        let list = |title: &str, two: &str| hub.todo_list_tool(&panel, "c", &json!({ "title": title, "steps": [{ "text": "start it", "state": "done" }, { "text": "look at it", "state": two }] })).unwrap();
-        let lists = || hub.with_ws(&panel, |ws| ws.messages.iter().filter_map(|m| match &m.body {
-            Body::Todo { todos, .. } => Some((todos.iter().filter(|t| t.state == "done").count(), m.going)),
-            _ => None,
-        }).collect::<Vec<_>>());
-        let bg = |on: bool| hub.update_member(&panel, "c", |m| m.bg_tasks = if on { vec![BgTask { id: "t".into(), kind: "local_bash".into(), description: "build".into() }] } else { vec![] });
-        list("release", "todo");
-        bg(true);
-        hub.finish_turn(&panel, "c", None);
+        let c = Left::new("claude");
+        c.begins();
+        c.list("release", "todo");
+        c.runs(&["build", "check"]);
+        c.ends();
+        c.are(&[("release", 1, "waits")]);
         // Something else said and done meanwhile, with a list of its own.
-        list("other", "done");
-        hub.finish_turn(&panel, "c", None);
-        bg(false);
-        hub.list_woken(&panel, "c");
-        assert_eq!(lists(), [(1, true), (2, false)]);
-        list("release", "done");
-        assert_eq!(lists(), [(2, true), (2, false)], "the same list");
-        hub.finish_turn(&panel, "c", None);
-        hub.list_going(&panel, "c", None);
-        // Through, or with nothing left running: a list of its own next time.
-        hub.list_woken(&panel, "c");
-        list("third", "todo");
-        hub.finish_turn(&panel, "c", None);
-        hub.list_woken(&panel, "c");
-        list("fourth", "todo");
-        assert_eq!(lists(), [(2, false), (2, false), (1, false), (1, false)]);
+        c.begins();
+        c.list("other", "done");
+        c.ends();
+        c.are(&[("release", 1, "waits"), ("other", 2, "")]);
+        // One of two came in, then the other.
+        c.runs(&["check"]);
+        c.wakes();
+        c.are(&[("release", 1, "goes on"), ("other", 2, "")]);
+        c.ends();
+        c.are(&[("release", 1, "waits"), ("other", 2, "")]);
+        c.runs(&[]);
+        c.wakes();
+        c.list("release", "done");
+        c.ends();
+        c.are(&[("release", 2, ""), ("other", 2, "")]);
+        // Nothing left running: a list of its own next time.
+        c.wakes();
+        c.list("third", "todo");
+        c.ends();
+        c.wakes();
+        c.list("fourth", "todo");
+        assert_eq!(c.lists().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_list_is_gone_on_with_only_when_what_it_waited_for_came_in() {
+        // It came in while its agent was at something else, which it read there.
+        let c = Left::new("claude");
+        c.begins();
+        c.list("old", "todo");
+        c.runs(&["build"]);
+        c.ends();
+        c.begins();
+        c.runs(&[]);
+        c.ends();
+        c.are(&[("old", 1, "")]);
+        // Left running without a list, later.
+        c.begins();
+        c.runs(&["other"]);
+        c.ends();
+        c.runs(&[]);
+        c.wakes();
+        c.list("new", "todo");
+        c.are(&[("old", 1, ""), ("new", 1, "")]);
+
+        // It came in at the end of a turn, and woke its agent after.
+        let c = Left::new("claude");
+        c.begins();
+        c.list("old", "todo");
+        c.runs(&["build"]);
+        c.runs(&[]);
+        c.ends();
+        c.wakes();
+        c.list("old", "done");
+        c.are(&[("old", 2, "goes on")]);
+
+        // A server that was there before isn't what it waits for, nor what wakes it.
+        let c = Left::new("claude");
+        c.begins();
+        c.runs(&["server"]);
+        c.ends();
+        c.begins();
+        c.list("old", "todo");
+        c.ends();
+        c.are(&[("old", 1, "")]);
+        c.runs(&[]);
+        c.wakes();
+        c.are(&[("old", 1, "")]);
+
+        // Woken for one, it began on something else: the old list isn't written over.
+        let c = Left::new("claude");
+        c.begins();
+        c.list("old", "todo");
+        c.runs(&["build"]);
+        c.ends();
+        c.runs(&[]);
+        c.wakes();
+        c.list("new", "todo");
+        c.are(&[("old", 1, ""), ("new", 1, "")]);
+
+        // Gone with its process.
+        let c = Left::new("claude");
+        c.begins();
+        c.list("old", "todo");
+        c.runs(&["build"]);
+        c.ends();
+        c.hub.update_member(&c.panel, "c", Member::lose_bg_tasks);
+        c.hub.bg_gone(&c.panel, "c");
+        c.are(&[("old", 1, "")]);
+        c.wakes();
+        c.are(&[("old", 1, "")]);
+
+        // Codex isn't woken: its list doesn't wait.
+        let c = Left::new("codex");
+        c.begins();
+        c.list("old", "todo");
+        c.runs(&["build"]);
+        c.ends();
+        c.are(&[("old", 1, "")]);
     }
 
     // The CLI's total_cost_usd is its conversation's, a resumed one's too: the first turn of a
