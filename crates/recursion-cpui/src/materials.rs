@@ -98,8 +98,13 @@ pub struct State {
     /// The one pressed last: with Shift, all from it to the next.
     last: Option<String>,
     sweep: Option<Sweep>,
-    /// What a folder is asked for, to be copied to.
-    saving: Vec<PathBuf>,
+    /// What a folder is asked for, to be copied to; the folder, once it is told.
+    pub saving: Vec<PathBuf>,
+    into: Option<PathBuf>,
+    /// The documents of those whose text is still to come, by what name each is saved; and the names
+    /// of those that won't come.
+    pub waits: HashMap<String, String>,
+    pub unsaved: Vec<String>,
     pub search: String,
     only: Only,
     /// What is written and not sent, by the thread (or the message a new one is about).
@@ -137,6 +142,11 @@ impl State {
     /// Nothing unfolded.
     pub fn clear(&mut self) {
         (self.open, self.folding, self.from, self.file, self.about, self.rewind) = (None, false, None, None, None, None);
+    }
+
+    /// The daemon went: the documents to save that hadn't come don't.
+    pub fn docs_lost(&mut self) {
+        self.unsaved.extend(self.waits.drain().map(|w| w.1));
     }
 
     pub fn done_picking(&mut self) {
@@ -752,7 +762,7 @@ impl Window {
             return;
         }
         let picked: Vec<&Artifact> = self.mat.listed(chat, Tab::Docs).into_iter().filter(|a| self.mat.picked.contains(&a.id)).collect();
-        let files = picked.iter().filter(|a| a.kind == "file").count();
+        let files = picked.iter().filter(|a| a.kind != "page").count();
         let (tall, wide) = (56.0, (area.w - 24.0).min(380.0));
         let bar = ui.row().absolute().left((area.w - wide) / 2.0).top(area.h - (tall + 12.0) * part).w(wide).h(tall).px(6).gap(4).items_center().rounded(16).border(1, l.line_strong).bg(l.menu).shadow_lg().hover(|s| s);
         let mut pressed = None;
@@ -790,6 +800,14 @@ impl Window {
             Some(1) => {
                 let root = self.root_of(panel);
                 self.mat.saving = picked.iter().filter(|a| a.kind == "file").map(|a| remote::at(&root, &a.target)).collect();
+                (self.mat.into, self.mat.unsaved) = (None, vec![]);
+                self.mat.waits = picked.iter().filter(|a| !matches!(a.kind.as_str(), "file" | "page")).map(|a| (a.target.clone(), doc_name(&a.title, a.kind == "diagram"))).collect();
+                if let Some(p) = self.project_of(panel).map(|p| p.id.clone()) {
+                    if self.away.is_some() {
+                        self.mat.docs_lost();
+                    }
+                    self.acts.extend(self.mat.waits.keys().map(|id| Act::Send(json!({ "t": "doc_get", "session": p, "doc": id }))));
+                }
                 ui.show_file_dialog("mat-save", cpui::FileDialog::open_folder().title(tr!("存到哪個資料夾")));
             }
             Some(_) => self.acts.push(Act::Sure {
@@ -804,15 +822,22 @@ impl Window {
 
     /// Copies what was chosen, once a folder was.
     fn saved(&mut self, ui: &mut Ui<'_>) {
-        let Some(to) = ui.file_dialog_result("mat-save").and_then(|p| p.first().cloned()) else { return };
-        let files = std::mem::take(&mut self.mat.saving);
-        if files.is_empty() {
+        if let Some(to) = ui.file_dialog_result("mat-save").and_then(|p| p.first().cloned()) {
+            self.mat.into = Some(to);
+        }
+        if !self.mat.waits.is_empty() {
+            return;
+        }
+        let Some(to) = self.mat.into.take() else { return };
+        let (files, unsaved) = (std::mem::take(&mut self.mat.saving), std::mem::take(&mut self.mat.unsaved));
+        if files.is_empty() && unsaved.is_empty() {
             return;
         }
         let far = self.far.is_some();
         self.soon(ui.waker(), far, move || {
-            let bad = copy_all(&files, &to);
+            let mut bad = copy_all(&files, &to);
             let n = files.len() - bad.len();
+            bad.extend(unsaved);
             Some(Act::Saved(if bad.is_empty() { tr!("已存 {n} 個檔案到 {}", to.display()) } else { tr!("存了 {n} 個，{} 個存不了：{}", bad.len(), bad.join(tr!("、"))) }, bad.is_empty()))
         });
     }
@@ -831,7 +856,15 @@ impl Window {
                 if b.clicked() {
                     self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
                 }
-                if q == Some(true) {
+                let own = chat.artifacts.iter().find(|a| a.target == *id && a.kind != "file");
+                let named = self.project_of(panel).and_then(|p| p.docs.iter().find(|d| d.id == *id));
+                let title = named.map(|d| d.title.clone()).or(own.map(|a| a.title.clone())).unwrap_or_default();
+                let name = doc_name(&title, named.map_or(own.is_some_and(|a| a.kind == "diagram"), |d| d.kind == "diagram"));
+                let c = tool(ui, icons::DOWNLOAD.at(14.0), tr!("另存新檔"), false);
+                if c.clicked() {
+                    self.acts.push(Act::DocSave { panel: panel.into(), id: id.into(), name });
+                }
+                if q == Some(true) || c.hovered() {
                     return true;
                 }
                 (a, b)
@@ -846,6 +879,13 @@ impl Window {
                 if b.clicked() {
                     self.acts.push(Act::File { panel: panel.into(), path: f.target.clone() });
                 }
+                let c = tool(ui, icons::DOWNLOAD.at(14.0), tr!("另存新檔"), false);
+                if c.clicked() {
+                    self.acts.push(Act::FileSave { panel: panel.into(), path: f.target.clone() });
+                }
+                if c.hovered() {
+                    return true;
+                }
                 (a, b)
             }
             Thing::Sent(path) => {
@@ -856,6 +896,13 @@ impl Window {
                 let b = tool(ui, icons::OPEN.at(14.0), tr!("用系統的程式打開"), false);
                 if b.clicked() {
                     self.acts.push(Act::File { panel: panel.into(), path: path.clone() });
+                }
+                let c = tool(ui, icons::DOWNLOAD.at(14.0), tr!("另存新檔"), false);
+                if c.clicked() {
+                    self.acts.push(Act::FileSave { panel: panel.into(), path: path.clone() });
+                }
+                if c.hovered() {
+                    return true;
                 }
                 (a, b)
             }
@@ -1078,6 +1125,13 @@ fn tick(ui: &mut Ui<'_>, on: bool, l: Look) {
     });
 }
 
+/// The name a document is saved by: its title, without what a file's name can't have.
+fn doc_name(title: &str, picture: bool) -> String {
+    let t: String = title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).take(80).collect();
+    let t = t.trim().trim_matches('.').trim();
+    format!("{}.{}", if t.is_empty() { "document" } else { t }, if picture { "svg" } else { "html" })
+}
+
 /// Copies files into a folder, beside what is there: none is written over. The names of those it
 /// couldn't.
 fn copy_all(files: &[PathBuf], to: &Path) -> Vec<String> {
@@ -1133,9 +1187,10 @@ fn line(ui: &mut Ui<'_>, Mark(icon, ink): Mark, title: &str, kind: &str, about: 
         ui.icon(icon).size(16).text_color(ink);
         ui.column().w_fill().gap(4).children(|ui| {
             ui.text(title).text_size(12.5).line_clamp(2);
-            ui.row().gap(8).items_center().children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.row().px(5).rounded(4).bg(l.lit(0.6)).children(|ui| drop(ui.text(kind).text_size(10.5).text_color(l.dim)));
-                ui.text(about).text_size(11.5).text_color(l.dim).truncate();
+                // It gives way, not the word before it.
+                ui.row().w(cpui::Sizing::FILL).children(|ui| drop(ui.text(about).text_size(11.5).text_color(l.dim).truncate()));
             });
         });
         if open == Some(false) {
@@ -1230,6 +1285,14 @@ mod tests {
         assert!(found("#3", 3, &["x"]) && !found("#3", 4, &["3"]));
         assert!(found("@Cla 規格", 0, &["視窗規格", "claude"]) && !found("規格 y", 0, &["視窗規格"]));
         assert!(found("", 1, &[]), "nothing asked: all");
+    }
+
+    #[test]
+    fn a_document_is_saved_by_its_title() {
+        assert_eq!(super::doc_name("看板示意（可以點）", false), "看板示意（可以點）.html");
+        assert_eq!(super::doc_name("a/b: ..\\c?", true), "a-b- ..-c-.svg");
+        assert_eq!([super::doc_name("../", false), super::doc_name(" .. ", false)], ["-.html", "document.html"]);
+        assert!(super::doc_name(&"長".repeat(300), false).len() < 255);
     }
 
     #[test]

@@ -92,6 +92,10 @@ pub enum Act {
     Reorder { panel: String, by: String, after: bool },
     DocWindow { panel: String, id: String },
     DocOutside { panel: String, id: String },
+    /// A document as a file of its own, by the name it gets: where is asked once its text is here.
+    DocSave { panel: String, id: String, name: String },
+    /// A copy of a file of the chat's.
+    FileSave { panel: String, path: String },
     /// Who is to draw a document.
     DocBy { id: String, webkit: bool },
     /// An address of the net's, in a browser here.
@@ -726,6 +730,7 @@ impl Window {
                     self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
                     self.web.lost();
+                    self.mat.docs_lost();
                 }
                 Event::Update(n) => self.update = n,
                 Event::Got(m) => {
@@ -1100,6 +1105,18 @@ impl Window {
         Ok(())
     }
 
+    /// A document's text as a file under the name it is to be saved by, to be copied from there.
+    pub fn doc_file(&self, id: &str, name: &str, html: &str) -> std::io::Result<std::path::PathBuf> {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(std::io::Error::other("id"));
+        }
+        let dir = self.home.join("cpui-docs").join(format!("{id}.save"));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(name);
+        std::fs::write(&file, html)?;
+        Ok(file)
+    }
+
     /// Notes that a part leaves its window, for its tab; one that stays there.
     fn loosen(&mut self, panel: &str, keeps: bool) -> Option<String> {
         let stays = self.model.splits.get(&self.entry(panel)?.window)?.panels().into_iter().find(|p| *p != panel)?.to_string();
@@ -1349,6 +1366,17 @@ impl Window {
                 let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
                 self.web.outside.insert(id.clone());
                 self.act(ui, Act::Send(json!({ "t": "doc_get", "session": p, "doc": id })));
+            }
+            Act::DocSave { panel, id, name } => {
+                let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
+                if self.away.is_none() {
+                    self.web.saving.insert(id.clone(), name);
+                }
+                self.act(ui, Act::Send(json!({ "t": "doc_get", "session": p, "doc": id })));
+            }
+            Act::FileSave { panel, path } => {
+                let from = crate::remote::at(&self.root_of(&panel), &path);
+                self.media.save(ui, from);
             }
             Act::Page(url) => {
                 self.go_page(ui, &url);
@@ -3750,6 +3778,49 @@ pub mod tests {
         h.settle();
         assert!(shows(&h, &format!("檔案不在了：{}", at("gone.md"))));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_material_is_saved_as_a_file_of_its_own() {
+        let home = std::env::temp_dir().join(format!("rq-mat-save-{}", std::process::id()));
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": [msg("1", 1, "you", "text", "hi")], "artifacts": [
+            { "id": "x", "kind": "doc", "target": "d1", "title": "報告: 一/二", "by": "a" }, { "id": "y", "kind": "file", "target": "out/a.csv", "title": "表格", "by": "a" }] } }));
+        h.app.materials = Some(Tab::Docs);
+        h.settle();
+        h.app.mat.show(Thing::Doc("d1".into()));
+        // (Not until it is still: the wheel turns until the text is here.)
+        for _ in 0..40 {
+            h.advance(Duration::from_millis(50));
+        }
+        picture(&mut h, "mat-save");
+        h.click(Role::Button, "另存新檔");
+        h.settle();
+        assert!(h.app.web.saving.contains_key("d1") && h.app.sent.borrow().iter().any(|m| m["t"] == "doc_get" && m["doc"] == "d1"));
+        // Its own text, by its title. (With a home, a daemon is looked for there: only for as long.)
+        let comes = |h: &mut Harness<Window>, html: &str| {
+            h.app.home = home.clone();
+            h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": html }));
+            h.frame();
+            (h.app.home, h.app.daemon, h.app.away) = (PathBuf::new(), None, None);
+            h.settle();
+        };
+        comes(&mut h, "<p>好</p>");
+        assert_eq!(std::fs::read_to_string(home.join("cpui-docs/d1.save/報告- 一-二.html")).unwrap(), "<p>好</p>");
+        assert!(h.app.web.saving.is_empty());
+        // Several at once, a document among them: it is waited for.
+        h.app.mat.clear();
+        h.settle();
+        h.click(Role::Label, "選取");
+        h.settle();
+        h.click(Role::Label, "全選");
+        h.settle();
+        h.click(Role::Label, "儲存");
+        h.settle();
+        assert_eq!((h.app.mat.saving.len(), h.app.mat.waits.len()), (1, 1));
+        comes(&mut h, "<p>二</p>");
+        assert_eq!((h.app.mat.saving.len(), h.app.mat.waits.len()), (2, 0));
+        std::fs::remove_dir_all(&home).ok();
     }
 
     #[test]

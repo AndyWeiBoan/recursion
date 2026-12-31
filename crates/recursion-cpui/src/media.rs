@@ -522,7 +522,8 @@ impl Media {
         }
     }
 
-    fn save(&mut self, ui: &mut Ui<'_>, from: PathBuf) {
+    /// Asks where a copy of it is to be put.
+    pub fn save(&mut self, ui: &mut Ui<'_>, from: PathBuf) {
         ui.show_file_dialog("media-save", FileDialog::save_file().file_name(from.file_name().map_or("file".into(), |n| n.to_string_lossy().to_string())));
         self.saving = Some(from);
     }

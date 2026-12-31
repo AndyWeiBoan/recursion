@@ -294,6 +294,8 @@ pub struct Web {
     docs: HashMap<String, Text>,
     /// Documents asked for to be opened in the system's browser.
     pub outside: HashSet<String>,
+    /// Documents asked for to be saved, and by what name.
+    pub saving: HashMap<String, String>,
     /// The address the window asked for is to be at once it is there.
     pub bound: Option<String>,
     /// Each browser's address as written: its text, whether it has the keyboard, whether it is to.
@@ -312,6 +314,7 @@ impl Web {
     pub fn lost(&mut self) {
         self.docs.retain(|_, d| d.html.is_some());
         self.outside.clear();
+        self.saving.clear();
         self.waiting.clear();
     }
 
@@ -489,6 +492,19 @@ impl Window {
                         }
                     }
                     None => drop(ui.toast(tr!("這份文件已經不存在。"))),
+                }
+            }
+            if let Some(name) = self.web.saving.remove(&id) {
+                match html.as_ref().map(|h| self.doc_file(&id, &name, h)) {
+                    Some(Ok(file)) => self.media.save(ui, file),
+                    Some(Err(e)) => drop(ui.toast(tr!("存不了：{e}"))),
+                    None => drop(ui.toast(tr!("這份文件已經不存在。"))),
+                }
+            }
+            if let Some(name) = self.mat.waits.remove(&id) {
+                match html.as_ref().map(|h| self.doc_file(&id, &name, h)) {
+                    Some(Ok(file)) => self.mat.saving.push(file),
+                    _ => self.mat.unsaved.push(name),
                 }
             }
             if let Some(d) = self.web.docs.get_mut(&id) {
