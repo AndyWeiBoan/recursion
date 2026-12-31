@@ -41,6 +41,8 @@ pub struct Round {
     needs: String,
     /// Its last words end asking something, from an agent that doesn't tell it (`needs`).
     asking: bool,
+    /// Some of its words were cut off: it was stopped.
+    cut: bool,
     /// Its list, what that is for, and its steps.
     list: String,
     title: String,
@@ -72,6 +74,7 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
         };
         let r = &mut out[at];
         r.at = r.at.max(m.ts);
+        r.cut |= m.cut;
         if let Some(a) = &m.about {
             if !a.topic.is_empty() {
                 r.topic = a.topic.clone();
@@ -94,6 +97,14 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
         r.asking = i.is_some_and(|i| !all[i].streaming && asking(words(&all[i])));
     }
     out
+}
+
+impl Round {
+    /// It ended before it was through (stopped, Recursion closed, an error): one that is through
+    /// closes with what it came to.
+    fn broken_off(&self) -> bool {
+        self.cut || self.summary.is_empty()
+    }
 }
 
 /// Whether words end asking the human something: by a question, or by a card to answer.
@@ -198,7 +209,8 @@ pub fn told(ws: &Workspace, away: Vec<Round>) -> Vec<Value> {
 
 /// A matter, and when something was last done for it. `heard`: the human's last message; `answered`:
 /// the messages they replied to.
-/// `state`: `you` (it waits for the human), `doing`, `left` (nobody is on it, with steps left), `done`.
+/// `state`: `you` (it waits for the human), `doing`, `left` (nobody is on it, with steps left),
+/// `cut` (the same, but its agent was broken off at it), `done`.
 fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>) -> (u64, Value) {
     let latest = || m.rounds.iter().rev().map(|r| &r.0);
     let last = latest().next().expect("made with one");
@@ -223,7 +235,8 @@ fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>) -> (u
         _ if !live.is_empty() => ("doing", if live.iter().any(|r| !r.steps.is_empty()) { step } else { "" }),
         _ if closed => ("done", last.summary.as_str()),
         _ if needs.is_some() => ("you", text.as_str()),
-        _ if !step.is_empty() => ("left", step),
+        _ if !step.is_empty() => (if list.is_some_and(Round::broken_off) { "cut" } else { "left" }, step),
+        _ if last.cut && list.is_none() => ("cut", ""),
         _ => ("done", last.summary.as_str()),
     };
     let mut from: Vec<&str> = vec![];
@@ -288,13 +301,15 @@ mod tests {
     fn rounds_of_one_topic_are_one_matter_whoever_did_them() {
         let mut end = reply(4, "a", "畫好了", json!({ "topic": "任務 頁", "summary": "清單畫好" }));
         end["turn"] = false.into();
+        let mut login = list(6, "a", "登入", &[("重現", "done"), ("修", "todo")]);
+        login["about"] = json!({ "topic": "登入", "summary": "重現了" });
         let ws = chat("idle", json!([
             you(1, "把任務頁重新畫一次"),
             reply(2, "b", "先看舊的", json!({ "topic": "任務頁", "summary": "舊的太亂" })),
             list(3, "a", "畫清單", &[("看", "done"), ("畫", "done")]),
             end,
             you(5, "順便修登入的問題"),
-            list(6, "a", "登入", &[("重現", "done"), ("修", "todo")]),
+            login,
             // No topic: told by its list, which goes on with what an earlier one was for.
             list(7, "b", "畫清單", &[("檢查", "done")]),
         ]));
@@ -305,6 +320,26 @@ mod tests {
         assert_eq!((&page["goal"]["text"], &page["goal"]["seq"], &page["of"]), (&json!("把任務頁重新畫一次"), &json!(1), &json!(1)));
         let login = of(&all, "登入");
         assert_eq!((&login["state"], &login["now"], &login["done"], &login["of"]), (&json!("left"), &json!("修"), &json!(1), &json!(2)));
+    }
+
+    #[test]
+    fn what_was_broken_off_is_told_apart_from_what_is_left() {
+        // Stopped with steps left: no closing line, whether or not it had said a word.
+        let mut words = reply(4, "a", "我先看", Value::Null);
+        (words["turn"], words["cut"]) = (false.into(), true.into());
+        let base = vec![you(1, "修登入"), list(3, "a", "登入", &[("重現", "done"), ("修", "doing")])];
+        for more in [vec![], vec![words]] {
+            let all = told(&chat("idle", json!([base.clone(), more].concat())), vec![]);
+            assert_eq!((&all[0]["state"], &all[0]["now"]), (&json!("cut"), &json!("修")));
+        }
+        // Asked about it since, it still is; at work again it is not, nor once that is through.
+        let asked = [base.clone(), vec![you(5, "到哪了"), reply(6, "a", "停在修", json!({ "topic": "登入", "summary": "停在修" }))]].concat();
+        assert_eq!(of(&told(&chat("idle", json!(asked)), vec![]), "登入")["state"], "cut");
+        let mut again = list(95, "a", "登入", &[("修", "doing")]);
+        assert_eq!(told(&chat("thinking", json!([base.clone(), vec![you(94, "繼續"), again.clone()]].concat())), vec![])[0]["state"], "doing");
+        again["todos"][0]["state"] = "done".into();
+        again["about"] = json!({ "topic": "登入", "summary": "修好了" });
+        assert_eq!(of(&told(&chat("idle", json!([base, vec![you(94, "繼續"), again]].concat())), vec![]), "登入")["state"], "done");
     }
 
     #[test]

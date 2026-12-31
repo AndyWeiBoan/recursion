@@ -5503,6 +5503,7 @@ pub mod tests {
             json!({ "key": "page", "topic": "任務頁重做", "state": "doing", "at": now, "since": now - 780_000, "now": "寫清單", "from": ["a"], "done": 1, "of": 3, "count": 1, "steps": steps(&[("看別人怎麼做", "done"), ("寫清單", "doing"), ("測試", "todo")]), "last": { "from": "a", "msg": "m8" }, "rounds": [{ "from": "a", "msg": "l", "at": now, "going": true, "title": "任務頁", "done": 1, "of": 3 }] }),
             json!({ "key": "login", "topic": "登入偶爾失敗", "state": "left", "at": now - 90_000_000, "now": "找原因", "from": ["b"], "done": 1, "of": 2, "count": 1, "steps": steps(&[("重現", "done"), ("找原因", "todo")]), "rounds": [round("g", "b", 1500, "重現了")] }),
         ];
+        p.push(json!({ "key": "warn", "topic": "找警告的來源", "state": "cut", "at": now - 80_000_000, "now": "對照程式", "from": ["b"], "done": 1, "of": 3, "count": 1, "steps": steps(&[("看紀錄", "done"), ("對照程式", "doing"), ("修", "todo")]), "rounds": [round("w", "b", 1400, "")] }));
         p.extend((0..12).map(done));
         let ask = json!({ "id": "ask", "from": "b", "kind": "permission", "ts": 2, "tool": "Bash", "summary": "pnpm update", "detail": "pnpm update vite", "request_id": "r1", "state": "pending" });
         h.app.model.apply(json!({ "t": "tasks", "mark": "2", "chats": [
@@ -5529,6 +5530,33 @@ pub mod tests {
         h.settle();
         picture(&mut h, "matters-board");
         assert!(seen(&h, "待辦事項") && seen(&h, "做完了"));
+    }
+
+    #[test]
+    fn what_was_broken_off_is_kept_out_of_the_backlog_which_can_be_emptied() {
+        let mut h = with_matters((1440, 900));
+        assert!(!seen(&h, "找警告的來源"));
+        h.click(Role::Label, "看板");
+        h.settle();
+        assert!(!seen(&h, "找警告的來源") && seen(&h, "登入偶爾失敗"));
+        h.click(Role::Button, "中斷的 1 件");
+        h.settle();
+        picture(&mut h, "matters-cut");
+        assert!(seen(&h, "找警告的來源"));
+        h.click(Role::Button, "全部算做完");
+        h.settle();
+        assert_eq!(sent(&h, "matter_close"), [json!({ "t": "matter_close", "panel": "p", "key": "login", "over": true })]);
+        h.click(Role::Button, "收起中斷的");
+        h.settle();
+        assert!(!seen(&h, "找警告的來源"));
+        // In the list too, with the step it was at.
+        h.click(Role::Label, "清單");
+        h.settle();
+        h.click(Role::Button, "中斷的 1 件");
+        h.settle();
+        h.click(Role::Label, "找警告的來源");
+        h.settle();
+        assert!(seen(&h, "中斷在這一步"));
     }
 
     #[test]

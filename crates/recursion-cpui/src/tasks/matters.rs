@@ -69,7 +69,7 @@ struct Round {
 pub struct Matter {
     key: String,
     topic: String,
-    /// `you`, `doing`, `left` or `done`.
+    /// `you`, `doing`, `left`, `done` or `cut` (broken off).
     state: String,
     at: u64,
     since: Option<u64>,
@@ -105,6 +105,8 @@ pub struct Matters {
     open: HashSet<String>,
     /// All that is done, not only the latest.
     all: bool,
+    /// Those broken off too.
+    cut: bool,
     drafts: HashMap<String, String>,
     typing: bool,
     /// What was said here, by matter, and when.
@@ -154,7 +156,7 @@ impl At<'_> {
 }
 
 fn rank(state: &str) -> usize {
-    ["you", "doing", "left", "done"].iter().position(|s| *s == state).unwrap_or(3)
+    ["you", "doing", "left", "done", "cut"].iter().position(|s| *s == state).unwrap_or(3)
 }
 
 /// What is under way: the one colour no theme has for it.
@@ -367,7 +369,7 @@ impl Window {
                     } else if at.is_none() && st.matters.you {
                         self.waits(ui, l, st, &all, &mut to);
                     } else if at.is_none() && st.matters.view == View::Board && wide {
-                        board(ui, l, st, &all, &mut to);
+                        self.matter_board(ui, l, st, &all, &mut to);
                     } else {
                         rows(ui, l, st, &all, wide, at.is_some(), &mut order, &mut to);
                     }
@@ -467,7 +469,7 @@ impl Window {
                         });
                         let next = m.steps.iter().position(|s| s.state == "doing").or(m.steps.iter().position(|s| s.state != "done"));
                         if let Some(n) = next {
-                            let words = match m.state.as_str() { "you" => tr!("卡在這一步"), "doing" => tr!("正在做"), _ => tr!("下一步") };
+                            let words = match m.state.as_str() { "you" => tr!("卡在這一步"), "doing" => tr!("正在做"), "cut" => tr!("中斷在這一步"), _ => tr!("下一步") };
                             ui.row().pt(10).children(|ui| label(ui, l, words));
                             ui.key("next", |ui| steps(ui, l, &[&m.steps[n]], m.state == "you"));
                         }
@@ -590,11 +592,14 @@ fn rows(ui: &mut Ui<'_>, l: Look, st: &mut State, all: &[At<'_>], wide: bool, si
                 continue;
             }
         }
+        if a.m.state == "cut" && !st.matters.cut && !on {
+            continue;
+        }
         order.push(id.clone());
         let key = format!("{}/{}", a.panel, a.m.key);
         let open = !side && st.matters.open.contains(&key) && a.m.of > 0;
         ui.key(&key, |ui| {
-            let ink = if a.m.state == "done" { l.dim } else { ui.theme().foreground };
+            let ink = if matches!(a.m.state.as_str(), "done" | "cut") { l.dim } else { ui.theme().foreground };
             let mut folded = false;
             let (_, hit) = ui.row().w_fill().h(ROW).px(6).gap(10).items_center().when(side, |r| r.rounded(8)).when(on, |r| r.bg(l.sel)).when(!on, |r| r.hover(|s| s.bg(l.lit(0.45)))).children_with_response(|ui| {
                 if !side {
@@ -632,40 +637,67 @@ fn rows(ui: &mut Ui<'_>, l: Look, st: &mut State, all: &[At<'_>], wide: bool, si
             st.matters.all = true;
         });
     }
+    broken_off(ui, st, all);
 }
 
-/// By how they stand, side by side.
-fn board(ui: &mut Ui<'_>, l: Look, st: &mut State, all: &[At<'_>], to: &mut Option<Option<(String, String)>>) {
-    ui.row().w_fill().gap(16).items_start().children(|ui| {
-        for (state, name) in [("left", tr!("待辦事項")), ("doing", tr!("正在進行")), ("you", tr!("等你處理")), ("done", tr!("做完了"))] {
-            let of: Vec<&At> = all.iter().filter(|a| a.m.state == state).collect();
-            let most = if state == "done" && !st.matters.all { DONE } else { usize::MAX };
-            ui.key(state, |ui| ui.column().w(Sizing::FILL).gap(8).children(|ui| {
-                ui.row().w_fill().h(34).gap(8).items_center().children(|ui| {
-                    mark(ui, l, state);
-                    ui.text(name).text_size(13).text_color(l.fg2);
-                    ui.text(of.len()).tabular_nums(true).text_size(13).text_color(l.dim);
-                });
-                for a in of.iter().take(most) {
-                    ui.key(a.id(), |ui| {
-                        let card = ui.column().w_fill().px(12).py(11).gap(3).rounded(8).border(1, l.line).bg(l.side).hover(|s| s.border(1, l.line_strong));
-                        let (_, hit) = card.children_with_response(|ui| {
-                            ui.text(&a.m.topic).text_size(14).truncate().w_fill();
-                            ui.text(a.now()).text_size(13).text_color(l.dim).truncate().w_fill();
-                            ui.row().w_fill().h(20).pt(4).gap(8).items_center().children(|ui| {
-                                if a.m.of > 0 { far(ui, l, (a.m.done, a.m.of), true) } else { ui.spacer() }
-                                ui.text(a.when()).tabular_nums(true).text_size(12.5).text_color(l.dim2);
-                            });
-                        });
-                        if hit.clicked() {
-                            *to = Some(Some(a.id()));
+/// How many were broken off, to show them or put them away again: they are no work laid out to do.
+fn broken_off(ui: &mut Ui<'_>, st: &mut State, all: &[At<'_>]) {
+    let n = all.iter().filter(|a| a.m.state == "cut").count();
+    let words = if st.matters.cut { tr!("收起中斷的").into() } else { tr!("中斷的 {n} 件") };
+    if n > 0 && ui.button(words).ghost().small().clicked() {
+        st.matters.cut = !st.matters.cut;
+        ui.request_repaint();
+    }
+}
+
+impl Window {
+    /// By how they stand, side by side.
+    fn matter_board(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, all: &[At<'_>], to: &mut Option<Option<(String, String)>>) {
+        ui.row().w_fill().gap(16).items_start().children(|ui| {
+            for (state, name) in [("left", tr!("待辦事項")), ("doing", tr!("正在進行")), ("you", tr!("等你處理")), ("done", tr!("做完了"))] {
+                let of: Vec<&At> = all.iter().filter(|a| a.m.state == state).collect();
+                let cut: Vec<&At> = all.iter().filter(|a| state == "left" && st.matters.cut && a.m.state == "cut").collect();
+                let most = if state == "done" && !st.matters.all { DONE } else { usize::MAX };
+                ui.key(state, |ui| ui.column().w(Sizing::FILL).gap(8).children(|ui| {
+                    ui.row().w_fill().h(34).gap(8).items_center().children(|ui| {
+                        mark(ui, l, state);
+                        ui.text(name).text_size(13).text_color(l.fg2);
+                        ui.text(of.len()).tabular_nums(true).text_size(13).text_color(l.dim);
+                        ui.spacer();
+                        if state == "left" && !of.is_empty() && ui.button(tr!("全部算做完")).ghost().small().clicked() {
+                            for a in &of {
+                                self.acts.push(Act::Send(json!({ "t": "matter_close", "panel": a.panel, "key": a.m.key, "over": true })));
+                            }
+                            st.asked = None;
                         }
                     });
-                }
-                if of.len() > most && ui.button(tr!("再顯示 {} 件做完的", of.len() - most)).ghost().small().clicked() {
-                    st.matters.all = true;
-                }
-            }));
-        }
-    });
+                    for (i, a) in of.iter().take(most).chain(&cut).enumerate() {
+                        if i == of.len() && state == "left" {
+                            broken_off(ui, st, all);
+                        }
+                        ui.key(a.id(), |ui| {
+                            let card = ui.column().w_fill().px(12).py(11).gap(3).rounded(8).border(1, l.line).bg(l.side).hover(|s| s.border(1, l.line_strong));
+                            let (_, hit) = card.children_with_response(|ui| {
+                                ui.text(&a.m.topic).text_size(14).truncate().w_fill();
+                                ui.text(a.now()).text_size(13).text_color(l.dim).truncate().w_fill();
+                                ui.row().w_fill().h(20).pt(4).gap(8).items_center().children(|ui| {
+                                    if a.m.of > 0 { far(ui, l, (a.m.done, a.m.of), true) } else { ui.spacer() }
+                                    ui.text(a.when()).tabular_nums(true).text_size(12.5).text_color(l.dim2);
+                                });
+                            });
+                            if hit.clicked() {
+                                *to = Some(Some(a.id()));
+                            }
+                        });
+                    }
+                    if of.len() > most && ui.button(tr!("再顯示 {} 件做完的", of.len() - most)).ghost().small().clicked() {
+                        st.matters.all = true;
+                    }
+                    if state == "left" && cut.is_empty() {
+                        broken_off(ui, st, all);
+                    }
+                }));
+            }
+        });
+    }
 }
