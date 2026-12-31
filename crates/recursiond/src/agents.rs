@@ -4139,6 +4139,17 @@ impl ClaudeReader {
                 }
             }
             "system" if v["subtype"] == "task_notification" => self.sub_over(v["task_id"].as_str().unwrap_or(""), matches!(v["status"].as_str(), Some("failed" | "stopped" | "killed"))),
+            // Its context full, it summarises its conversation by itself before it goes on: a minute
+            // or so in which nothing else is heard of it. (One asked for has its own end, `compact_done`.)
+            "system" if v["subtype"] == "status" => {
+                if own && self.current() && !hub.is_compacting(&panel, &member) {
+                    let compacts = v["status"] == "compacting";
+                    let (from, to) = if compacts { (MemberStatus::Thinking, MemberStatus::Compacting) } else { (MemberStatus::Compacting, MemberStatus::Thinking) };
+                    if hub.with_ws(&panel, |ws| ws.members.iter().any(|m| m.id == member && m.status == from)) {
+                        hub.update_member(&panel, &member, |m| m.status = to);
+                    }
+                }
+            }
             "system" if v["subtype"] == "compact_boundary" => {
                 hub.history_compacted(&panel, &member);
                 let meta = &v["compact_metadata"];
