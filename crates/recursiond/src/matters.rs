@@ -35,11 +35,15 @@ pub struct Round {
     first: String,
     texts: Vec<String>,
     seq: u64,
+    /// Where its last words are.
+    said: u64,
+    /// Where its closing line is (0: none).
+    closed: u64,
     at: u64,
     topic: String,
     summary: String,
     needs: String,
-    /// Its last words end asking something, from an agent that doesn't tell it (`needs`).
+    /// Its last words end asking something, and no closing line since tells whether it waits (`needs`).
     asking: bool,
     /// Some of its words were cut off: it was stopped.
     cut: bool,
@@ -67,7 +71,7 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
                 let by = m.usage.as_ref().and_then(|u| u.trigger).and_then(|seq| all[..i].iter().rev().find(|x| x.seq == seq && x.from == "you"));
                 let asked = by.or_else(|| asked(all, &m.from, i)).map(Asked::of);
                 asks_at.push(None);
-                out.push(Round { from: m.from.clone(), first: m.id.clone(), seq: m.seq, asked, recap, ..Default::default() });
+                out.push(Round { from: m.from.clone(), first: m.id.clone(), seq: m.seq, said: m.seq, asked, recap, ..Default::default() });
                 on.insert(&m.from, out.len() - 1);
                 out.len() - 1
             }
@@ -79,7 +83,13 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
             if !a.topic.is_empty() {
                 r.topic = a.topic.clone();
             }
+            if !a.summary.is_empty() {
+                r.closed = m.seq;
+            }
             (r.summary, r.needs) = (a.summary.clone(), a.needs.clone());
+        }
+        if matches!(m.body, Body::Text { .. }) {
+            r.said = m.seq;
         }
         match &m.body {
             Body::Text { text } if !text.trim().is_empty() => {
@@ -94,7 +104,7 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
         }
     }
     for (r, i) in out.iter_mut().zip(asks_at) {
-        r.asking = i.is_some_and(|i| !all[i].streaming && asking(words(&all[i])));
+        r.asking = i.is_some_and(|i| all[i].seq > r.closed && !all[i].streaming && asking(words(&all[i])));
     }
     out
 }
@@ -201,17 +211,23 @@ pub fn told(ws: &Workspace, away: Vec<Round>) -> Vec<Value> {
     let heard = ws.messages.iter().rev().find(|m| m.from == "you" && matches!(m.body, Body::Text { .. })).map_or(0, |m| m.seq);
     let replies = ws.messages.iter().filter(|m| m.from == "you").flat_map(|m| m.reply_to.iter().chain(&m.replies)).map(|r| r.msg.clone());
     let answered: HashSet<String> = replies.chain(all.iter().flat_map(|r| &r.asked).flat_map(|a| a.to.clone())).collect();
-    let mut out: Vec<(u64, Value)> = sorted(all, &going).iter().map(|m| one(ws, m, heard, &answered)).collect();
+    // The latest of the human's words each agent took up.
+    let mut took: HashMap<String, u64> = HashMap::new();
+    for (from, seq) in all.iter().filter_map(|r| Some((&r.from, r.asked.as_ref()?.seq))) {
+        let latest = took.entry(from.clone()).or_default();
+        *latest = seq.max(*latest);
+    }
+    let mut out: Vec<(u64, Value)> = sorted(all, &going).iter().map(|m| one(ws, m, heard, &answered, &took)).collect();
     out.sort_by(|a, b| b.0.cmp(&a.0));
     out.truncate(MOST);
     out.into_iter().map(|m| m.1).collect()
 }
 
 /// A matter, and when something was last done for it. `heard`: the human's last message; `answered`:
-/// the messages they replied to.
+/// the messages they replied to; `took`: the latest of their words each agent took up.
 /// `state`: `you` (it waits for the human), `doing`, `left` (nobody is on it, with steps left),
 /// `cut` (the same, but its agent was broken off at it), `done`.
-fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>) -> (u64, Value) {
+fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>, took: &HashMap<String, u64>) -> (u64, Value) {
     let latest = || m.rounds.iter().rev().map(|r| &r.0);
     let last = latest().next().expect("made with one");
     let at = latest().map(|r| r.at).max().unwrap_or(0);
@@ -222,10 +238,14 @@ fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>) -> (u
             cut(detail);
         }
     }
-    // All that answered the same words may each wait for something. An agent that doesn't tell it
+    // All that answered the same words may each wait for something. One without a closing line
     // waits until the human says anything.
     let same = |r: &&Round| r.asked.as_ref().map(|a| a.seq) == last.asked.as_ref().map(|a| a.seq);
-    let needs = latest().take_while(same).find(|r| !r.needs.is_empty() && !r.texts.iter().any(|t| answered.contains(t))).or(Some(last).filter(|r| r.asking && r.recap.is_none() && r.seq > heard));
+    // Asked when its list was ticked through, nothing stood still for it: past, once the human went
+    // on with that agent. (Woken by its background work, it asks in a later round than its list's.)
+    let past = |r: &Round| took.get(&r.from).is_some_and(|t| *t > r.said)
+        && latest().find(|l| l.from == r.from && l.seq <= r.seq && !l.steps.is_empty() && l.asked.as_ref().map(|a| a.seq) == r.asked.as_ref().map(|a| a.seq)).is_some_and(|l| l.steps.iter().all(|s| s.1 == "done"));
+    let needs = latest().take_while(same).find(|r| !r.needs.is_empty() && !r.texts.iter().any(|t| answered.contains(t)) && !past(r)).or(Some(last).filter(|r| r.asking && r.recap.is_none() && r.seq > heard));
     let list = latest().find(|r| !r.steps.is_empty());
     let step = list.and_then(|r| r.steps.iter().find(|s| s.1 == "doing").or(r.steps.iter().find(|s| s.1 != "done"))).map_or("", |s| &s.0);
     let closed = ws.closed.get(&m.key).is_some_and(|c| *c >= at);
@@ -348,20 +368,58 @@ mod tests {
             you(1, "素材要能另存新檔"),
             reply(2, "a", "做好了。", json!({ "topic": "另存新檔", "summary": "做好了", "needs": "要現在發版嗎？ [發 / 等下一批]" })),
             you(3, "先看別的東西吧"),
-            reply(4, "a", "要用哪一種？", json!({ "topic": "看板", "summary": "兩種可選" })),
+            reply(4, "a", "要用哪一種？", json!({ "topic": "看板" })),
+            reply(5, "b", "看了，要順便改嗎？", json!({ "topic": "登入", "summary": "沒問題" })),
         ]));
         let all = told(&ws, vec![]);
         let save = of(&all, "另存新檔");
         assert_eq!((&save["state"], &save["now"], &save["needs"]["of"], &save["needs"]["msg"]), (&json!("you"), &json!("要現在發版嗎？"), &json!(["發", "等下一批"]), &json!("m2")));
-        assert_eq!((&of(&all, "看板")["state"], &of(&all, "看板")["now"]), (&json!("you"), &json!("兩種可選")));
+        // A question without a closing line may wait; one whose line says nothing waits doesn't.
+        assert_eq!((&of(&all, "看板")["state"], &of(&all, "登入")["state"]), (&json!("you"), &json!("done")));
         // Said over by the human; and a question that wasn't told as one is past once they went on.
         close(&mut ws.closed, "另存新檔", true, 9);
-        ws.messages.push(serde_json::from_value(you(5, "好")).unwrap());
+        ws.messages.push(serde_json::from_value(you(6, "好")).unwrap());
         let all = told(&ws, vec![]);
         assert_eq!((&of(&all, "另存新檔")["state"], &of(&all, "看板")["state"]), (&json!("done"), &json!("done")));
         // Another round on it: it is not over any more.
         ws.messages.push(serde_json::from_value(reply(20, "a", "x", json!({ "topic": "另存新檔", "summary": "改了", "needs": "發嗎？" }))).unwrap());
         assert_eq!(of(&told(&ws, vec![]), "另存新檔")["state"], "you");
+    }
+
+    #[test]
+    fn a_question_after_all_was_done_is_past_once_the_human_went_on() {
+        let ask = |seq| reply(seq, "a", "好了", json!({ "topic": "登入", "summary": "修好了", "needs": "畫面對嗎？" }));
+        let state = |more: Vec<Value>, last: &str| {
+            let base = vec![you(1, "修登入"), list(2, "a", "登入", &[("找", "done"), ("修", last)]), ask(3)];
+            of(&told(&chat("idle", json!([base, more].concat())), vec![]), "登入")["state"].clone()
+        };
+        let other = || vec![you(4, "再來看看板"), reply(5, "a", "看了", json!({ "topic": "看板", "summary": "看了" }))];
+        // Not before they went on, nor with a step that waits for them.
+        assert_eq!((state(vec![], "done"), state(other(), "doing"), state(other(), "done")), (json!("you"), json!("you"), json!("done")));
+        // They went on with another agent, not with the one that asked.
+        let mut b = you(4, "你呢");
+        b["to"] = json!(["b"]);
+        assert_eq!(state(vec![b, reply(5, "b", "看了", json!({ "topic": "看板", "summary": "看了" }))], "done"), "you");
+        // What they said before it asked, taken up only after: they haven't gone on.
+        let mut late = reply(5, "a", "好了", json!({ "topic": "登入", "summary": "修好了", "needs": "畫面對嗎？" }));
+        late["turn"] = false.into();
+        let early = chat("idle", json!([you(1, "修登入"), list(2, "a", "登入", &[("修", "done")]), you(4, "再來看看板"), late, reply(6, "a", "看了", json!({ "topic": "看板", "summary": "看了" }))]));
+        assert_eq!(of(&told(&early, vec![]), "登入")["state"], "you");
+        // Nothing but a closing line: the same.
+        let bare = chat("idle", json!([you(1, "修登入"), list(2, "a", "登入", &[("修", "done")]), reply(3, "a", "", json!({ "topic": "登入", "summary": "好了", "needs": "發嗎？" }))]));
+        assert_eq!(of(&told(&bare, vec![]), "登入")["state"], "you");
+        // Asked after its closing line, without another.
+        let mut after = reply(4, "a", "要用哪一種？", Value::Null);
+        after["turn"] = false.into();
+        let after = chat("idle", json!([you(1, "修登入"), list(2, "a", "登入", &[("修", "done")]), reply(3, "a", "好了", json!({ "topic": "登入", "summary": "好了" })), after]));
+        assert_eq!(of(&told(&after, vec![]), "登入")["state"], "you");
+        // The step that waited is ticked in the list sent again.
+        let mut end = list(5, "a", "登入", &[("找", "done"), ("修", "done")]);
+        end["about"] = json!({ "topic": "登入", "summary": "發了" });
+        assert_eq!(state(vec![you(4, "發"), end], "doing"), "done");
+        // No list: it can't be told whether it stands still.
+        let none = chat("idle", json!([vec![you(1, "修登入"), ask(3)], other()].concat()));
+        assert_eq!(of(&told(&none, vec![]), "登入")["state"], "you");
     }
 
     #[test]

@@ -2908,7 +2908,8 @@ impl Hub {
         let again = self.rt(&panel, |r| r.pending.remove(&member));
         self.inquiries_answered(&panel, &member, &text, passed, again);
         if !again {
-            self.list_left(&panel, &member);
+            let needs = self.with_ws(&panel, |ws| ws.messages.iter().any(|m| text_ids.contains(&m.id) && m.about.as_ref().is_some_and(|a| !a.needs.is_empty())));
+            self.list_left(&panel, &member, needs);
             self.auto_turn_ended(&panel, &member, &cwd);
         }
         if again {
@@ -5348,6 +5349,29 @@ mod subagent_fold {
         fn are(&self, want: &[(&str, usize, &'static str)]) {
             assert_eq!(self.lists(), want.iter().map(|w| (w.0.to_string(), w.1, w.2)).collect::<Vec<_>>());
         }
+    }
+
+    #[tokio::test]
+    async fn a_master_isnt_reminded_of_a_step_that_waits_for_the_human() {
+        let c = Left::new("claude");
+        let other: Member = serde_json::from_value(json!({"id":"d","alias":"d","kind":"codex"})).unwrap();
+        c.hub.with_ws(&c.panel, |ws| {
+            ws.members.push(other);
+            ws.master = Some("c".into());
+        });
+        let told = || c.hub.with_ws(&c.panel, |ws| ws.messages.iter().filter(|m| matches!(&m.body, Body::Run { plan, .. } if plan == "ask:list")).count());
+        c.begins();
+        c.list("release", "todo");
+        // (Only a list of a turn it asked another in.)
+        c.hub.with_ws(&c.panel, |ws| {
+            let asked = json!({ "id": "q", "seq": 90, "ts": ws.messages[0].ts, "from": "c", "kind": "inquiry", "whom": "d", "text": "look", "state": "answered", "ended": 1 });
+            ws.messages.push(serde_json::from_value(asked).unwrap());
+        });
+        c.hub.list_left(&c.panel, "c", true);
+        assert_eq!(told(), 0);
+        // Left once more, with nothing asked.
+        c.hub.list_left(&c.panel, "c", false);
+        assert_eq!(told(), 1);
     }
 
     #[tokio::test]
