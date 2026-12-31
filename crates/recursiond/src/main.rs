@@ -33,6 +33,7 @@ static IDLE_LET_GO: std::sync::LazyLock<std::time::Duration> = std::sync::LazyLo
 mod work;
 mod workflows;
 mod roles;
+mod matters;
 mod mcp;
 mod model;
 mod nvimsel;
@@ -556,6 +557,8 @@ enum In {
     /// The Tasks page (tasks.rs): what those at work are on and what was done, in every open chat;
     /// `have`: the mark of the answer the page has, which isn't sent again.
     Tasks { #[serde(default)] have: String },
+    /// The human says a chat's matter (matters.rs) is over, or that it isn't.
+    MatterClose { panel: String, key: String, over: bool },
     /// One turn of an agent's, by a message of it ("": its latest), `recap`: in a stretch put away.
     TaskTurn { panel: String, from: String, #[serde(default)] msg: String, #[serde(default)] recap: Option<u64>, #[serde(default)] have: String },
     /// Home's Dashboard, "Tools & data" (stats.rs): `runs` "all", "only" or "none".
@@ -1856,6 +1859,10 @@ impl App {
                 let hub = self.hub.clone();
                 let report = tokio::task::spawn_blocking(move || tasks::report(&panels, &have, |p, f| hub.peek(p, f))).await.map_err(|e| e.to_string())?;
                 reply = Some(report.to_string());
+                changed = false;
+            }
+            MatterClose { panel, key, over } => {
+                self.hub.close_matter(&panel, &key, over);
                 changed = false;
             }
             TaskTurn { panel, from, msg, recap, have } => {

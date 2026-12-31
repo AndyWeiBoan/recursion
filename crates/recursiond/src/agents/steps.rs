@@ -136,6 +136,11 @@ impl Hub {
         let ticked: Vec<String> = todos.iter().filter(|t| t.state == "done").map(|t| t.text.clone()).collect();
         self.put_todo(panel, member, &title, todos, split);
         let id = self.rt(panel, |r| r.turn_todo.get(member).cloned()).unwrap_or_default();
+        // Which matter (matters.rs) this is of, before the reply's end tells it.
+        let topic = super::about::topic(args["topic"].as_str().unwrap_or(""));
+        if !topic.is_empty() {
+            self.update_msg(panel, &id, |m| m.about = Some(crate::workspace::About { topic, ..Default::default() }));
+        }
         let now = self.with_ws(panel, |ws| match ws.message_mut(&id).map(|m| &m.body) {
             Some(Body::Todo { todos, .. }) => todos.clone(),
             _ => vec![],
@@ -302,6 +307,7 @@ after its last update is held back until you send it again. The human sees what 
             "type": "object",
             "properties": {
                 "title": { "type": "string", "description": "What the whole list is for, in a few words, in the human's language: they find the work by it later. Keep it the same while it is the same work" },
+                "topic": { "type": "string", "description": "The topic your reply will end with, at most 20 characters: the same words as before while the subject is the same. The human's Tasks page puts this list with the rest of that work by it" },
                 "steps": {
                     "type": "array",
                     "items": {

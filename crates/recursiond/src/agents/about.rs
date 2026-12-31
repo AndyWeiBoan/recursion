@@ -12,6 +12,7 @@ const CLOSE: &str = "-->";
 const MAX_LINE: usize = 1200;
 const TOPIC: usize = 20;
 const SUMMARY: usize = 60;
+const NEEDS: usize = 120;
 /// A reply up to this long is handed over whole: its entry would be about as long.
 const WHOLE: usize = 150;
 /// How much of its beginning an entry shows.
@@ -22,9 +23,10 @@ pub const HOW: &str = "[Recursion] Other agents' longer messages come as an entr
 Read one whole with chat_read (around = its number, radius = 0) before you answer it, disagree with it or build on it.\n";
 
 /// The rule of the group prompt.
-pub const RULE: &str = "- End every reply (its last message, after any table or code) with one line of its own: `<!-- topic: … | summary: … -->`. The chat takes it off and the \
-human never sees it; the other agents are told of your reply by it. Topic: what it is about, at most 20 characters; keep the same words while \
-the subject is the same. Summary: your conclusion, at most 60 characters; an objection, a risk or something another must do has to be in it. \
+pub const RULE: &str = "- End every reply (its last message, after any table or code) with one line of its own: `<!-- topic: … | summary: … | needs: … -->`. The chat takes it off and the \
+human never sees it; the other agents are told of your reply by it, and the human's Tasks page is made of it. Topic: what it is about, at most 20 characters; keep the same words while \
+the subject is the same, another agent's words too if you go on with what it named: all of one topic is one piece of work there. Summary: your conclusion, at most 60 characters; an objection, a risk or something another must do has to be in it. Needs: only when the work can't go on, or isn't over, without the human's word: what they are to decide or do, \
+as a short question; with a few answers to pick from, those after it, `[yes / not now]`. Leave it out otherwise. \
 Only a [PASS] goes without.\n\
 - When the human sent you several messages since your last reply, answer each in its own part: a line with only that message's \
 number (`#12`), the answer under it, an empty line between parts; the number links to it. Not for a single message.\n\
@@ -60,6 +62,17 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
+/// A topic as it is kept.
+pub fn topic(t: &str) -> String {
+    clip(t, TOPIC)
+}
+
+/// Whether what is needed is told to be nothing, instead of left out.
+fn nothing(needs: &str) -> bool {
+    let n = needs.trim().trim_end_matches(['.', '。']).to_lowercase();
+    ["", "-", "–", "—", "none", "nothing", "no", "n/a", "無", "没有", "沒有", "不用", "無需", "不需要"].contains(&n.as_str())
+}
+
 /// A whole text without its closing line, and what that said. One cut short in it says nothing.
 pub fn take(text: &str) -> Option<(&str, Option<About>)> {
     let at = held_from(text, true);
@@ -68,13 +81,29 @@ pub fn take(text: &str) -> Option<(&str, Option<About>)> {
     }
     let body = text[..at].trim_end();
     let Some(line) = text[at + OPEN.len()..].trim_end().strip_suffix(CLOSE) else { return Some((body, None)) };
-    let (topic, summary) = match line.find("summary:") {
-        Some(i) => (&line[..i], &line[i + "summary:".len()..]),
-        None => (line, ""),
-    };
+    // Its parts in whatever order they came; a `|` that begins none of them is of the words.
+    let mut parts = [String::new(), String::new(), String::new()];
+    let mut at = 0;
+    for (i, piece) in line.split('|').enumerate() {
+        let named = ["topic:", "summary:", "needs:"].iter().enumerate().find_map(|(k, n)| {
+            let p = piece.trim_start();
+            p.get(..n.len()).filter(|h| h.eq_ignore_ascii_case(n)).map(|_| (k, &p[n.len()..]))
+        });
+        match named {
+            Some((k, words)) => (at, parts[k]) = (k, words.to_string()),
+            None if i == 0 => parts[0] = piece.to_string(),
+            None => parts[at] += &format!("|{piece}"),
+        }
+    }
+    let [mut topic, mut summary, needs] = parts;
+    if let Some(i) = topic.find("summary:").filter(|_| summary.is_empty()) {
+        summary = topic[i + "summary:".len()..].to_string();
+        topic.truncate(i);
+    }
     let topic = topic.trim().trim_end_matches('|');
-    let about = About { topic: clip(topic, TOPIC), summary: clip(summary, SUMMARY) };
-    Some((body, (!about.topic.is_empty() || !about.summary.is_empty()).then_some(about)))
+    let needs = if nothing(&needs) { "" } else { &needs };
+    let about = About { topic: clip(topic, TOPIC), summary: clip(&summary, SUMMARY), needs: clip(needs, NEEDS) };
+    Some((body, (about != About::default()).then_some(about)))
 }
 
 /// A text of a side turn, without its closing line or the beginning of one.
@@ -123,6 +152,12 @@ pub fn line(x: &Message, text: &str, by: &str, answers: Option<u64>, names_me: b
 }
 
 impl Hub {
+    /// The human says a matter of a chat (matters.rs) is over, or that it isn't.
+    pub fn close_matter(&self, panel: &str, key: &str, over: bool) {
+        self.with_ws(panel, |ws| crate::matters::close(&mut ws.closed, key, over, now_ms()));
+        self.save_now(panel);
+    }
+
     /// More words of a message being written, kept and shown, but for a closing line.
     pub(super) fn more_text(&self, panel: &str, id: &str, more: &str) {
         let shown = self.with_ws(panel, |ws| match ws.message_mut(id) {
@@ -197,12 +232,21 @@ mod tests {
     #[test]
     fn half_of_it_too_much_of_it_or_cut_short() {
         let about = |s: &str| take(s).unwrap().1;
-        assert_eq!(about("x\n<!-- topic: 索引 -->").unwrap(), About { topic: "索引".into(), summary: String::new() });
-        assert_eq!(about("x\n<!-- topic: | summary: 好 -->").unwrap(), About { topic: String::new(), summary: "好".into() });
+        assert_eq!(about("x\n<!-- topic: 索引 -->").unwrap(), About { topic: "索引".into(), ..Default::default() });
+        assert_eq!(about("x\n<!-- topic: | summary: 好 -->").unwrap(), About { summary: "好".into(), ..Default::default() });
+        assert_eq!(about("x\n<!-- topic: 發版 | summary: 好了 | needs: 要發嗎？ [發 / 先不要] -->").unwrap(), About { topic: "發版".into(), summary: "好了".into(), needs: "要發嗎？ [發 / 先不要]".into() });
         let long = about(&format!("x\n<!-- topic: {} | summary: {} -->", "題".repeat(30), "🙂".repeat(90))).unwrap();
         assert_eq!((long.topic.chars().count(), long.summary.chars().count()), (TOPIC + 1, SUMMARY + 1));
         assert_eq!(take("x\n\n<!-- topic: 索引 | summ").unwrap(), ("x", None));
         assert_eq!(take("<!-- topic: | summary: -->").unwrap(), ("", None));
+        // What is needed: in any order or letters, and "nothing" is nothing.
+        let said = |s: &str| { let a = about(s).unwrap(); (a.topic, a.summary, a.needs) };
+        let three = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(said("<!-- topic: a | summary: b | c |Needs: 發嗎？ [發 / 等] -->"), three("a", "b | c", "發嗎？ [發 / 等]"));
+        assert_eq!(said("<!-- topic: a | needs: x | summary: b -->"), three("a", "b", "x"));
+        for none in ["none", "無", "-", "None.", ""] {
+            assert_eq!(said(&format!("<!-- topic: a | summary: b | needs: {none} -->")), three("a", "b", ""));
+        }
     }
 
     #[test]

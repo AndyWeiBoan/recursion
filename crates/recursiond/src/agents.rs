@@ -2596,25 +2596,22 @@ impl Hub {
         m.sels = sel.collect();
         // The part of it selected, if one was: what exactly is being answered.
         let quote: String = reply_quote.map(str::trim).unwrap_or("").chars().take(crate::workspace::REPLY_QUOTE).collect();
+        let answered = |x: &Message| {
+            let text = match &x.body {
+                Body::Text { text } => text.chars().take(crate::workspace::REPLY_EXCERPT).collect(),
+                // A document's card: the reply is about that document, by its title and id.
+                Body::Doc { doc, title, .. } => format!("[document \"{title}\", id {doc}]").chars().take(crate::workspace::REPLY_EXCERPT).collect(),
+                _ => return None,
+            };
+            Some(crate::workspace::ReplyRef { msg: x.id.clone(), from: x.from.clone(), text, quote: quote.clone() })
+        };
         m.reply_to = reply_to.and_then(|id| {
-            self.with_ws(panel, |ws| {
-                ws.messages.iter().find(|x| x.id == id).and_then(|x| match &x.body {
-                    Body::Text { text } => Some(crate::workspace::ReplyRef {
-                        msg: x.id.clone(),
-                        from: x.from.clone(),
-                        text: text.chars().take(crate::workspace::REPLY_EXCERPT).collect(),
-                        quote: quote.clone(),
-                    }),
-                    // A document's card: the reply is about that document, by its title and id.
-                    Body::Doc { doc, title, .. } => Some(crate::workspace::ReplyRef {
-                        msg: x.id.clone(),
-                        from: x.from.clone(),
-                        text: format!("[document \"{title}\", id {doc}]").chars().take(crate::workspace::REPLY_EXCERPT).collect(),
-                        quote: quote.clone(),
-                    }),
-                    _ => None,
-                })
-            })
+            let (here, away) = self.with_ws(panel, |ws| (ws.messages.iter().find(|x| x.id == id).map(answered), ws.recaps.clone()));
+            // The Tasks page answers what was put away as a recap too.
+            here.unwrap_or_else(|| away.iter().rev().filter(|r| !r.deleted).find_map(|r| {
+                let all = crate::recaps::messages(&r.project, r.id).ok()?;
+                all.iter().find(|x| x.id == id).and_then(answered)
+            }))
         });
         let m = self.push_msg(panel, m);
         let marked = match &m.body {

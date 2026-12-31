@@ -1274,6 +1274,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_put_away_can_still_be_answered() {
+        let hub = Hub::new();
+        let (panel, project) = (crate::model::new_id(), crate::model::new_id());
+        chat(&hub, &panel, 12);
+        let id = hub.with_ws(&panel, |ws| ws.messages.iter().find(|m| m.seq == 6).unwrap().id.clone());
+        hub.recap_clear(&panel, &project, "主聊天", Some(8), false, false, "/tmp".into()).await.unwrap();
+        hub.send(&panel, "發".into(), "/tmp".into(), None, Some(&id), Some("要發嗎？"), vec![], vec![], vec![], None, vec![], vec![], &[]).await.unwrap();
+        let r = hub.with_ws(&panel, |ws| ws.messages.iter().rev().find(|m| m.from == "you").and_then(|m| m.reply_to.clone())).unwrap();
+        assert_eq!((r.msg, r.quote.as_str()), (id, "要發嗎？"));
+        assert!(r.text.contains("第 6 則"));
+    }
+
+    #[tokio::test]
     async fn a_chat_is_put_away_at_once_summed_up_later_and_can_go_for_good() {
         let hub = Hub::new();
         let panel = crate::model::new_id();

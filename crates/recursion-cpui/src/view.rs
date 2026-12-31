@@ -92,6 +92,10 @@ pub enum Act {
     Reorder { panel: String, by: String, after: bool },
     DocWindow { panel: String, id: String },
     DocOutside { panel: String, id: String },
+    /// A document as a file of its own, by the name it gets: where is asked once its text is here.
+    DocSave { panel: String, id: String, name: String },
+    /// A copy of a file of the chat's.
+    FileSave { panel: String, path: String },
     /// Who is to draw a document.
     DocBy { id: String, webkit: bool },
     /// An address of the net's, in a browser here.
@@ -726,6 +730,7 @@ impl Window {
                     self.ask.sending = false;
                     self.terms.values_mut().for_each(crate::term::Term::lost);
                     self.web.lost();
+                    self.mat.docs_lost();
                 }
                 Event::Update(n) => self.update = n,
                 Event::Got(m) => {
@@ -1100,6 +1105,18 @@ impl Window {
         Ok(())
     }
 
+    /// A document's text as a file under the name it is to be saved by, to be copied from there.
+    pub fn doc_file(&self, id: &str, name: &str, html: &str) -> std::io::Result<std::path::PathBuf> {
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(std::io::Error::other("id"));
+        }
+        let dir = self.home.join("cpui-docs").join(format!("{id}.save"));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(name);
+        std::fs::write(&file, html)?;
+        Ok(file)
+    }
+
     /// Notes that a part leaves its window, for its tab; one that stays there.
     fn loosen(&mut self, panel: &str, keeps: bool) -> Option<String> {
         let stays = self.model.splits.get(&self.entry(panel)?.window)?.panels().into_iter().find(|p| *p != panel)?.to_string();
@@ -1349,6 +1366,17 @@ impl Window {
                 let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
                 self.web.outside.insert(id.clone());
                 self.act(ui, Act::Send(json!({ "t": "doc_get", "session": p, "doc": id })));
+            }
+            Act::DocSave { panel, id, name } => {
+                let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
+                if self.away.is_none() {
+                    self.web.saving.insert(id.clone(), name);
+                }
+                self.act(ui, Act::Send(json!({ "t": "doc_get", "session": p, "doc": id })));
+            }
+            Act::FileSave { panel, path } => {
+                let from = crate::remote::at(&self.root_of(&panel), &path);
+                self.media.save(ui, from);
             }
             Act::Page(url) => {
                 self.go_page(ui, &url);
@@ -3753,6 +3781,49 @@ pub mod tests {
     }
 
     #[test]
+    fn a_material_is_saved_as_a_file_of_its_own() {
+        let home = std::env::temp_dir().join(format!("rq-mat-save-{}", std::process::id()));
+        let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": [msg("1", 1, "you", "text", "hi")], "artifacts": [
+            { "id": "x", "kind": "doc", "target": "d1", "title": "報告: 一/二", "by": "a" }, { "id": "y", "kind": "file", "target": "out/a.csv", "title": "表格", "by": "a" }] } }));
+        h.app.materials = Some(Tab::Docs);
+        h.settle();
+        h.app.mat.show(Thing::Doc("d1".into()));
+        // (Not until it is still: the wheel turns until the text is here.)
+        for _ in 0..40 {
+            h.advance(Duration::from_millis(50));
+        }
+        picture(&mut h, "mat-save");
+        h.click(Role::Button, "另存新檔");
+        h.settle();
+        assert!(h.app.web.saving.contains_key("d1") && h.app.sent.borrow().iter().any(|m| m["t"] == "doc_get" && m["doc"] == "d1"));
+        // Its own text, by its title. (With a home, a daemon is looked for there: only for as long.)
+        let comes = |h: &mut Harness<Window>, html: &str| {
+            h.app.home = home.clone();
+            h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": html }));
+            h.frame();
+            (h.app.home, h.app.daemon, h.app.away) = (PathBuf::new(), None, None);
+            h.settle();
+        };
+        comes(&mut h, "<p>好</p>");
+        assert_eq!(std::fs::read_to_string(home.join("cpui-docs/d1.save/報告- 一-二.html")).unwrap(), "<p>好</p>");
+        assert!(h.app.web.saving.is_empty());
+        // Several at once, a document among them: it is waited for.
+        h.app.mat.clear();
+        h.settle();
+        h.click(Role::Label, "選取");
+        h.settle();
+        h.click(Role::Label, "全選");
+        h.settle();
+        h.click(Role::Label, "儲存");
+        h.settle();
+        assert_eq!((h.app.mat.saving.len(), h.app.mat.waits.len()), (1, 1));
+        comes(&mut h, "<p>二</p>");
+        assert_eq!((h.app.mat.saving.len(), h.app.mat.waits.len()), (2, 0));
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
     fn several_documents_are_chosen_and_quoted_or_taken_off_at_once() {
         let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
         let names = ["a.png", "b.png", "c.md", "d.json", "e.rs", "f.mp4"];
@@ -5414,6 +5485,95 @@ pub mod tests {
         h.app.model.apply(json!({ "t": "error", "msg": "bad message: unknown variant `tasks`, expected one of `x`" }));
         h.settle();
         assert!(h.app.model.error.is_none() && seen(&h, "背景程式還是舊版，更新後就看得到任務"));
+    }
+
+    /// The Tasks page by matter, over two projects.
+    fn with_matters(size: (u32, u32)) -> Harness<Window> {
+        let mut h = with_tasks(size);
+        let now = crate::look::now();
+        let names = json!({ "a": { "alias": "claude", "kind": "claude" }, "b": { "alias": "codex", "kind": "codex" } });
+        let steps = |all: &[(&str, &str)]| all.iter().map(|s| json!({ "text": s.0, "state": s.1 })).collect::<Vec<_>>();
+        let round = |id: &str, from: &str, min: u64, summary: &str| json!({ "from": from, "msg": id, "at": now - min * 60_000, "title": "這輪", "summary": summary, "done": 2, "of": 2 });
+        let done = |i: u64| json!({ "key": format!("d{i}"), "topic": format!("做完的 {i}"), "state": "done", "at": now - i * 7_200_000 - 9_000_000, "now": "已發出", "from": ["a"], "done": 2, "of": 2, "count": 1, "steps": steps(&[("修", "done"), ("發", "done")]), "rounds": [round(&format!("r{i}"), "a", 300, "已發出")] });
+        let mut p = vec![
+            json!({ "key": "board", "topic": "自訂看板", "state": "you", "at": now - 7_300_000, "now": "每一塊要用哪個樣子？", "from": ["a", "b"], "done": 1, "of": 4, "count": 3,
+                "goal": { "seq": 3, "text": "> ↩#2\n> 舊的\n我想要一個要用時才產生的看板" }, "needs": { "text": "每一塊要用哪個樣子？", "of": ["A", "B+"], "from": "a", "msg": "m9" }, "last": { "from": "a", "msg": "m9" },
+                "steps": steps(&[("新增一塊的流程", "done"), ("區塊的樣子", "todo"), ("寫開發計畫", "todo"), ("開發", "todo")]),
+                "rounds": [round("b3", "a", 121, "畫了兩種樣子，建議 B+"), round("b2", "b", 180, "資料怎麼拿都查過了"), round("b1", "a", 240, "流程可以點了")] }),
+            json!({ "key": "page", "topic": "任務頁重做", "state": "doing", "at": now, "since": now - 780_000, "now": "寫清單", "from": ["a"], "done": 1, "of": 3, "count": 1, "steps": steps(&[("看別人怎麼做", "done"), ("寫清單", "doing"), ("測試", "todo")]), "last": { "from": "a", "msg": "m8" }, "rounds": [{ "from": "a", "msg": "l", "at": now, "going": true, "title": "任務頁", "done": 1, "of": 3 }] }),
+            json!({ "key": "login", "topic": "登入偶爾失敗", "state": "left", "at": now - 90_000_000, "now": "找原因", "from": ["b"], "done": 1, "of": 2, "count": 1, "steps": steps(&[("重現", "done"), ("找原因", "todo")]), "rounds": [round("g", "b", 1500, "重現了")] }),
+        ];
+        p.extend((0..12).map(done));
+        let ask = json!({ "id": "ask", "from": "b", "kind": "permission", "ts": 2, "tool": "Bash", "summary": "pnpm update", "detail": "pnpm update vite", "request_id": "r1", "state": "pending" });
+        h.app.model.apply(json!({ "t": "tasks", "mark": "2", "chats": [
+            { "panel": "p", "names": names, "matters": p },
+            { "panel": "q", "names": names, "matters": [{ "key": "pay", "topic": "更新套件", "state": "you", "at": now - 700_000, "since": now - 700_000, "from": ["b"], "done": 1, "of": 3, "count": 1, "permits": [ask], "steps": steps(&[("找過期的", "done"), ("安裝", "doing"), ("測試", "todo")]), "rounds": [] }] }] }));
+        h.settle();
+        h
+    }
+
+    #[test]
+    fn matters_are_listed_by_what_waits_first_and_what_is_done_folds() {
+        let mut h = with_matters((1440, 900));
+        picture(&mut h, "matters");
+        for there in ["自訂看板", "每一塊要用哪個樣子？", "等你允許：Bash", "寫清單", "找原因", "1/4", "等你 2"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        assert!(!seen(&h, "做完的 9") && !seen(&h, "寫開發計畫"));
+        let y = |h: &Harness<Window>, name: &str| h.all(Role::Label).iter().find(|x| x.name() == Some(name)).unwrap().rect().y;
+        assert!(y(&h, "更新套件") < y(&h, "自訂看板") && y(&h, "自訂看板") < y(&h, "任務頁重做") && y(&h, "任務頁重做") < y(&h, "登入偶爾失敗") && y(&h, "登入偶爾失敗") < y(&h, "做完的 0"));
+        h.click(Role::Button, "再顯示 4 件做完的");
+        h.settle();
+        assert!(seen(&h, "做完的 9"));
+        h.click(Role::Label, "看板");
+        h.settle();
+        picture(&mut h, "matters-board");
+        assert!(seen(&h, "待辦事項") && seen(&h, "做完了"));
+    }
+
+    #[test]
+    fn what_waits_is_answered_where_it_stands() {
+        let mut h = with_matters((1440, 900));
+        h.click(Role::Label, "等你 2");
+        h.settle();
+        picture(&mut h, "matters-you");
+        assert!(seen(&h, "pnpm update vite") && !seen(&h, "任務頁重做"));
+        h.click(Role::Button, "B+");
+        h.settle();
+        assert_eq!(sent(&h, "ws_send"), [json!({ "t": "ws_send", "panel": "p", "text": "@claude B+", "reply_to": "m9", "reply_quote": "每一塊要用哪個樣子？" })]);
+        assert!(seen(&h, "等你 1") && !seen(&h, "每一塊要用哪個樣子？"));
+        h.click(Role::Button, "允許");
+        h.settle();
+        assert_eq!(sent(&h, "ws_perm").len(), 1);
+        assert!(seen(&h, "沒有事情在等你"));
+    }
+
+    #[test]
+    fn a_matter_opened_tells_its_goal_where_it_is_and_its_rounds() {
+        let mut h = with_matters((1440, 900));
+        h.click(Role::Label, "自訂看板");
+        h.settle();
+        picture(&mut h, "matters-open");
+        for there in ["我想要一個要用時才產生的看板", "卡在這一步", "寫開發計畫", "做過的 3 輪", "畫了兩種樣子，建議 B+"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        h.click(Role::Label, "資料怎麼拿都查過了");
+        h.settle();
+        let ask = sent(&h, "task_turn").pop().unwrap();
+        assert_eq!((&ask["panel"], &ask["from"], &ask["msg"]), (&json!("p"), &json!("b"), &json!("b2")));
+        h.app.model.apply(json!({ "t": "task_turn", "mark": "1", "panel": "p", "from": "b", "msg": "b2", "asked": { "text": "資料從哪來" }, "messages": [{ "id": "b2", "from": "b", "kind": "text", "ts": 5, "text": "都查過了。" }] }));
+        h.settle();
+        assert!(seen(&h, "資料從哪來") && seen(&h, "都查過了。"));
+        // Along the list, over by the human's word, and shut.
+        h.key(Key::Down);
+        h.settle();
+        assert!(seen(&h, "任務頁重做") && !seen(&h, "卡在這一步") && seen(&h, "正在做"));
+        h.click(Role::Button, "算做完");
+        h.settle();
+        assert_eq!(sent(&h, "matter_close"), [json!({ "t": "matter_close", "panel": "p", "key": "page", "over": true })]);
+        h.key(Key::Escape);
+        h.settle();
+        assert!(!seen(&h, "正在做") && seen(&h, "現在怎樣"));
     }
 
     #[test]

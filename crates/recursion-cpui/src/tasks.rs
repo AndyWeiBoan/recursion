@@ -1,6 +1,8 @@
 //! The Tasks page: at the left what every agent at work is on and what was done, by project or by
 //! agent; at the right what the one picked did. What is told is the daemon's (recursiond's tasks.rs).
 
+mod matters;
+
 use crate::chat::{decide, flip, report, sub_name};
 use crate::dash::segments;
 use crate::icons;
@@ -49,6 +51,8 @@ const READ: f32 = 760.0;
 struct Name {
     alias: String,
     kind: String,
+    /// It left the chat.
+    gone: bool,
 }
 
 /// An agent at work; at rest (`idle`), what it did last and when.
@@ -118,6 +122,8 @@ struct Of {
     runs: Vec<Run>,
     rest: Vec<Run>,
     done: Vec<Done>,
+    /// None: from a daemon of before there were.
+    matters: Option<Vec<matters::Matter>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -241,6 +247,7 @@ pub struct State {
     /// The turn and step last opened at the right, and what is unfolded there.
     opened: Option<((String, String, String), Option<usize>)>,
     unfolded: HashSet<String>,
+    matters: matters::Matters,
 }
 
 impl State {
@@ -451,6 +458,14 @@ fn two(ui: &mut Ui<'_>, l: Look, (kind, works): (&str, bool), (what, ink): (&str
             dot(ui, 7.0, c);
         }
         ui.text(end).tabular_nums(true).text_size(12.5).text_color(color);
+    });
+}
+
+/// What something is, over a line about it.
+fn two_words(ui: &mut Ui<'_>, l: Look, what: &str, sub: &str) {
+    ui.column().w(Sizing::FILL).gap(1).children(|ui| {
+        ui.text(what).text_size(13.5).text_color(l.fg2).truncate().w_fill();
+        ui.text(sub).tabular_nums(true).text_size(12).text_color(l.dim).truncate().w_fill();
     });
 }
 
@@ -709,7 +724,21 @@ impl Window {
         if let Some((panel, from)) = follow(&mut st, &report) {
             self.prefs.seen.insert(format!("{panel}/{from}"), now());
         }
-        let news = self.tasks_up(&mut st, &report);
+        ui.column().fill().children(|ui| {
+            if self.matters_head(ui, l, &mut st, &report) {
+                self.matters_page(ui, l, &mut st, &report);
+            } else {
+                self.agents_page(ui, l, &mut st, &report);
+            }
+        });
+        self.ask_tasks(ui, &mut st, &report.mark);
+        self.model.tasks.report = Some(report);
+        self.tasks = st;
+    }
+
+    /// By who is at work, and what each did.
+    fn agents_page(&mut self, ui: &mut Ui<'_>, l: Look, st: &mut State, report: &Report) {
+        let news = self.tasks_up(st, report);
         let wide = ui.available_width() >= BOTH;
         let mut to = None;
         let room = ui.available_width();
@@ -718,8 +747,8 @@ impl Window {
         ui.row().fill().items_stretch().children(|ui| {
             if wide || !st.shown {
                 ui.column().w(if wide { Sizing::from(list) } else { Sizing::FILL }).h_fill().px(16).pt(18).children(|ui| {
-                    ui.key("list", |ui| self.tasks_head(ui, l, &mut st, &report));
-                    ui.column().w_fill().h(Sizing::FILL).children(|ui| to = self.tasks_list(ui, l, &mut st, &report, wide, &news));
+                    ui.key("list", |ui| self.tasks_head(ui, l, st, report));
+                    ui.column().w_fill().h(Sizing::FILL).children(|ui| to = self.tasks_list(ui, l, st, report, wide, &news));
                 });
             }
             if wide {
@@ -736,20 +765,17 @@ impl Window {
             }
             if wide || st.shown {
                 ui.column().w(Sizing::FILL).h_fill().children(|ui| match st.past.clone().filter(|_| !st.within) {
-                    Some(p) => ui.key("past", |ui| self.tasks_past(ui, l, &mut st, &report, &p, wide)),
-                    None => self.tasks_side(ui, l, &mut st, &report, wide),
+                    Some(p) => ui.key("past", |ui| self.tasks_past(ui, l, st, report, &p, wide)),
+                    None => self.tasks_side(ui, l, st, report, wide),
                 });
             }
         });
         if let Some(s) = to {
             (st.past, st.within) = (None, false);
-            self.task_picked(&mut st, s);
+            self.task_picked(st, s);
             st.shown = true;
             ui.request_repaint();
         }
-        self.ask_tasks(ui, &mut st, &report.mark);
-        self.model.tasks.report = Some(report);
-        self.tasks = st;
     }
 
     /// The human looks at one: nothing of that agent is new.
