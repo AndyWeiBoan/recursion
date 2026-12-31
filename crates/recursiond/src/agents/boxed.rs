@@ -101,6 +101,15 @@ pub fn path_of(project: &Path, said: &str) -> Result<String, String> {
     full.strip_prefix(&project).ok().and_then(|p| p.to_str()).map(str::to_string).ok_or_else(|| format!("`{said}`: not a path"))
 }
 
+/// The folder an agent is given for what was said, where that is a single file and so more than was
+/// said (Linux: `path_of`).
+pub fn widened(project: &Path, said: &str) -> Option<String> {
+    let got = path_of(project, said).ok().filter(|_| cfg!(target_os = "linux"))?;
+    let full = project.join(said.trim());
+    let file = full.is_file() || !full.exists() && !said.trim().ends_with(['/', '*']) && full.extension().is_some();
+    file.then_some(got)
+}
+
 /// Those that aren't inside another of them, each once.
 pub fn tidy(mut paths: Vec<String>) -> Vec<String> {
     paths.sort();
