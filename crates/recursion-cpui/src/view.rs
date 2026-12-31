@@ -3354,6 +3354,19 @@ pub mod tests {
             assert!(there(&h, if seq == 20 { "@claude 正在：看原版（1 / 2）" } else { "@claude 正在：補提示（2 / 2）" }));
         }
         assert!(there(&h, "· @codex 思考中…") && there(&h, "esc 全部停止"));
+        // Its context full, it makes room first; and a turn begun since isn't at the last one's step.
+        let first = |h: &mut Harness<Window>, status: &str, since: u64| {
+            let m = &mut h.app.model.chats.get_mut("p").unwrap().members[0];
+            (m.status, m.busy_at) = (status.into(), since);
+        };
+        first(&mut h, "compacting", 0);
+        calm(&mut h);
+        assert!(there(&h, "@claude 壓縮中…"));
+        first(&mut h, "thinking", u64::MAX);
+        calm(&mut h);
+        assert!(there(&h, "@claude、@codex 思考中…"));
+        first(&mut h, "thinking", 0);
+        calm(&mut h);
         if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() {
             h.assert_snapshot("busy");
         }

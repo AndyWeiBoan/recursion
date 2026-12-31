@@ -79,8 +79,71 @@ pub fn parts(text: &str, there: impl Fn(u64) -> bool) -> String {
 /// What a link to a message of the chat begins with, before its number.
 pub const TO: &str = "msg:";
 
+/// Stands where Markdown is told that a `**` holds on to the word beside it; never drawn. (Not a
+/// character: no text has it.)
+const HOLD: char = '\u{fdd0}';
+
+/// Markdown takes a `**` between a punctuation mark and a word for no end or beginning of bold, as
+/// in words with spaces between them it would be none. Chinese has no such spaces: in
+/// `**哪裡：**兩邊` and `改成**「幣別」**` it is one, and the stars would show.
+fn bold_by_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let (mut before, mut at) = (' ', 0);
+    while let Some(c) = text[at..].chars().next() {
+        let n = if c == '*' || c == '~' { text[at..].bytes().take_while(|b| *b == c as u8).count() } else { 0 };
+        if n < 2 || before == '\\' {
+            // (Of an escaped run only the first is, but what is left of it isn't meant either.)
+            let end = at + n.max(c.len_utf8());
+            out.push_str(&text[at..end]);
+            (before, at) = (c, end);
+            continue;
+        }
+        let after = text[at + n..].chars().next().unwrap_or(' ');
+        let mark = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
+        let ends = mark(before) && !"「『（《〈【〔“‘([{|<".contains(before) && after.is_alphanumeric();
+        // `2**-1` is no bold: only beside what isn't ASCII.
+        let begins = before.is_alphanumeric() && mark(after) && !"，。、；：！？」』）》〉】〕”’…,.;:!?)]}|>%*~".contains(after) && !(before.is_ascii() && after.is_ascii());
+        if ends {
+            out.push(HOLD);
+        }
+        out.push_str(&text[at..at + n]);
+        if begins {
+            out.push(HOLD);
+        }
+        (before, at) = (c, at + n);
+    }
+    out
+}
+
 pub fn parse(text: &str) -> Vec<Block> {
-    let text = &out_of_quotes(text);
+    let mut blocks = read(&bold_by_words(&out_of_quotes(text)));
+    let clean = |t: &mut String| {
+        if t.contains(HOLD) {
+            t.retain(|c| c != HOLD);
+        }
+    };
+    let words = |runs: &mut Vec<Run>| {
+        for r in runs.iter_mut() {
+            clean(&mut r.text);
+            r.link.as_mut().map(clean);
+        }
+        runs.retain(|r| !r.text.is_empty());
+    };
+    for b in &mut blocks {
+        match b {
+            Block::Para(r) | Block::Head(_, r) | Block::Item { runs: r, .. } | Block::Quote(r) => words(r),
+            Block::Table(rows) => rows.iter_mut().flatten().for_each(words),
+            Block::Code { lang, text } | Block::CodeLit { lang, text, .. } => {
+                clean(lang);
+                clean(text);
+            }
+            Block::Rule => {}
+        }
+    }
+    blocks
+}
+
+fn read(text: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
     let mut now = Run::default();
@@ -446,6 +509,38 @@ mod tests {
 
     fn plain(r: &[Run]) -> String {
         r.iter().map(|r| r.text.as_str()).collect()
+    }
+
+    #[test]
+    fn bold_beside_a_mark_and_a_word_without_a_space() {
+        let drawn = |t: &str| match &parse(t)[0] {
+            Block::Para(r) => r.iter().fold(String::new(), |s, r| match (r.bold, r.strike, r.code) {
+                (true, ..) => s + "<" + &r.text + ">",
+                (_, true, _) => s + "~" + &r.text + "~",
+                (_, _, true) => s + "`" + &r.text + "`",
+                _ => s + &r.text,
+            }),
+            b => panic!("{b:?}"),
+        };
+        for (text, want) in [
+            ("**問題在哪：**兩邊決定", "<問題在哪：>兩邊決定"),
+            ("**影響範圍：**KYC 報表", "<影響範圍：>KYC 報表"),
+            ("**A。**B：**C**，D", "<A。>B：<C>，D"),
+            ("改成**「幣別」**的時區", "改成<「幣別」>的時區"),
+            ("用**`x`**後", "用<x>後"),
+            ("會**（一定）**錯，說：**重點**。", "會<（一定）>錯，說：<重點>。"),
+            ("**完成✅**下一步", "<完成✅>下一步"),
+            ("~~不要。~~改這個", "~不要。~改這個"),
+            // As before.
+            ("「**重點**」與 **a** b", "「<重點>」與 <a> b"),
+            ("2**-1 和 3**-2", "2**-1 和 3**-2"),
+            ("\\*\\*不是：\\*\\*粗", "**不是：**粗"),
+            ("`a：**b` 字", "`a：**b` 字"),
+        ] {
+            assert_eq!(drawn(text), want, "{text}");
+        }
+        assert_eq!(parse("```\n甲：**乙\n```"), [Block::Code { lang: String::new(), text: "甲：**乙".into() }]);
+        assert!(matches!(&parse("| a |\n|---|\n| **共：**三**「個」** |")[0], Block::Table(t) if t[1][0].iter().map(|r| (r.text.as_str(), r.bold)).filter(|r| r.1).map(|r| r.0).collect::<String>() == "共：「個」"));
     }
 
     #[test]

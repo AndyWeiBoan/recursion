@@ -600,9 +600,10 @@ impl Chat {
     pub fn doing(&self) -> Vec<(Vec<&Member>, String, bool)> {
         let (mut steps, mut rest): (Vec<(Vec<&Member>, String, bool)>, Vec<(Vec<&Member>, String, bool)>) = Default::default();
         for m in self.members.iter().filter(|m| !m.idle() || !m.bg_tasks.is_empty()) {
-            // The list it wrote in this turn, if it did.
+            // The list it wrote in this turn, if it did (not one a turn before it left, stopped or
+            // not); while it compacts it is at none of its steps.
             let mut own = self.messages.iter().rev().filter(|x| x.from == m.id);
-            let list = own.find(|x| x.kind == "todo" || x.turn).filter(|x| x.kind == "todo" && !m.idle());
+            let list = own.find(|x| x.kind == "todo" || x.turn).filter(|x| x.kind == "todo" && x.ts >= m.busy_at && !m.idle() && m.status != "compacting");
             if let Some((i, s, of)) = list.and_then(|x| x.todos.iter().position(|t| t.state == "doing").map(|i| (i, &x.todos[i], x.todos.len()))) {
                 steps.push((vec![m], tr!("正在：{}（{} / {of}）", s.text, i + 1), true));
                 continue;

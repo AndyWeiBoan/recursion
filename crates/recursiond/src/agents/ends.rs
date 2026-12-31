@@ -77,8 +77,10 @@ impl Hub {
     /// went): it is idle, and is handed the round that came for it meanwhile, or lets go of its
     /// files and lock, and what waited for them goes.
     pub(super) async fn turn_over(self: &Arc<Self>, panel: &str, member: &str, cwd: &str) {
+        // (Compacting in the middle of its turn, by itself, it is over with the turn.)
+        let compacts = self.is_compacting(panel, member);
         self.update_member(panel, member, |m| {
-            if m.status != MemberStatus::Compacting {
+            if !compacts || m.status != MemberStatus::Compacting {
                 m.status = MemberStatus::Idle;
             }
         });
@@ -410,6 +412,33 @@ mod tests {
         c.hub.pump(&c.p, &r_cwd(&c)).await;
         assert!(c.hears("b").await.unwrap().contains("for b"));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Claude makes room by itself in the middle of a turn: said while it lasts, and gone with it.
+    #[tokio::test]
+    async fn compacting_by_itself_is_said_and_ends_with_it_or_with_the_turn() {
+        let c = Chat::new(&["a"]);
+        let status = || c.hub.with_ws(&c.p, |ws| ws.members[0].status);
+        let mut r = ClaudeReader::new(c.hub.clone(), c.p.clone(), "a".into(), 1, "/tmp".into());
+        let mut says = |s: Value| r.handle(json!({ "type": "system", "subtype": "status", "status": s }));
+        says("compacting".into());
+        assert_eq!(status(), MemberStatus::Idle, "not in a turn");
+        c.hub.update_member(&c.p, "a", |m| m.status = MemberStatus::Thinking);
+        let began = c.hub.with_ws(&c.p, |ws| ws.members[0].busy_at);
+        says("compacting".into());
+        assert_eq!(status(), MemberStatus::Compacting);
+        says(Value::Null);
+        assert_eq!(status(), MemberStatus::Thinking);
+        assert_eq!(c.hub.with_ws(&c.p, |ws| ws.members[0].busy_at), began, "the same turn");
+        // Stopped, or its process gone, while it does.
+        says("compacting".into());
+        c.hub.turn_over(&c.p, "a", "/tmp").await;
+        assert_eq!(status(), MemberStatus::Idle);
+        // One asked for says its own end.
+        c.hub.rt(&c.p, |r| r.compacting.insert("a".into(), "/tmp".into()));
+        c.hub.update_member(&c.p, "a", |m| m.status = MemberStatus::Compacting);
+        says(Value::Null);
+        assert_eq!(status(), MemberStatus::Compacting);
     }
 
     /// Compacting, asking the human, being handed its turn: not taken for stuck, however long.
