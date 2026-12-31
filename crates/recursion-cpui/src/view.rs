@@ -2416,7 +2416,7 @@ pub mod tests {
             of("8", 8, "a", "text", "b says x is wrong", json!({ "turn": true })),
         ].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         let waiting: Vec<crate::model::Waiting> = serde_json::from_value(json!([{ "msgs": ["3"], "on": ["b"] }])).unwrap();
-        let out = [Row::Text { at: 0, head: true }, Row::Text { at: 1, head: true }, Row::Asked(2), Row::End(1), Row::Name(5), Row::Note(5), Row::Text { at: 7, head: true }, Row::End(7)];
+        let out = [Row::Text { at: 0, head: true }, Row::Text { at: 1, head: true }, Row::Text { at: 7, head: false }, Row::Asked(2), Row::End(7), Row::Name(5), Row::Note(5)];
         assert_eq!(rows(&m, false, &Default::default(), &waiting), out);
         assert_eq!(rows(&m, true, &Default::default(), &waiting), out);
     }
@@ -2482,6 +2482,45 @@ pub mod tests {
         h.app.got(state(json!([]), "idle", false));
         h.settle();
         h.get(Role::Button, "發版 1 / 2 · 已停止");
+    }
+
+    #[test]
+    fn woken_with_nothing_said_between_an_agent_goes_on_in_the_same_reply() {
+        let of = |id: u64, from: &str, kind: &str, text: &str, more: Value| {
+            let mut m = msg(&id.to_string(), id, from, kind, text);
+            m["ts"] = json!(id * 1000);
+            more.as_object().unwrap().iter().for_each(|(k, v)| m[k] = v.clone());
+            m
+        };
+        let turn = || json!({ "turn": true });
+        let list = json!({ "going": true, "title": "發版", "todos": [{ "id": 1, "text": "合併", "state": "done" }, { "id": 2, "text": "打包", "state": "done" }, { "id": 3, "text": "確認更新檔都在", "state": "doing" }] });
+        let mut all = vec![of(1, "you", "text", "發", json!({})), of(2, "a", "tool", "", turn()), of(3, "a", "todo", "", list), of(4, "a", "text", "打包中，好了跟你說。", json!({})),
+            of(5, "a", "system", "@claude 的背景工作做完了：打包", json!({})), of(6, "a", "tool", "", json!({ "turn": true, "ask": "3" })), of(7, "a", "tool", "", json!({}))];
+        let read = |all: &[Value]| rows(&all.iter().map(|v| serde_json::from_value(v.clone()).unwrap()).collect::<Vec<Msg>>(), false, &Default::default(), &[]);
+        let state = |all: &[Value], status: &str| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": status }], "messages": all } });
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        // Just woken, nothing said or done yet.
+        h.app.got(state(&all[..5], "thinking"));
+        h.settle();
+        h.get(Role::Button, "發版 2 / 3");
+        all.push(of(8, "a", "text", "發好了，更新檔都在。", json!({})));
+        let heads = |r: &[Row]| r.iter().filter(|r| matches!(r, Row::Name(_) | Row::Text { head: true, .. })).count();
+        let out = read(&all);
+        assert_eq!(heads(&out), 2, "{out:?}");
+        let at = |f: &dyn Fn(&Row) -> bool| out.iter().position(f).unwrap();
+        let (first, note, then, plan) = (at(&|r| matches!(r, Row::Text { at: 3, .. })), at(&|r| *r == Row::Note(4)), at(&|r| matches!(r, Row::Text { at: 7, .. })), at(&|r| matches!(r, Row::Todo { .. })));
+        assert!(first < note && note < then && then < plan, "{out:?}");
+        assert_eq!(out.iter().filter(|r| matches!(r, Row::End(_))).count(), 1);
+        h.app.got(state(&all, "thinking"));
+        h.settle();
+        h.get(Role::Button, "發版 2 / 3");
+        picture(&mut h, "reply-goes-on");
+        // The human said something first: it is said after that.
+        all.insert(5, of(5, "you", "text", "好了嗎", json!({})));
+        assert_eq!(heads(&read(&all)), 4);
+        // A turn for what the human said anew begins its own, as ever.
+        let two = [of(1, "a", "text", "one", turn()), of(2, "you", "text", "x", json!({})), of(3, "a", "text", "two", turn())];
+        assert_eq!(heads(&read(&two)), 3);
     }
 
     #[test]

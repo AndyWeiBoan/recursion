@@ -104,7 +104,7 @@ pub struct Plan<'a> {
     pub m: &'a Msg,
     /// The turn's calls and thoughts, whichever step they are of.
     pub calls: Vec<&'a Msg>,
-    pub thoughts: Option<&'a Msg>,
+    pub thoughts: Vec<&'a Msg>,
     /// Its agent is on it now.
     pub live: bool,
     pub panel: &'a str,
@@ -244,7 +244,7 @@ impl Plan<'_> {
     fn bits(&self, i: usize) -> Vec<Bit<'_>> {
         let of = |ts| step_at(&self.m.todos, ts) == Some(i);
         let mut all: Vec<Bit> = self.calls.iter().filter(|c| step_of(&self.m.todos, &self.calls, c) == Some(i)).map(|c| if c.is_sub() { Bit::Sub(c) } else { Bit::Call(c) }).collect();
-        if let Some(m) = self.thoughts {
+        for m in &self.thoughts {
             all.extend(m.steps.iter().filter(|t| !t.text.trim().is_empty() && of(t.start)).map(|t| Bit::Thought(t, format!("thought:{}:{}", m.id, t.start))));
         }
         all.sort_by_key(Bit::ts);
