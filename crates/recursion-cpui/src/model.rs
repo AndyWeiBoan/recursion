@@ -606,6 +606,7 @@ impl Chat {
             // not); while it compacts it is at none of its steps.
             let mut own = self.messages.iter().rev().filter(|x| x.from == m.id);
             let list = own.find(|x| x.kind == "todo" || x.turn).filter(|x| x.kind == "todo" && x.ts >= m.busy_at && !m.idle() && m.status != "compacting");
+            let list = list.or_else(|| self.messages.iter().rev().find(|x| x.kind == "todo" && x.from == m.id).filter(|x| m.status != "compacting" && self.goes_on(x)));
             if let Some((i, s, of)) = list.and_then(|x| x.todos.iter().position(|t| t.state == "doing").map(|i| (i, &x.todos[i], x.todos.len()))) {
                 steps.push((vec![m], tr!("正在：{}（{} / {of}）", s.text, i + 1), true));
                 continue;
@@ -727,6 +728,11 @@ impl Chat {
         let waits = asked.iter().filter(|m| ["waiting", "answering"].contains(&m.state.as_str())).map(|m| self.name(&m.whom)).collect();
         let last = self.messages.iter().rev().find(|m| m.kind == "todo" && m.from == list.from).is_some_and(|m| m.id == list.id);
         (waits, last && !asked.is_empty() && list.todos.iter().any(|t| t.state != "done"))
+    }
+
+    /// Whether an agent at work, woken, is at a list of a turn before this one.
+    pub fn goes_on(&self, list: &Msg) -> bool {
+        self.members.iter().any(|m| m.id == list.from && !m.idle()) && (list.going || self.shared(list).1)
     }
 
     /// Whether a list not through waits for what its agent left running: its latest such.
