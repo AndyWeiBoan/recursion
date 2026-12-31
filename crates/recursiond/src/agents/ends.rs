@@ -50,15 +50,6 @@ impl Hub {
         Transit { hub: self.clone(), panel: panel.to_string(), member: member.to_string() }
     }
 
-    /// Where a turn on its way is at: said in the log if it takes too long.
-    pub(super) fn at_stage(&self, panel: &str, member: &str, stage: &'static str) {
-        self.rt(panel, |r| {
-            if let Some(w) = r.transit.get_mut(member) {
-                w.stage = stage;
-            }
-        });
-    }
-
     /// A turn was handed to the agent's process running now: the end that process says is its.
     pub(super) fn turn_on(&self, panel: &str, member: &str) {
         let generation = self.procs.lock().unwrap().get(&(panel.to_string(), member.to_string())).map(|p| p.generation);
@@ -124,8 +115,7 @@ impl Hub {
 
     /// A lock, files or a round put off that an idle agent has kept a while with no turn on its
     /// way to it or being wound up: let go, said in the log. Compacting, asking the human, being
-    /// handed a turn, answering: it keeps them. (What its processes left running still keeps
-    /// files from others: that is `make_way`'s, when they are handed over.)
+    /// handed a turn, answering: it keeps them.
     async fn look(self: &Arc<Self>, panel: &str) {
         let now = now_ms();
         let status: HashMap<String, MemberStatus> = self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.id.clone(), m.status)).collect());

@@ -113,9 +113,9 @@ const GUIDE: &str = "[Recursion] The human made you this chat's master. What the
 - Whether to ask is yours to decide, but decide it, for each new thing the human asks. You may look around freely for the first minute. By then, and before you change a file or send a to-do list, say it: `todo_update` with `split` (`how`: share or own, and `why`, a line the human sees), or simply `ask_agent`. Until you have, your other tools are held back. What is answered within the minute needs none of this.\n\
 - Ask when parts of the work don't depend on each other and can be done at the same time; when a conclusion matters, or judges another's work, and should be checked by someone who hasn't seen yours; when something grew much bigger than it looked; or when the human wants someone else in it. A look-up, steps that each need the one before, a few minutes' work: do it yourself.\n\
 - For a check give the question and where the files are, not your own conclusion: told that, they tend to agree.\n\
-- Say all it needs: what was done and in which files, what you want back, and in `files` the folders it may change. Without `files` it only reads. The system keeps each to its files, and whoever's files overlap wait for each other. While you are at work all the rest is yours, so one you gave files starts when your turn ends: end it.\n\
+- Say all it needs: what was done and in which files, what you want back, and in `files` the folders it may change. Without `files` it only reads. The system keeps each to its files, and whoever's files overlap wait for each other. You yourself are kept to nothing: you are told what others are changing, leave that alone. While you are at work all the rest is yours, so one you gave files starts when your turn ends: end it.\n\
 - One may ask for more files: you are told; answer with `set_files` (also by yourself, when you see it needs more). Give folders wide enough, and different ones to those who are to work at the same time.\n\
-- They can't commit: that is yours, once all are through and if the human wants it. When files change hands, what an agent left running in the background (a dev server) is ended.\n\
+- They can't commit: that is yours, once all are through and if the human wants it. What an agent left running in the background (a dev server) goes on when its files go to another, who is told of it (one started with `nohup` or `&` isn't known, so isn't named).\n\
 - Asked several at once, you are woken once, when all of them are in (at once when one fails).\n\
 - Your to-do list goes on over those turns, the same one: what others are at is a step like yours. Send it with every step ticked (or with what is left) before your last answer.\n\
 - You may ask 6 times until the human speaks again; `cancel_ask` takes one back.\n\
@@ -245,6 +245,10 @@ impl Hub {
         if self.rt(panel, |r| r.stopped.contains(member)) {
             return Err("The human stopped you.".into());
         }
+        // A single file is its folder on Linux (boxed.rs `path_of`): said, or the master wouldn't know.
+        let said: Vec<&str> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).chain(args["files"].as_str()).map(|f| f.trim().trim_start_matches("./").trim_end_matches('/')).collect();
+        let wide: Vec<String> = files.iter().filter(|f| !said.contains(&f.as_str()) && !(f.is_empty() && said.contains(&"."))).map(|f| if f.is_empty() { "the whole project".into() } else { format!("`{f}/`") }).collect();
+        let wide = if wide.is_empty() { String::new() } else { format!(" A single file can't be handed out by itself here, so it may change {}.", wide.join(", ")) };
         let used = self.with_ws(panel, |ws| asked_since(ws, member));
         if used >= MAX_ASKS {
             return Err(format!("You have asked {MAX_ASKS} times since the human last spoke, the most there is. Answer the human with what you have; they can tell you to go on."));
@@ -252,6 +256,10 @@ impl Hub {
         let m = self.push_msg(panel, msg(member, Body::Inquiry { whom: whom.id.clone(), text, sort, state: InquiryState::Waiting, answer: String::new(), ended: None, files: files.clone(), needs: vec![], why: String::new(), waits: vec![] }, false));
         self.split_asked(panel, member, &whom.alias);
         let hold = self.unheld(panel, &self.rt(panel, |r| r.cwd.clone())).is_none().then(|| Hold::Only(files));
+        let loose = self.no_wall(panel).filter(|_| hold.is_none()).map_or(String::new(), |why| {
+            self.system(panel, "system", tr!("master.nowall", alias = whom.alias, why = why), false);
+            format!(" Nothing keeps it from changing files here ({why}): it was told not to, so look at what changed.")
+        });
         let (busy, mine, others) = self.rt(panel, |r| {
             let meets: Vec<String> = r.writes.iter().filter(|(x, h)| **x != whom.id && hold.as_ref().is_some_and(|w| w.meets(h))).map(|(x, _)| x.clone()).collect();
             // By itself: neither with what the human is still saying nor with what others are asked.
@@ -265,7 +273,7 @@ impl Hub {
             (_, true, _) => "It starts when your turn ends (until then those files are yours): end it now.",
             _ => "It is woken now.",
         };
-        Ok(format!("Asked @{}. {when} Its answer comes back to you by itself and wakes you: say in a line what you asked, and end your turn if you have nothing else to do. ({} more may be asked until the human speaks.)", whom.alias, MAX_ASKS - used - 1))
+        Ok(format!("Asked @{}. {when} Its answer comes back to you by itself and wakes you: say in a line what you asked, and end your turn if you have nothing else to do.{wide}{loose} ({} more may be asked until the human speaks.)", whom.alias, MAX_ASKS - used - 1))
     }
 
     /// Plain fn so the tool calls' future doesn't recurse into the round machinery.
@@ -594,7 +602,9 @@ impl Hub {
         let m = self.push_msg(panel, msg("system", Body::Run { plan: format!("ask:{id}"), task: None, text: String::new(), woke: Some(from.clone()), brief }, false));
         self.rt(panel, |r| r.answers_held.insert(from.clone(), (m.id, m.seq)));
         // Others are still at theirs: it would only say that it waits. One that failed it may give to another.
-        if others.is_empty() || state == InquiryState::Failed {
+        // (Looked at again now that it is kept: the last of them may have been stopped meanwhile.)
+        let last = || !self.with_ws(panel, |ws| ws.messages.iter().any(|m| m.from == from && matches!(&m.body, Body::Inquiry { state, .. } if open(*state))));
+        if state == InquiryState::Failed || last() {
             self.answers_in(panel, &from);
         }
     }
@@ -725,6 +735,13 @@ impl Hub {
         let woken: HashSet<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| matches!(&m.body, Body::Run { plan, woke: Some(w), .. } if plan.starts_with("ask:") && member.is_none_or(|x| x == w))).map(|m| m.id.clone()).collect());
         self.rt(panel, |r| r.queue.retain(|b| b.msgs.is_empty() || !b.msgs.iter().all(|(x, _)| woken.contains(x))));
         if let Some(member) = member {
+            // Those that asked it and others: it was the last they waited for, maybe.
+            let from: HashSet<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| ids.contains(&m.id) && m.from != member).map(|m| m.from.clone()).collect());
+            for f in from {
+                if !self.with_ws(panel, |ws| ws.messages.iter().any(|m| m.from == f && matches!(&m.body, Body::Inquiry { state, .. } if open(*state)))) {
+                    self.answers_in(panel, &f);
+                }
+            }
             for x in at_it.iter().filter(|x| *x != member) {
                 self.interrupt(panel, x).await;
             }
@@ -1071,11 +1088,6 @@ mod tests {
         (c, d)
     }
 
-    /// No turn is on its way out: a hand-over doesn't wait for one first.
-    fn idle(c: &Chat) {
-        c.hub.with_ws(&c.p, |ws| ws.members.iter_mut().for_each(|m| m.status = crate::workspace::MemberStatus::Idle));
-    }
-
     fn r_cwd(c: &Chat) -> String {
         c.hub.rt(&c.p, |r| r.cwd.clone())
     }
@@ -1236,126 +1248,98 @@ mod tests {
         assert_eq!((may(&c, "a"), may(&c, "b")), (but(&[]), only(&[])));
     }
 
-    #[tokio::test]
-    async fn files_not_seen_to_be_free_arent_handed_over() {
-        let (mut c, _d) = led_held(&["a", "b"]).await;
-        give(&c, "b", "fix cart", &["cart"]).await.unwrap();
-        c.hub.rt(&c.p, |r| r.stuck_in_test = Some(("a server still runs".into(), Hold::Only(vec!["cart/x".into()]))));
-        c.answers("a", "asked").await;
-        assert!(c.quiet("b").await);
-        assert_eq!(asks(&c)[0].0, InquiryState::Failed);
-        assert!(asks(&c)[0].1.contains("a server still runs"));
-        // The master is told, and has all but those.
-        assert!(c.hears("a").await.unwrap().contains("a server still runs"));
-        assert_eq!(may(&c, "a"), but(&["cart/x"]));
-        c.answers("a", "told").await;
-        c.hub.rt(&c.p, |r| r.stuck_in_test = None);
-        c.say(None, "now").await;
-        c.hears("a").await.unwrap();
-        assert_eq!(may(&c, "a"), but(&[]));
-    }
-
-    /// Nothing is ended here but the test's own child, by its handle: it isn't in the fence, so
-    /// `Kin::end` can't, and what it is to be ended for has to wait.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn two_hand_overs_at_once_both_wait_until_it_is_gone() {
-        let (c, _d) = led_held(&["a", "b", "d"]).await;
-        idle(&c);
-        let mut child = tokio::process::Command::new("sleep").arg("20").kill_on_drop(true).spawn().unwrap();
-        c.hub.boxed_started(&c.p, "a", 7, child.id(), None);
-        let known = || c.hub.boxes.lock().unwrap().get(&c.p).is_some_and(|b| b.iter().any(|b| b.generation == 7));
-        assert!(known());
-        let way = |who: &'static str, f: &'static str| c.hub.make_way(&c.p, who, only(&[f]).unwrap());
-        let later = async {
-            // The first is well under way.
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            assert!(known(), "known of while it is being ended");
-            way("d", "api").await
-        };
-        let (first, second) = tokio::join!(way("b", "cart"), later);
-        assert!(first.is_err() && second.is_err(), "{first:?} {second:?}");
-        assert!(known(), "and after, as it is still there");
-        // Gone while two wait for it: both have their files.
-        let gone = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            child.kill().await.unwrap();
-        };
-        let (first, second, _) = tokio::join!(way("b", "cart"), way("d", "api"), gone);
-        assert_eq!((first, second), (Ok(()), Ok(())));
-        assert!(!known());
-    }
-
-    /// (Nothing is ended: what can't be followed isn't, and there is none.)
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn one_that_cannot_be_followed_keeps_its_files() {
-        let (c, _d) = led_held(&["a", "b", "d"]).await;
-        idle(&c);
-        // Not a process of ours, as one that can't be looked at.
-        c.hub.boxed_started(&c.p, "a", 7, Some(unsafe { libc::getppid() } as u32), None);
-        let known = || c.hub.boxes.lock().unwrap().get(&c.p).is_some_and(|b| b.iter().any(|b| b.generation == 7));
-        let way = |h: Option<Hold>| c.hub.make_way(&c.p, "b", h.unwrap());
-        for _ in 0..2 {
-            assert!(way(only(&["cart"])).await.unwrap_err().contains("@a"));
-            assert!(known());
-        }
-        assert_eq!(way(only(&[])).await, Ok(()), "one that only reads goes on");
-        // Any other turn goes on too, and only reads.
-        c.hub.rt(&c.p, |r| r.writes.insert("b".into(), but(&[]).unwrap()));
-        assert_eq!(way(but(&[])).await, Ok(()));
-        assert_eq!(may(&c, "b"), only(&[]));
-    }
-
-    /// In a sandbox the system still says whether anyone is in it: once it is empty, the files go on.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[tokio::test]
-    async fn one_in_a_sandbox_that_cannot_be_followed_keeps_them_until_it_is_empty() {
-        use crate::agents::boxed;
-        let (c, d) = led_held(&["a", "b"]).await;
-        idle(&c);
-        if let Some(why) = boxed::unable(&d.0.canonicalize().unwrap()) {
-            assert!(cfg!(target_os = "linux"), "{why}");
-            return;
-        }
-        let mark = boxed::mark(&c.p, "a-lost");
-        let mut run = tokio::process::Command::new("/bin/sleep");
-        run.arg("2").current_dir(&d.0);
-        let mut child = boxed::wrap(run, &d.0, &only(&["cart"]).unwrap(), &[], &mark).unwrap().spawn().unwrap();
-        c.hub.boxed_started(&c.p, "a", 7, None, Some((only(&["cart"]).unwrap(), mark.clone(), true)));
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let way = |f: &'static str| c.hub.make_way(&c.p, "b", only(&[f]).unwrap());
-        assert!(way("cart").await.is_err());
-        assert_eq!(way("api").await, Ok(()), "others' files aren't kept by it");
-        assert!(child.try_wait().unwrap().is_none() && mark.exists(), "it wasn't ended for it");
-        child.wait().await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        assert_eq!(way("cart").await, Ok(()));
-        assert!(!mark.exists());
-    }
-
-    #[tokio::test]
-    async fn with_the_earlier_marks_unread_no_files_are_handed_over() {
-        let (c, _d) = led_held(&["a", "b"]).await;
-        c.hub.rt(&c.p, |r| {
-            r.unread_in_test = Some("no such disk".into());
-            r.writes.insert("b".into(), but(&[]).unwrap());
+    fn runs(c: &Chat, who: &str, what: &str) {
+        c.hub.with_ws(&c.p, |ws| {
+            let m = ws.members.iter_mut().find(|m| m.id == who).unwrap();
+            m.bg_tasks = vec![crate::workspace::BgTask { id: "t".into(), kind: "local_bash".into(), description: what.into() }];
         });
-        let way = |h: Option<Hold>| c.hub.make_way(&c.p, "b", h.unwrap());
-        assert!(way(only(&["cart"])).await.unwrap_err().contains("no such disk"));
-        assert_eq!(way(only(&[])).await, Ok(()));
-        assert_eq!(way(but(&[])).await, Ok(()));
-        assert_eq!(may(&c, "b"), only(&[]), "it only reads");
-        c.hub.rt(&c.p, |r| r.unread_in_test = None);
-        assert_eq!(way(only(&["cart"])).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn what_another_left_running_goes_on_and_is_told_of() {
+        let (mut c, _d) = led_held(&["a", "b", "d", "e"]).await;
+        give(&c, "b", "fix cart", &["cart"]).await.unwrap();
+        c.answers("a", "asked").await;
+        c.hears("b").await.unwrap();
+        // (The processes of these tests are held to nothing: they may write anywhere.)
+        runs(&c, "b", "pnpm dev");
+        c.answers("b", "fixed").await;
+        let a = c.hears("a").await.unwrap();
+        assert!(a.contains("@b: pnpm dev"), "{a}");
+        give(&c, "d", "fix api", &["api"]).await.unwrap();
+        give(&c, "e", "look", &[]).await.unwrap();
+        assert!(!c.hears("e").await.unwrap().contains("pnpm dev"), "it only reads");
+        c.answers("a", "asked").await;
+        assert!(c.hears("d").await.unwrap().contains("@b: pnpm dev"));
+        assert_eq!(c.hub.with_ws(&c.p, |ws| ws.members.iter().find(|m| m.id == "b").unwrap().bg_tasks.len()), 1);
+    }
+
+    #[tokio::test]
+    async fn the_master_is_in_no_sandbox_and_told_what_to_leave_alone() {
+        let (mut c, _d) = led_held(&["a", "b"]).await;
+        assert_eq!((may(&c, "a"), c.hub.wall_of(&c.p, "a")), (but(&[]), None));
+        give(&c, "b", "fix cart", &["cart"]).await.unwrap();
+        c.answers("a", "asked").await;
+        c.hears("b").await.unwrap();
+        assert_eq!(c.hub.wall_of(&c.p, "b"), only(&["cart"]));
+        c.say(None, "and you?").await;
+        let a = c.hears("a").await.unwrap();
+        assert!(a.contains("Others are changing `cart` now. Nothing stops you"), "{a}");
+        assert_eq!((may(&c, "a"), c.hub.wall_of(&c.p, "a")), (but(&["cart"]), None));
+    }
+
+    #[tokio::test]
+    async fn a_master_that_cant_be_held_is_told_what_others_have_all_the_same() {
+        let (c, _d) = led_held(&["a", "b"]).await;
+        c.hub.with_ws(&c.p, |ws| ws.members.iter_mut().filter(|m| m.id == "a").for_each(|m| (m.kind, m.mode) = (crate::workspace::AgentKind::Codex, crate::workspace::PermMode::Ask)));
+        let terms = c.hub.terms(&c.p, "/tmp");
+        assert!(terms.whole.contains("a"));
+        c.hub.rt(&c.p, |r| r.writes = std::collections::HashMap::from([("b".to_string(), Hold::Only(vec!["cart".into()]))]));
+        assert_eq!(c.hub.rt(&c.p, |r| r.hold_for(&terms, "a", None, false, &[])), but(&["cart"]));
+        c.hub.rt(&c.p, |r| r.writes.clear());
+        #[cfg(target_os = "linux")]
+        assert!(give(&c, "b", "x", &["README.md"]).await.unwrap().contains("may change the whole project"));
+    }
+
+    #[tokio::test]
+    async fn with_no_sandbox_to_be_had_everyone_is_told() {
+        let mut c = led(&["a", "b"]).await;
+        c.hub.rt(&c.p, |r| r.nowall_in_test = true);
+        let said = ask(&c, "b", "look").await.unwrap();
+        assert!(said.contains("Nothing keeps it from changing files here (no bwrap)"), "{said}");
+        assert!(c.hears("b").await.unwrap().contains("Agents can't be held to files here"));
+        assert!(c.hub.with_ws(&c.p, |ws| ws.messages.iter().any(|m| m.from == "system" && serde_json::to_string(&m.body).unwrap().contains("no bwrap"))));
+    }
+
+    #[tokio::test]
+    async fn one_stopped_leaves_the_others_answers_to_go_on_with() {
+        let mut c = led(&["a", "b", "d"]).await;
+        ask(&c, "b", "q").await.unwrap();
+        c.hears("b").await.unwrap();
+        ask(&c, "d", "q").await.unwrap();
+        c.hears("d").await.unwrap();
+        c.answers("a", "asked").await;
+        c.answers("b", "b's word").await;
+        assert!(c.quiet("a").await, "d is still at it");
+        c.hub.stop_member(&c.p, "d").await;
+        let a = c.hears("a").await.unwrap();
+        assert!(a.contains("b's word") && a.contains("stopped what you asked @d"), "{a}");
+        // None but the one stopped: nobody is woken for it.
+        c.answers("a", "asked").await;
+        c.hub.with_ws(&c.p, |ws| ws.members.iter_mut().for_each(|m| m.status = crate::workspace::MemberStatus::Idle));
+        c.answers("d", "stopped").await;
+        ask(&c, "b", "q2").await.unwrap();
+        c.hears("b").await.unwrap();
+        c.hub.stop_member(&c.p, "b").await;
+        assert!(c.quiet("a").await);
     }
 
     #[tokio::test]
     async fn what_runs_outside_the_sandbox_waits_while_a_file_is_anothers() {
         let (c, _d) = led_held(&["a", "b"]).await;
         let no = |h: Option<Hold>, tool: &str| {
-            c.hub.rt(&c.p, |r| r.writes.insert("a".into(), h.unwrap()));
-            c.hub.not_while_held(&c.p, "a", tool)
+            c.hub.rt(&c.p, |r| r.writes.insert("b".into(), h.unwrap()));
+            c.hub.not_while_held(&c.p, "b", tool)
         };
         for tool in ["terminal_open", "task_run", "run_approved", "worker_start", "worker_stop"] {
             assert!(no(but(&["cart"]), tool).unwrap().contains("`cart`"), "{tool}");
