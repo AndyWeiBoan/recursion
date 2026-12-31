@@ -2524,6 +2524,14 @@ pub mod tests {
     }
 
     #[test]
+    fn woken_more_than_once_it_goes_on_each_time() {
+        let of = |id: u64, kind: &str, text: &str, turn: bool| serde_json::from_value::<Msg>({ let mut m = msg(&id.to_string(), id, "a", kind, text); m["turn"] = json!(turn); m }).unwrap();
+        let all = [of(1, "text", "one", true), of(2, "system", "first is done", false), of(3, "text", "two", true), of(4, "system", "second is done", false), of(5, "text", "three", true)];
+        let out = rows(&all, false, &Default::default(), &[]);
+        assert_eq!(out, [Row::Text { at: 0, head: true }, Row::Note(1), Row::Text { at: 2, head: false }, Row::Note(3), Row::Text { at: 4, head: false }, Row::End(4)]);
+    }
+
+    #[test]
     fn a_master_that_stopped_goes_on_or_another_takes_over() {
         let mut card = msg("2", 2, "system", "master_stopped", "");
         (card["who"], card["why"], card["left"], card["state"]) = (json!("a"), json!("API Error: 500"), json!("待辦還有 2 步沒做完"), json!("open"));

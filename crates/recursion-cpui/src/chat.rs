@@ -179,7 +179,8 @@ pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &
                 if woken.remove(m.from.as_str()) || m.turn && m.kind != "changes" {
                     again_at.insert(i);
                     let last = *turns[t].last().unwrap_or(&i);
-                    let notes: Vec<usize> = turns.iter().filter(|x| x[0] > last && messages[x[0]].kind == "system" && messages[x[0]].from == m.from).map(|x| x[0]).collect();
+                    // Those said of an earlier waking have left theirs empty.
+                    let notes: Vec<usize> = turns.iter().filter_map(|x| x.first().copied()).filter(|&x| x > last && messages[x].kind == "system" && messages[x].from == m.from).collect();
                     turns.iter_mut().filter(|x| x.first().is_some_and(|f| notes.contains(f))).for_each(Vec::clear);
                     turns[t].extend(notes);
                 }
