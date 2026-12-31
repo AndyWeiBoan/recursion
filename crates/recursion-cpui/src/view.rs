@@ -2462,6 +2462,29 @@ pub mod tests {
     }
 
     #[test]
+    fn a_list_that_waits_for_what_runs_in_the_background_is_not_stopped() {
+        let list = |id: &str, seq: u64, title: &str, going: bool| json!({ "id": id, "seq": seq, "ts": seq * 10, "from": "a", "kind": "todo", "turn": true, "going": going, "title": title, "todos": [{ "id": 1, "text": "合併", "state": "done" }, { "id": 2, "text": "打包", "state": "doing" }] });
+        let state = |bg: Value, status: &str, going: bool| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": status, "bg_tasks": bg }], "messages": [msg("1", 1, "you", "text", "發"), list("2", 2, "舊的", false), msg("3", 3, "you", "text", "再發"), list("4", 4, "發版", going), msg("5", 5, "a", "text", "打包中，好了跟你說")] } });
+        let mut h = window(vec![msg("1", 1, "you", "text", "go")]);
+        h.app.got(state(json!([{ "id": "t", "kind": "local_bash", "description": "build" }]), "idle", false));
+        h.settle();
+        h.get(Role::Button, "發版 1 / 2 · 背景執行中");
+        h.get(Role::Button, "舊的 1 / 2 · 已停止");
+        picture(&mut h, "todo-background");
+        // It wakes, and is at the same list.
+        let mut woken = state(json!([]), "thinking", true);
+        let mut next = msg("6", 6, "a", "text", "打包好了");
+        next["turn"] = json!(true);
+        woken["ws"]["messages"].as_array_mut().unwrap().push(next);
+        h.app.got(woken);
+        h.settle();
+        h.get(Role::Button, "發版 1 / 2");
+        h.app.got(state(json!([]), "idle", false));
+        h.settle();
+        h.get(Role::Button, "發版 1 / 2 · 已停止");
+    }
+
+    #[test]
     fn a_master_that_stopped_goes_on_or_another_takes_over() {
         let mut card = msg("2", 2, "system", "master_stopped", "");
         (card["who"], card["why"], card["left"], card["state"]) = (json!("a"), json!("API Error: 500"), json!("待辦還有 2 步沒做完"), json!("open"));

@@ -58,6 +58,8 @@ pub struct Msg {
     pub translations: Vec<Translation>,
     /// What an agent means to do in its turn.
     pub todos: Vec<Step>,
+    /// A list of an earlier turn its agent is at again now.
+    pub going: bool,
     /// What its master decided on sharing that work: its list may have no steps then.
     pub split: Option<Split>,
     /// What it thought in its turn, as its CLI sums it up; `live`: it thinks now.
@@ -725,6 +727,12 @@ impl Chat {
         let waits = asked.iter().filter(|m| ["waiting", "answering"].contains(&m.state.as_str())).map(|m| self.name(&m.whom)).collect();
         let last = self.messages.iter().rev().find(|m| m.kind == "todo" && m.from == list.from).is_some_and(|m| m.id == list.id);
         (waits, last && !asked.is_empty() && list.todos.iter().any(|t| t.state != "done"))
+    }
+
+    /// Whether a list not through waits for what its agent left running: its latest such.
+    pub fn runs_on(&self, list: &Msg) -> bool {
+        self.members.iter().any(|m| m.id == list.from && !m.bg_tasks.is_empty())
+            && self.messages.iter().rev().find(|m| m.from == list.from && m.todos.iter().any(|t| t.state != "done")).is_some_and(|m| m.id == list.id)
     }
 
     /// The chat's master, where it counts: not muted, and not in Parallel.

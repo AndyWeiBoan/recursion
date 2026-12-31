@@ -46,6 +46,7 @@ impl Hub {
             r.turn_asks.clear();
             r.answers_held.clear();
             r.turn_list.clear();
+            r.bg_list.clear();
             r.reminding.clear();
             r.master_told.clear();
             r.turn_start.clear();

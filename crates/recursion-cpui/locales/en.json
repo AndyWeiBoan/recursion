@@ -265,6 +265,7 @@
  " · 其中 {maybe} 條可能已被後來改掉": " · {maybe} may have been changed later",
  " · 等 {}": " · waiting for {}",
  " · 已停止": " · stopped",
+ " · 背景執行中": " · running in the background",
  " · 已寫 {} 字": " · {} characters so far",
  " · 已歸檔": " · archived",
  " · 整個專案 · {} 個 chat": " · the whole project · {} {0#chat|chats}",

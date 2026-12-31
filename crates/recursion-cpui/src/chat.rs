@@ -469,7 +469,7 @@ impl Window {
                         Row::Todo { at, calls, thought } => {
                             let m = &chat.messages[*at];
                             // The last it wrote in a turn still going.
-                            let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id) || at_work(&m.from) && chat.shared(m).1;
+                            let live = at_work(&m.from) && chat.messages.iter().rev().find(|x| x.from == m.from && (x.kind == "todo" || x.turn)).is_some_and(|x| x.id == m.id) || at_work(&m.from) && (m.going || chat.shared(m).1);
                             let plan = Plan { chat, m, calls: calls.iter().map(|&i| &chat.messages[i]).filter(|c| !keeps_list(c)).collect(), thoughts: thought.map(|i| &chat.messages[i]), live, panel };
                             ui.column().w_fill().pl(into).pt(4).children(|ui| plan.show(ui, acts, unfolded));
                         }

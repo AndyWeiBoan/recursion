@@ -120,6 +120,8 @@ impl Plan<'_> {
         let waits = if self.live || done == n { vec![] } else { self.chat.shared(m).0 };
         let stopped = if self.live || done == n {
             String::new()
+        } else if waits.is_empty() && self.chat.runs_on(m) {
+            tr!(" · 背景執行中").to_string()
         } else if waits.is_empty() {
             tr!(" · 已停止").to_string()
         } else {
