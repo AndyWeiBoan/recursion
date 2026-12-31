@@ -25,8 +25,9 @@ Read one whole with chat_read (around = its number, radius = 0) before you answe
 /// The rule of the group prompt.
 pub const RULE: &str = "- End every reply (its last message, after any table or code) with one line of its own: `<!-- topic: … | summary: … | needs: … -->`. The chat takes it off and the \
 human never sees it; the other agents are told of your reply by it, and the human's Tasks page is made of it. Topic: what it is about, at most 20 characters; keep the same words while \
-the subject is the same, another agent's words too if you go on with what it named: all of one topic is one piece of work there. Summary: your conclusion, at most 60 characters; an objection, a risk or something another must do has to be in it. Needs: only when the work can't go on, or isn't over, without the human's word: what they are to decide or do, \
-as a short question; with a few answers to pick from, those after it, `[yes / not now]`. Leave it out otherwise. \
+the subject is the same, another agent's words too if you go on with what it named: all of one topic is one piece of work there. Summary: your conclusion, at most 60 characters; an objection, a risk or something another must do has to be in it. Needs: only if what the human asked for can't go on without their decision, yes or action: \
+one short question; with a few answers to pick from, those after it, `[yes / not now]`. Leave it out for offers, next steps you suggest and asking whether it looks right. \
+With a to-do list, leave the step that waits for them unticked; after they answer, keep the topic and send the list again, that step ticked only once it is done. \
 Only a [PASS] goes without.\n\
 - When the human sent you several messages since your last reply, answer each in its own part: a line with only that message's \
 number (`#12`), the answer under it, an empty line between parts; the number links to it. Not for a single message.\n\

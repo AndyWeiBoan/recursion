@@ -666,7 +666,8 @@ impl Hub {
 
     /// The master's turn is over with nothing more to come, but its list isn't ticked through: it is
     /// reminded, once a list.
-    pub(super) fn list_left(self: &Arc<Self>, panel: &str, member: &str) {
+    /// Not while it `needs` the human's word: the step that waits for that is left on purpose.
+    pub(super) fn list_left(self: &Arc<Self>, panel: &str, member: &str, needs: bool) {
         self.rt(panel, |r| {
             r.reminding.remove(member);
             r.turn_list.remove(member);
@@ -674,7 +675,7 @@ impl Hub {
         self.list_going(panel, member, None);
         let waits = self.with_ws(panel, |ws| ws.messages.iter().any(|m| m.from == member && matches!(&m.body, Body::Inquiry { state, .. } if open(*state))));
         // (What it left running wakes it, and it goes on with the list then.)
-        if waits || self.master_of(panel).as_deref() != Some(member) || self.rt(panel, |r| r.stopped.contains(member) || r.bg_lists.get(member).is_some_and(|w| w.iter().any(|w| !w.on.is_empty())) || r.round_for(member)) {
+        if waits || needs || self.master_of(panel).as_deref() != Some(member) || self.rt(panel, |r| r.stopped.contains(member) || r.bg_lists.get(member).is_some_and(|w| w.iter().any(|w| !w.on.is_empty())) || r.round_for(member)) {
             return;
         }
         let Some((id, steps)) = self.open_list(panel, member) else { return };
