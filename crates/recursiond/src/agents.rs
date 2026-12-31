@@ -256,6 +256,8 @@ struct Runtime {
     answers_held: HashMap<String, (String, u64)>,
     /// member → its list of an earlier turn, which its turn in progress goes on with.
     turn_list: HashMap<String, String>,
+    /// member → its list that waits for background work it left running: that wakes it, and it goes on with it.
+    bg_list: HashMap<String, String>,
     /// The lists an agent was reminded of (once each), and whose turn in progress is only that.
     list_told: HashSet<String>,
     reminding: HashSet<String>,
@@ -366,6 +368,7 @@ impl Runtime {
         self.fresh_failed.remove(member);
         self.answers_held.remove(member);
         self.turn_list.remove(member);
+        self.bg_list.remove(member);
         self.reminding.remove(member);
         self.turn_ask.remove(member);
         self.turn_asks.remove(member);
@@ -609,7 +612,7 @@ pub fn excerpt(text: &str) -> String {
 }
 
 fn msg(from: &str, body: Body, streaming: bool) -> Message {
-    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, parallel: false, after: Default::default(), reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, ask: None, about: None, cut: false, tail: String::new(), body }
+    Message { id: mid(), ts: now_ms(), from: from.into(), seq: 0, to: vec![], streaming, turn: false, via: None, from_thread: None, parallel: false, after: Default::default(), reply_to: None, replies: vec![], files: vec![], refs: vec![], asks: vec![], spells: vec![], skill: None, sel: None, sels: vec![], translations: vec![], bilingual: vec![], usage: None, run: None, ask: None, about: None, going: false, cut: false, tail: String::new(), body }
 }
 
 
@@ -1022,6 +1025,7 @@ impl Hub {
             }
         }
         self.cut_short(panel, member);
+        self.list_waits(panel, member);
         let (first, start) = self.rt(panel, |r| {
             r.turn_run.remove(member);
             r.turn_todo.remove(member);
@@ -4106,6 +4110,9 @@ impl ClaudeReader {
         // subagents' messages, which carry the tool call they run under, don't start one.)
         let own = v["parent_tool_use_id"].is_null();
         if own && (matches!(kind, "assistant" | "stream_event") || (kind == "system" && v["subtype"] == "init")) && self.current() {
+            if hub.with_ws(&panel, |ws| ws.members.iter().any(|m| m.id == member && m.status == MemberStatus::Idle)) {
+                hub.list_woken(&panel, &member);
+            }
             hub.update_member(&panel, &member, |m| {
                 if m.status == MemberStatus::Idle {
                     m.status = MemberStatus::Thinking;
@@ -5280,6 +5287,40 @@ mod subagent_fold {
         r.handle(json!({"type":"system","subtype":"task_notification","task_id":"t77","status":"completed"}));
         assert!(card(&hub)["sub"]["done"] == true && card(&hub)["sub"]["ended"].is_u64());
     }
+    #[tokio::test]
+    async fn woken_by_what_it_left_running_an_agent_goes_on_with_its_list() {
+        let hub = Hub::new();
+        let panel = crate::model::new_id();
+        let member: Member = serde_json::from_value(json!({"id":"c","alias":"c","kind":"claude"})).unwrap();
+        hub.with_ws(&panel, |ws| ws.members.push(member));
+        let list = |title: &str, two: &str| hub.todo_list_tool(&panel, "c", &json!({ "title": title, "steps": [{ "text": "start it", "state": "done" }, { "text": "look at it", "state": two }] })).unwrap();
+        let lists = || hub.with_ws(&panel, |ws| ws.messages.iter().filter_map(|m| match &m.body {
+            Body::Todo { todos, .. } => Some((todos.iter().filter(|t| t.state == "done").count(), m.going)),
+            _ => None,
+        }).collect::<Vec<_>>());
+        let bg = |on: bool| hub.update_member(&panel, "c", |m| m.bg_tasks = if on { vec![BgTask { id: "t".into(), kind: "local_bash".into(), description: "build".into() }] } else { vec![] });
+        list("release", "todo");
+        bg(true);
+        hub.finish_turn(&panel, "c", None);
+        // Something else said and done meanwhile, with a list of its own.
+        list("other", "done");
+        hub.finish_turn(&panel, "c", None);
+        bg(false);
+        hub.list_woken(&panel, "c");
+        assert_eq!(lists(), [(1, true), (2, false)]);
+        list("release", "done");
+        assert_eq!(lists(), [(2, true), (2, false)], "the same list");
+        hub.finish_turn(&panel, "c", None);
+        hub.list_going(&panel, "c", None);
+        // Through, or with nothing left running: a list of its own next time.
+        hub.list_woken(&panel, "c");
+        list("third", "todo");
+        hub.finish_turn(&panel, "c", None);
+        hub.list_woken(&panel, "c");
+        list("fourth", "todo");
+        assert_eq!(lists(), [(2, false), (2, false), (1, false), (1, false)]);
+    }
+
     // The CLI's total_cost_usd is its conversation's, a resumed one's too: the first turn of a
     // restarted process was charged the whole history ($106 for a short turn).
     #[tokio::test]

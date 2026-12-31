@@ -634,7 +634,13 @@ impl Hub {
 
     /// Woken with answers, an agent goes on with the list it had, not a new one.
     fn list_goes_on(&self, panel: &str, member: &str) {
-        self.rt(panel, |r| r.turn_list.remove(member));
+        self.rt(panel, |r| {
+            // (One killed in the middle never closed its turn.)
+            if let Some(id) = r.turn_list.remove(member).filter(|id| r.turn_todo.get(member) == Some(id)) {
+                r.turn_todo.retain(|_, x| *x != id);
+            }
+        });
+        self.list_going(panel, member, None);
         if !self.rt(panel, |r| r.bg.contains(member) && r.master_told.contains(member)) {
             return;
         }
@@ -654,8 +660,10 @@ impl Hub {
             r.reminding.remove(member);
             r.turn_list.remove(member);
         });
+        self.list_going(panel, member, None);
         let waits = self.with_ws(panel, |ws| ws.messages.iter().any(|m| m.from == member && matches!(&m.body, Body::Inquiry { state, .. } if open(*state))));
-        if waits || self.master_of(panel).as_deref() != Some(member) || self.rt(panel, |r| r.stopped.contains(member) || r.round_for(member)) {
+        // (What it left running wakes it, and it goes on with the list then.)
+        if waits || self.master_of(panel).as_deref() != Some(member) || self.rt(panel, |r| r.stopped.contains(member) || r.bg_list.contains_key(member) || r.round_for(member)) {
             return;
         }
         let Some((id, steps)) = self.open_list(panel, member) else { return };

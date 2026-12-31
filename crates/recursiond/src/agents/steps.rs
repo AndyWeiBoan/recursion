@@ -110,6 +110,48 @@ impl Hub {
         }
     }
 
+    /// A turn is over: a list not through, with background work of its agent still running, waits
+    /// for that.
+    pub(super) fn list_waits(&self, panel: &str, member: &str) {
+        let Some(id) = self.rt(panel, |r| r.turn_todo.get(member).cloned()) else { return };
+        let bg = self.with_ws(panel, |ws| ws.members.iter().any(|m| m.id == member && !m.bg_tasks.is_empty()));
+        let waits = bg && self.left_of(panel, &id);
+        self.rt(panel, |r| {
+            if waits {
+                r.bg_list.insert(member.to_string(), id);
+            } else if r.bg_list.get(member) == Some(&id) {
+                r.bg_list.remove(member);
+            }
+        });
+    }
+
+    /// An agent is at work by itself: what it left running came in. It goes on with the list that
+    /// waited for it, not a new one.
+    pub(super) fn list_woken(&self, panel: &str, member: &str) {
+        let Some(id) = self.rt(panel, |r| r.bg_list.remove(member)) else { return };
+        if !self.left_of(panel, &id) {
+            return;
+        }
+        self.rt(panel, |r| {
+            r.turn_todo.insert(member.to_string(), id.clone());
+            r.turn_list.insert(member.to_string(), id.clone());
+        });
+        self.list_going(panel, member, Some(&id));
+    }
+
+    /// Whether anything of a list is not done yet.
+    fn left_of(&self, panel: &str, id: &str) -> bool {
+        self.with_ws(panel, |ws| ws.message_mut(id).is_some_and(|m| matches!(&m.body, Body::Todo { todos, .. } if todos.iter().any(|t| t.state != "done"))))
+    }
+
+    /// Which of an agent's earlier lists it is at now, if any.
+    pub(super) fn list_going(&self, panel: &str, member: &str, id: Option<&str>) {
+        let other: Vec<String> = self.with_ws(panel, |ws| ws.messages.iter().filter(|m| m.from == member && m.going != (id == Some(m.id.as_str()))).map(|m| m.id.clone()).collect());
+        for x in other {
+            self.update_msg(panel, &x, |m| m.going = id == Some(x.as_str()));
+        }
+    }
+
     /// The `todo_update` MCP tool: any agent's to-do list, whatever its own tools are.
     pub fn todo_list_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
         let said = self.split_said(panel, member, args)?;
