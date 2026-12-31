@@ -6,7 +6,7 @@
 use crate::tasks::{asked, asks, cut, own_words, words};
 use crate::workspace::{Body, MemberStatus, Message, Workspace};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// How many of a chat's are told, and how many rounds of one: the latest.
 const MOST: usize = 300;
@@ -52,6 +52,8 @@ pub struct Round {
 /// The rounds in these messages, in the order they began.
 pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
     let mut out: Vec<Round> = vec![];
+    // Where the last words of each are.
+    let mut asks_at: Vec<Option<usize>> = vec![];
     let mut on: HashMap<&str, usize> = HashMap::new();
     for (i, m) in all.iter().enumerate() {
         if matches!(m.from.as_str(), "you" | "system") || m.run.is_some() || m.from_thread.is_some() {
@@ -62,6 +64,7 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
             _ => {
                 let by = m.usage.as_ref().and_then(|u| u.trigger).and_then(|seq| all[..i].iter().rev().find(|x| x.seq == seq && x.from == "you"));
                 let asked = by.or_else(|| asked(all, &m.from, i)).map(Asked::of);
+                asks_at.push(None);
                 out.push(Round { from: m.from.clone(), first: m.id.clone(), seq: m.seq, asked, recap, ..Default::default() });
                 on.insert(&m.from, out.len() - 1);
                 out.len() - 1
@@ -78,7 +81,7 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
         match &m.body {
             Body::Text { text } if !text.trim().is_empty() => {
                 r.texts.push(m.id.clone());
-                r.asking = !m.streaming && asking(text);
+                asks_at[at] = Some(i);
             }
             Body::Todo { title, todos, .. } if !todos.is_empty() => {
                 (r.list, r.title) = (m.id.clone(), title.clone());
@@ -86,6 +89,9 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
             }
             _ => {}
         }
+    }
+    for (r, i) in out.iter_mut().zip(asks_at) {
+        r.asking = i.is_some_and(|i| !all[i].streaming && asking(words(&all[i])));
     }
     out
 }
@@ -124,6 +130,8 @@ fn sorted(rounds: Vec<Round>, going: &[usize]) -> Vec<Matter> {
     let mut lists: HashMap<String, usize> = HashMap::new();
     let mut said: HashMap<String, usize> = HashMap::new();
     let mut last: HashMap<String, usize> = HashMap::new();
+    // Those called by the human's words, by these: all that begin on them are on the same.
+    let mut begun: HashMap<u64, usize> = HashMap::new();
     for (i, r) in rounds.into_iter().enumerate() {
         let (topic, title, going) = (key(&r.topic), key(&r.title), going.contains(&i));
         let found = if !topic.is_empty() {
@@ -133,12 +141,17 @@ fn sorted(rounds: Vec<Round>, going: &[usize]) -> Vec<Matter> {
             let answers = || r.asked.iter().flat_map(|a| &a.to).find_map(|id| said.get(id).copied());
             // One still at work tells its topic at its end: until then it goes on with what it was on.
             named.or_else(answers).or_else(|| last.get(&r.from).copied().filter(|_| going))
+                .or_else(|| r.asked.as_ref().and_then(|a| begun.get(&a.seq)).copied().filter(|_| going))
         };
         let at = match found {
             Some(at) => at,
             None => {
                 let name = [&r.topic, &r.title].into_iter().find(|n| !n.is_empty()).cloned();
+                let own = name.is_none();
                 let Some(name) = name.or_else(|| own_words(&r.asked.as_ref()?.text).filter(|_| going)) else { continue };
+                if let Some(a) = r.asked.as_ref().filter(|_| own) {
+                    begun.insert(a.seq, out.len());
+                }
                 out.push(Matter { key: key(&name), topic: name, rounds: vec![] });
                 out.len() - 1
             }
@@ -175,15 +188,18 @@ pub fn told(ws: &Workspace, away: Vec<Round>) -> Vec<Value> {
         }));
     }
     let heard = ws.messages.iter().rev().find(|m| m.from == "you" && matches!(m.body, Body::Text { .. })).map_or(0, |m| m.seq);
-    let mut out: Vec<(u64, Value)> = sorted(all, &going).iter().map(|m| one(ws, m, heard)).collect();
+    let replies = ws.messages.iter().filter(|m| m.from == "you").flat_map(|m| m.reply_to.iter().chain(&m.replies)).map(|r| r.msg.clone());
+    let answered: HashSet<String> = replies.chain(all.iter().flat_map(|r| &r.asked).flat_map(|a| a.to.clone())).collect();
+    let mut out: Vec<(u64, Value)> = sorted(all, &going).iter().map(|m| one(ws, m, heard, &answered)).collect();
     out.sort_by(|a, b| b.0.cmp(&a.0));
     out.truncate(MOST);
     out.into_iter().map(|m| m.1).collect()
 }
 
-/// A matter, and when something was last done for it. `heard`: the human's last message.
+/// A matter, and when something was last done for it. `heard`: the human's last message; `answered`:
+/// the messages they replied to.
 /// `state`: `you` (it waits for the human), `doing`, `left` (nobody is on it, with steps left), `done`.
-fn one(ws: &Workspace, m: &Matter, heard: u64) -> (u64, Value) {
+fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>) -> (u64, Value) {
     let latest = || m.rounds.iter().rev().map(|r| &r.0);
     let last = latest().next().expect("made with one");
     let at = latest().map(|r| r.at).max().unwrap_or(0);
@@ -197,7 +213,7 @@ fn one(ws: &Workspace, m: &Matter, heard: u64) -> (u64, Value) {
     // All that answered the same words may each wait for something. An agent that doesn't tell it
     // waits until the human says anything.
     let same = |r: &&Round| r.asked.as_ref().map(|a| a.seq) == last.asked.as_ref().map(|a| a.seq);
-    let needs = latest().take_while(same).find(|r| !r.needs.is_empty()).or(Some(last).filter(|r| r.asking && r.recap.is_none() && r.seq > heard));
+    let needs = latest().take_while(same).find(|r| !r.needs.is_empty() && !r.texts.iter().any(|t| answered.contains(t))).or(Some(last).filter(|r| r.asking && r.recap.is_none() && r.seq > heard));
     let list = latest().find(|r| !r.steps.is_empty());
     let step = list.and_then(|r| r.steps.iter().find(|s| s.1 == "doing").or(r.steps.iter().find(|s| s.1 != "done"))).map_or("", |s| &s.0);
     let closed = ws.closed.get(&m.key).is_some_and(|c| *c >= at);
@@ -352,5 +368,28 @@ mod tests {
         assert_eq!(picks("發嗎？ [發 / 先不要]"), ("發嗎？".into(), vec!["發".into(), "先不要".into()]));
         assert_eq!(picks("看 [這裡]"), ("看 [這裡]".into(), vec![]));
         assert_eq!(picks(" 選一個 "), ("選一個".into(), vec![]));
+    }
+
+    #[test]
+    fn two_that_begin_on_the_same_words_are_on_one_matter() {
+        let mut ws = chat("thinking", json!([you(1, "把登入頁的錯誤修好")]));
+        ws.members[1].status = MemberStatus::Thinking;
+        let all = told(&ws, vec![]);
+        assert_eq!((all.len(), &all[0]["state"], &all[0]["count"]), (1, &json!("doing"), &json!(2)));
+    }
+
+    #[test]
+    fn what_was_answered_no_longer_waits_whatever_the_answer_led_to() {
+        let mut re = you(3, "發");
+        re["reply_to"] = json!({ "msg": "m2", "from": "a", "text": "做好了。" });
+        let ask = json!({ "topic": "另存新檔", "summary": "做好了", "needs": "要發版嗎？" });
+        let mut ws = chat("idle", json!([you(1, "素材要能另存新檔"), reply(2, "a", "做好了。", ask)]));
+        assert_eq!(of(&told(&ws, vec![]), "另存新檔")["state"], "you");
+        ws.messages.push(serde_json::from_value(re).unwrap());
+        ws.messages.push(serde_json::from_value(reply(4, "a", "發好了。", json!({ "topic": "發版", "summary": "發好了" }))).unwrap());
+        assert_eq!(of(&told(&ws, vec![]), "另存新檔")["state"], "done");
+        // The question put away as a recap: the same.
+        let away = rounds(&ws.messages.drain(..2).collect::<Vec<_>>(), Some(1));
+        assert_eq!(of(&told(&ws, away), "另存新檔")["state"], "done");
     }
 }

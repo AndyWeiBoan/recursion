@@ -129,6 +129,9 @@ impl At<'_> {
     fn alias(&self, id: &str) -> &str {
         self.names.get(id).map_or("", |n| &n.alias)
     }
+    fn gone(&self, id: &str) -> bool {
+        self.names.get(id).is_none_or(|n| n.gone)
+    }
     fn kind(&self, id: &str) -> &str {
         self.names.get(id).map_or("", |n| &n.kind)
     }
@@ -401,7 +404,8 @@ impl Window {
         let words = match did {
             Gave::Say(words) => {
                 let Some(of) = a.m.needs.as_ref().or(a.m.last.as_ref()) else { return };
-                let who = a.alias(&of.from);
+                // To one that left there is no telling it: then it is said to the chat.
+                let who = if a.gone(&of.from) { "" } else { a.alias(&of.from) };
                 let text = if who.is_empty() { words.clone() } else { format!("@{who} {words}") };
                 self.acts.push(Act::Send(json!({ "t": "ws_send", "panel": a.panel, "text": text, "reply_to": of.msg, "reply_quote": if of.text.is_empty() { &a.m.topic } else { &of.text } })));
                 words
@@ -486,7 +490,7 @@ impl Window {
                 let draft = st.matters.drafts.entry(format!("{}/{}", a.panel, m.key)).or_default();
                 let mut send = false;
                 ui.row().w_fill().px(14).pb(14).children(|ui| ui.row().w_fill().pl(12).pr(6).py(5).gap(6).items_center().rounded(10).border(1, l.line).bg(l.field).children(|ui| {
-                    let r = ui.text_input(draft).placeholder(tr!("回覆 @{}…", a.alias(&of.from))).unframed().w_fill().response();
+                    let r = ui.text_input(draft).placeholder(if a.gone(&of.from) { tr!("回覆…").into() } else { tr!("回覆 @{}…", a.alias(&of.from)) }).unframed().w_fill().response();
                     st.matters.typing = r.focused();
                     send = r.submitted();
                     send |= ui.button(tr!("送出")).primary().small().disabled(draft.trim().is_empty()).clicked();

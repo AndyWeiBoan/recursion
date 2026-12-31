@@ -141,7 +141,7 @@ struct Read {
 }
 
 fn read(ws: &Workspace) -> Read {
-    let former = ws.former.iter().map(|(id, f)| (id.clone(), json!({ "alias": f.alias, "kind": f.kind })));
+    let former = ws.former.iter().map(|(id, f)| (id.clone(), json!({ "alias": f.alias, "kind": f.kind, "gone": true })));
     let names = former.chain(ws.members.iter().map(|m| (m.id.clone(), json!({ "alias": m.alias, "kind": m.kind })))).collect::<serde_json::Map<_, _>>();
     let (mut all, mut away) = (vec![], vec![]);
     for (d, r) in ws.recaps.iter().filter(|r| !r.deleted).map(put_away) {

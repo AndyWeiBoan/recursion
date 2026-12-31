@@ -51,6 +51,8 @@ const READ: f32 = 760.0;
 struct Name {
     alias: String,
     kind: String,
+    /// It left the chat.
+    gone: bool,
 }
 
 /// An agent at work; at rest (`idle`), what it did last and when.

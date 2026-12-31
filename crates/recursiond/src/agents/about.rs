@@ -67,6 +67,12 @@ pub fn topic(t: &str) -> String {
     clip(t, TOPIC)
 }
 
+/// Whether what is needed is told to be nothing, instead of left out.
+fn nothing(needs: &str) -> bool {
+    let n = needs.trim().trim_end_matches(['.', '。']).to_lowercase();
+    ["", "-", "–", "—", "none", "nothing", "no", "n/a", "無", "没有", "沒有", "不用", "無需", "不需要"].contains(&n.as_str())
+}
+
 /// A whole text without its closing line, and what that said. One cut short in it says nothing.
 pub fn take(text: &str) -> Option<(&str, Option<About>)> {
     let at = held_from(text, true);
@@ -75,13 +81,28 @@ pub fn take(text: &str) -> Option<(&str, Option<About>)> {
     }
     let body = text[..at].trim_end();
     let Some(line) = text[at + OPEN.len()..].trim_end().strip_suffix(CLOSE) else { return Some((body, None)) };
-    let (line, needs) = line.rsplit_once("| needs:").unwrap_or((line, ""));
-    let (topic, summary) = match line.find("summary:") {
-        Some(i) => (&line[..i], &line[i + "summary:".len()..]),
-        None => (line, ""),
-    };
+    // Its parts in whatever order they came; a `|` that begins none of them is of the words.
+    let mut parts = [String::new(), String::new(), String::new()];
+    let mut at = 0;
+    for (i, piece) in line.split('|').enumerate() {
+        let named = ["topic:", "summary:", "needs:"].iter().enumerate().find_map(|(k, n)| {
+            let p = piece.trim_start();
+            p.get(..n.len()).filter(|h| h.eq_ignore_ascii_case(n)).map(|_| (k, &p[n.len()..]))
+        });
+        match named {
+            Some((k, words)) => (at, parts[k]) = (k, words.to_string()),
+            None if i == 0 => parts[0] = piece.to_string(),
+            None => parts[at] += &format!("|{piece}"),
+        }
+    }
+    let [mut topic, mut summary, needs] = parts;
+    if let Some(i) = topic.find("summary:").filter(|_| summary.is_empty()) {
+        summary = topic[i + "summary:".len()..].to_string();
+        topic.truncate(i);
+    }
     let topic = topic.trim().trim_end_matches('|');
-    let about = About { topic: clip(topic, TOPIC), summary: clip(summary, SUMMARY), needs: clip(needs, NEEDS) };
+    let needs = if nothing(&needs) { "" } else { &needs };
+    let about = About { topic: clip(topic, TOPIC), summary: clip(&summary, SUMMARY), needs: clip(needs, NEEDS) };
     Some((body, (about != About::default()).then_some(about)))
 }
 
@@ -218,6 +239,14 @@ mod tests {
         assert_eq!((long.topic.chars().count(), long.summary.chars().count()), (TOPIC + 1, SUMMARY + 1));
         assert_eq!(take("x\n\n<!-- topic: 索引 | summ").unwrap(), ("x", None));
         assert_eq!(take("<!-- topic: | summary: -->").unwrap(), ("", None));
+        // What is needed: in any order or letters, and "nothing" is nothing.
+        let said = |s: &str| { let a = about(s).unwrap(); (a.topic, a.summary, a.needs) };
+        let three = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(said("<!-- topic: a | summary: b | c |Needs: 發嗎？ [發 / 等] -->"), three("a", "b | c", "發嗎？ [發 / 等]"));
+        assert_eq!(said("<!-- topic: a | needs: x | summary: b -->"), three("a", "b", "x"));
+        for none in ["none", "無", "-", "None.", ""] {
+            assert_eq!(said(&format!("<!-- topic: a | summary: b | needs: {none} -->")), three("a", "b", ""));
+        }
     }
 
     #[test]
