@@ -15,13 +15,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 /// A chosen size is told to the page this long after the last one it hasn't answered to.
 const HOLD: Duration = Duration::from_millis(400);
 
 /// So many of WebKit's pages are awake at once, in the whole window.
-const MOST: usize = 3;
+const MOST: usize = if crate::sys::WEB { 12 } else { 3 };
 /// One that wouldn't sleep is asked again after this.
 const AGAIN: Duration = Duration::from_secs(8);
 /// A step of an agent's waits this long for its page to have room.
@@ -71,16 +71,16 @@ fn plain(html: &str) -> bool {
 
 /// Whether documents can be shown here at all.
 pub fn there() -> bool {
-    light_program().is_some() || kit()
+    light_program().is_some() || kit() || crate::sys::WEB
 }
 
 /// Whether WebKit's pages are views over the window, which the system draws and works by itself. A
 /// test has no window for them.
-const OVER: bool = cfg!(all(target_os = "macos", not(test)));
+const OVER: bool = cfg!(any(all(target_os = "macos", not(test)), target_arch = "wasm32"));
 
 /// Whether pages of the net can be, once WebKit is there.
 pub fn kit() -> bool {
-    OVER || program().is_some()
+    !crate::sys::WEB && (OVER || program().is_some())
 }
 
 struct Engine {
@@ -93,6 +93,35 @@ enum By {
     Program(std::process::Child, Sender<String>),
     #[cfg(all(target_os = "macos", not(test)))]
     Here(crate::mac::Pages),
+    /// Frames over the page (web/sheets.js), documents only.
+    #[cfg(target_arch = "wasm32")]
+    Sheets,
+}
+
+#[cfg(target_arch = "wasm32")]
+mod sheets {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen(module = "/web/sheets.js")]
+    extern "C" {
+        pub fn begin(say: &Closure<dyn FnMut(String)>);
+        pub fn tell(m: &str);
+        pub fn outside(html: &str);
+    }
+}
+
+/// Opens a document in a tab of its own.
+#[cfg(target_arch = "wasm32")]
+pub fn outside(html: &str) {
+    sheets::outside(&bridged(html));
+}
+
+/// The bridge first in its <head>, a doctype before it kept (withBridge in ui/src/Layout.tsx).
+#[cfg(target_arch = "wasm32")]
+fn bridged(html: &str) -> String {
+    let low = html.to_ascii_lowercase();
+    let end = |from: usize| low[from..].find('>').map(|i| from + i + 1);
+    let at = low.find("<head").filter(|i| !low[i + 5..].starts_with(|c: char| c.is_ascii_alphanumeric())).and_then(end).or_else(|| low.trim_start().starts_with("<!doctype").then(|| end(0)).flatten()).unwrap_or(0);
+    format!("{}{}{}", &html[..at], include_str!("../../recursion-web/src/bridge.html"), &html[at..])
 }
 
 impl Engine {
@@ -104,11 +133,26 @@ impl Engine {
             let pages = crate::mac::Pages::begin(tx, waker, !home.as_os_str().is_empty()).ok_or(std::io::ErrorKind::NotFound)?;
             return Ok(Engine { by: By::Here(pages), from });
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (tx, from) = channel();
+            let say = wasm_bindgen::closure::Closure::new(move |m: String| {
+                if let Ok(m) = serde_json::from_str(&m) {
+                    let _ = tx.send((m, vec![]));
+                    waker.wake();
+                }
+            });
+            sheets::begin(&say);
+            say.forget();
+            return Ok(Engine { by: By::Sheets, from });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let at = if light { light_program() } else { program() }.ok_or(std::io::ErrorKind::NotFound)?;
         let mut child = Command::new(at).args(Some(home.join("cpui-web")).filter(|_| !light && !home.as_os_str().is_empty())).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (mut stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
         let (to, lines) = channel::<String>();
-        std::thread::spawn(move || {
+        crate::sys::thread::spawn(move || {
             for l in lines {
                 if stdin.write_all(l.as_bytes()).is_err() {
                     return;
@@ -124,7 +168,7 @@ impl Engine {
             libc::fcntl(stdout.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20);
         }
         let (tx, from) = channel();
-        std::thread::spawn(move || {
+        crate::sys::thread::spawn(move || {
             let mut out = std::io::BufReader::with_capacity(1 << 20, stdout);
             let mut line = String::new();
             while out.read_line(&mut line).is_ok_and(|n| n > 0) {
@@ -140,6 +184,7 @@ impl Engine {
             waker.wake();
         });
         Ok(Engine { by: By::Program(child, to), from })
+        }
     }
 
     fn tell(&self, m: Value) {
@@ -147,6 +192,15 @@ impl Engine {
             By::Program(_, to) => drop(to.send(format!("{m}\n"))),
             #[cfg(all(target_os = "macos", not(test)))]
             By::Here(pages) => pages.tell(&m),
+            #[cfg(target_arch = "wasm32")]
+            By::Sheets => {
+                let mut m = m;
+                if m["t"] == "open" {
+                    m["html"] = bridged(m["html"].as_str().unwrap_or_default()).into();
+                    m["quote"] = tr!("引用回覆").into();
+                }
+                sheets::tell(&m.to_string());
+            }
         }
     }
 }
@@ -182,6 +236,8 @@ impl Engine {
             By::Program(child, _) => child.wait().ok()?.code(),
             #[cfg(all(target_os = "macos", not(test)))]
             By::Here(_) => None,
+            #[cfg(target_arch = "wasm32")]
+            By::Sheets => None,
         }
     }
 }
@@ -1619,7 +1675,7 @@ mod tests {
     /// A document's bridge is the app's own (DOC_BRIDGE), kept here as it is there.
     #[test]
     fn the_bridge_is_the_apps() {
-        let Ok(app) = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/Layout.tsx")) else { return };
+        let Ok(app) = crate::sys::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/Layout.tsx")) else { return };
         let theirs = app.split_once("const DOC_BRIDGE = `").unwrap().1.split_once("`;").unwrap().0;
         assert_eq!(include_str!("../../recursion-web/src/bridge.html").trim_end(), theirs.replace("\\\\", "\\"));
     }
@@ -1670,7 +1726,7 @@ mod tests {
             if f(&h.app) {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            crate::sys::thread::sleep(Duration::from_millis(5));
         }
         panic!("{what}: {:?}", h.app.web.pages.iter().map(|(k, p)| (k, p.id, &p.url, &p.failed, p.lacks, p.asleep, p.wide, p.size)).collect::<Vec<_>>());
     }
@@ -1696,14 +1752,14 @@ mod tests {
         const HERE: &str = "beside:d1";
         until(&mut h, "drawn", &|w| w.web.pages.get(HERE).is_some_and(|p| p.picture.is_some()));
         assert_eq!(sent(&h, "doc_get").len(), 1);
-        std::thread::sleep(Duration::from_millis(200));
+        crate::sys::thread::sleep(Duration::from_millis(200));
         // The panel has slid in.
         h.advance(Duration::from_millis(400));
         let at = h.only(Role::WebView).rect();
         let on = |x: f32, y: f32| (at.x + x, at.y + y);
         h.click_at(on(60.0, 75.0));
         until(&mut h, "the keyboard", &|w| w.web.pages[HERE].focused);
-        std::thread::sleep(Duration::from_millis(200));
+        crate::sys::thread::sleep(Duration::from_millis(200));
         h.type_text("a");
         h.type_text("注音");
         h.click_at(on(60.0, 115.0));
@@ -1715,7 +1771,7 @@ mod tests {
             on(r.x + 30.0, r.y + r.h + 4.0 + 5.0 + 28.0 + 14.0)
         });
         assert!(h.app.web.pages[HERE].options.is_none());
-        std::thread::sleep(Duration::from_millis(100));
+        crate::sys::thread::sleep(Duration::from_millis(100));
         h.click_at(on(60.0, 35.0));
         until(&mut h, "an answer", &|w| w.sent.borrow().iter().any(|m| m["t"] == "doc_action"));
         assert_eq!(sent(&h, "doc_action")[0], json!({ "t": "doc_action", "session": "s", "doc": "d1", "action": "reply", "data": "{\n  \"db\": \"a注音二二1\"\n}" }));
@@ -1731,7 +1787,7 @@ mod tests {
         h.click_at(on(30.0, 150.0));
         h.secondary_click_at(on(30.0, 150.0));
         until(&mut h, "words picked", &|w| w.web.pages[HERE].pick.is_some());
-        std::thread::sleep(Duration::from_millis(150));
+        crate::sys::thread::sleep(Duration::from_millis(150));
         h.advance(Duration::from_millis(300));
         h.advance(Duration::from_millis(300));
         look_at(&h, "web-doc");
@@ -1777,7 +1833,7 @@ mod tests {
             let mut got = h.shortcut(crate::view::shortcut(key)).clipboard;
             for _ in 0..60 {
                 got = got.or(h.frame().clipboard);
-                std::thread::sleep(Duration::from_millis(5));
+                crate::sys::thread::sleep(Duration::from_millis(5));
             }
             got
         }
@@ -1806,7 +1862,7 @@ mod tests {
         let rest = |h: &mut Harness<Window>| {
             for _ in 0..30 {
                 h.frame();
-                std::thread::sleep(Duration::from_millis(5));
+                crate::sys::thread::sleep(Duration::from_millis(5));
             }
         };
         // The panel has slid in.
@@ -1920,7 +1976,7 @@ mod tests {
         let Some(mut h) = window().filter(|_| kit()) else { return };
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let root = format!("http://{}/", server.local_addr().unwrap());
-        std::thread::spawn(move || {
+        crate::sys::thread::spawn(move || {
             for s in server.incoming() {
                 let Ok(mut s) = s else { return };
                 let mut line = String::new();
@@ -1946,7 +2002,7 @@ mod tests {
         let Some(mut h) = window().filter(|_| kit()) else { return };
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let root = format!("http://{}", server.local_addr().unwrap());
-        std::thread::spawn(move || {
+        crate::sys::thread::spawn(move || {
             for s in server.incoming() {
                 let Ok(mut s) = s else { return };
                 let mut line = String::new();
@@ -2010,7 +2066,7 @@ mod tests {
     fn site() -> String {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let root = format!("http://{}", server.local_addr().unwrap());
-        std::thread::spawn(move || {
+        crate::sys::thread::spawn(move || {
             for s in server.incoming() {
                 let Ok(mut s) = s else { return };
                 let mut line = String::new();
@@ -2036,8 +2092,8 @@ mod tests {
     /// WebKit's own processes, one to each page awake.
     fn alive(w: &Window) -> usize {
         let engine = w.web.engine.as_ref().map_or(0, |e| e.child().id());
-        let all = std::fs::read_to_string(format!("/proc/{engine}/task/{engine}/children")).unwrap_or_default();
-        all.split_whitespace().filter(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.starts_with("WebKitWeb"))).count()
+        let all = crate::sys::fs::read_to_string(format!("/proc/{engine}/task/{engine}/children")).unwrap_or_default();
+        all.split_whitespace().filter(|p| crate::sys::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.starts_with("WebKitWeb"))).count()
     }
 
     #[test]
@@ -2057,7 +2113,7 @@ mod tests {
         let at = h.only(Role::WebView).rect();
         h.click_at((at.x + 50.0, at.y + 20.0));
         until(&mut h, "the keyboard", &|w| w.web.pages["b0"].focused);
-        std::thread::sleep(Duration::from_millis(200));
+        crate::sys::thread::sleep(Duration::from_millis(200));
         h.type_text("寫一半");
         see(&mut h, 1);
         see(&mut h, 2);

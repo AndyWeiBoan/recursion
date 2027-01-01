@@ -149,7 +149,7 @@ impl Window {
             // With the sidebar away, here.
             if first && !self.prefs.side_open {
                 self.far_mark(ui, l);
-                all -= if self.far.is_some() { 120.0 } else { 0.0 };
+                all -= if self.far.is_some() && !crate::sys::WEB { 120.0 } else { 0.0 };
             }
             let Some(part) = part else {
                 ui.spacer();

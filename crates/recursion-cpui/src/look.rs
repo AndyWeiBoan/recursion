@@ -2,7 +2,7 @@
 
 use crate::themes::{Palette, FAMILIES, THEMES};
 use cpui::{Bitmap, Color, FontSpec, IconSource, IconStep, Response, Theme, Ui};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::sys::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
 pub struct Look {
@@ -296,6 +296,38 @@ pub fn tool_if(ui: &mut Ui<'_>, icon: Icon, tip: &str, on: bool, can: bool) -> R
 /// The app's font is there, whose words sit a point low in their line.
 pub static LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// The fonts the page came with, those for most words first.
+    pub static FONTS: std::cell::RefCell<Vec<&'static [u8]>> = const { std::cell::RefCell::new(vec![]) };
+    static REPAINT: std::cell::RefCell<Option<cpui::Waker>> = const { std::cell::RefCell::new(None) };
+    static CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The remaining CJK glyphs arrive after the first frame. FontSpec owns a
+/// static reference, so keep only one copy for the lifetime of this page.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn more_font(bytes: Vec<u8>) {
+    FONTS.with_borrow_mut(|all| {
+        if all.len() == 3 {
+            all.push(Box::leak(bytes.into_boxed_slice()));
+            CHANGED.set(true);
+            REPAINT.with_borrow(|w| {
+                if let Some(w) = w { w.wake(); }
+            });
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn refresh_fonts(ui: &mut Ui<'_>, own: &str, mono: &str) {
+    REPAINT.with_borrow_mut(|w| { w.get_or_insert_with(|| ui.waker()); });
+    if CHANGED.replace(false) {
+        ui.set_fonts(fonts(own, mono));
+    }
+}
+
 /// What the window writes in: the fonts chosen first, then the app's, then the system's for what
 /// those lack (ui/src/appearance.ts). Pictures of whiteboards are written in the same.
 pub fn fonts(own: &str, mono: &str) -> cpui::FontSet {
@@ -313,6 +345,18 @@ pub fn fonts(own: &str, mono: &str) -> cpui::FontSet {
             set.mono.insert(0, FontSpec::Name(f.into()));
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    FONTS.with_borrow(|all| {
+        // build-web.sh supplies the fixed-width Latin face first, then
+        // proportional text, emoji and (once downloaded) the rest of CJK.
+        if let Some((fixed, text)) = all.split_first() {
+            set.mono.insert(0, FontSpec::Bytes(fixed));
+            for b in text {
+                set.ui.push(FontSpec::Bytes(b));
+                set.mono.push(FontSpec::Bytes(b));
+            }
+        }
+    });
     crate::term::fonts(&mut set, mono);
     *crate::board::FONTS.lock().unwrap() = set.clone();
     set
@@ -368,13 +412,22 @@ pub fn date(ms: u64) -> (i32, i32, i32, i32) {
 pub fn zone() -> i64 {
     local(now()).tm_gmtoff as i64 / 60
 }
-#[cfg(not(unix))]
+#[cfg(target_arch = "wasm32")]
+pub fn zone() -> i64 {
+    -js_sys::Date::new_0().get_timezone_offset() as i64
+}
+#[cfg(target_arch = "wasm32")]
+pub fn date(ms: u64) -> (i32, i32, i32, i32) {
+    let d = js_sys::Date::new(&(ms as f64).into());
+    (d.get_month() as i32 + 1, d.get_date() as i32, d.get_hours() as i32, d.get_minutes() as i32)
+}
+#[cfg(not(any(unix, target_arch = "wasm32")))]
 pub fn zone() -> i64 {
     0
 }
 
 /// UTC, from the days since 1970 (Howard Hinnant's `civil_from_days`).
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_arch = "wasm32")))]
 pub fn date(ms: u64) -> (i32, i32, i32, i32) {
     let z = (ms / 86_400_000) as i64 + 719_468;
     let doe = z.rem_euclid(146_097);
@@ -403,14 +456,9 @@ pub fn today() -> i64 {
 }
 
 /// A time of day here, of milliseconds since 1970.
-#[cfg(unix)]
 pub fn clock(ms: u64) -> String {
     let (_, _, h, m) = date(ms);
     format!("{h:02}:{m:02}")
-}
-#[cfg(not(unix))]
-pub fn clock(ms: u64) -> String {
-    format!("{:02}:{:02} UTC", ms / 3_600_000 % 24, ms / 60_000 % 60)
 }
 
 pub fn ago(ms: u64) -> String {

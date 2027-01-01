@@ -65,6 +65,8 @@ pub fn system() -> &'static str {
                 wanted.extend(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().trim_matches(['"', ',', '(', ')']).to_string()));
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        wanted.extend(web_sys::window().into_iter().flat_map(|w| w.navigator().languages().iter().collect::<Vec<_>>()).filter_map(|l| l.as_string()));
         wanted.extend(["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).filter(|v| v != "C" && v != "POSIX"));
         pick(wanted.iter().map(String::as_str))
     })

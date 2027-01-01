@@ -15,7 +15,7 @@ fn main() {
     for (name, a) in [("FEED", "\"endpoints\": ["), ("KEY", "\"pubkey\": \"")] {
         let var = format!("RECURSION_TRIAL_{name}");
         println!("cargo::rerun-if-env-changed={var}");
-        let v = std::env::var(&var).unwrap_or_else(|_| between("src-tauri/tauri.conf.json", a, if name == "KEY" { "\"" } else { "]" }).trim_matches(['"', ' ', '\n']).to_string());
+        let v = std::env::var(&var).unwrap_or_else(|_| between("packaging/updates.json", a, if name == "KEY" { "\"" } else { "]" }).trim_matches(['"', ' ', '\n']).to_string());
         println!("cargo::rustc-env={name}={v}");
     }
     println!("cargo::rustc-env=TRIAL={}", std::env::var("RECURSION_TRIAL_FEED").is_ok());

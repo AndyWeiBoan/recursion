@@ -15,7 +15,7 @@ use cpui::{Color, Key, Sizing, Ui};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 /// How often what is on screen is asked for again.
 const EVERY: Duration = Duration::from_secs(2);

@@ -2,11 +2,8 @@ node_modules/
 dist/
 target/
 target-*/
-src-tauri/target/
-src-tauri/gen/
 .DS_Store
 *.log
 .env
 /dist/
-/src-tauri/binaries/
 /.recursion/runs/

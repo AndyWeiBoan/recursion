@@ -579,16 +579,29 @@ impl Window {
         if (room > 5 || self.formats) && tool(ui, icons::FORMAT, tr!("格式"), self.formats).clicked() {
             self.formats = !self.formats;
         }
-        if room > 0 && tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false).clicked() {
-            if self.far.is_some() {
-                self.pick(ui, crate::browse::For::Files(panel.into()));
-            } else {
-                ui.show_file_dialog(("files", panel), FileDialog::open_files().title(tr!("選擇檔案")));
+        if room > 0 {
+            let clip = tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false);
+            if crate::sys::WEB {
+                // The one with the browser may not be the one the daemon is on.
+                let host = self.far.clone().unwrap_or_default();
+                ui.dropdown_menu(&clip).children(|ui| {
+                    if ui.menu_item(tr!("這台裝置的檔案")).icon(icons::ATTACH).clicked() {
+                        ui.show_file_dialog(("files", panel), FileDialog::open_files());
+                    }
+                    if ui.menu_item(tr!("{host} 上的檔案")).icon(icons::FOLDER).clicked() {
+                        self.pick(ui, crate::browse::For::Files(panel.into()));
+                    }
+                });
+            } else if clip.clicked() {
+                if self.far.is_some() {
+                    self.pick(ui, crate::browse::For::Files(panel.into()));
+                } else {
+                    ui.show_file_dialog(("files", panel), FileDialog::open_files().title(tr!("選擇檔案")));
+                }
             }
         }
-        if let Some(paths) = ui.file_dialog_result(("files", panel)) {
-            let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
+        if let Some(files) = ui.file_dialog_result(("files", panel)).map(|p| p.to_vec()).filter(|p| !p.is_empty()) {
+            self.take_files(ui, panel, files);
         }
         if room > 4 && tool(ui, icons::POLL, tr!("發起投票：每個 agent 選一個並附理由"), false).clicked() {
             self.acts.push(Act::PollForm);

@@ -1,0 +1,139 @@
+--- a/src/app/runner.rs	2027-01-01 13:38:32.063725557 +0800
++++ b/src/app/runner.rs	2027-01-01 13:38:32.077171371 +0800
+@@ -100,6 +100,13 @@
+                 let _ = wake.send_event(Event::Redraw);
+             });
+         }
++        #[cfg(target_arch = "wasm32")]
++        {
++            let wake = proxy.clone();
++            platform::web::set_wake(move || {
++                let _ = wake.send_event(Event::Wake);
++            });
++        }
+         let shared = Shared {
+             proxy,
+             trace: std::env::var_os("CPUI_TRACE").is_some(),
+@@ -690,6 +697,12 @@
+         let trace = self.shared.trace;
+         match event {
+             Event::Wake => {
++                #[cfg(target_arch = "wasm32")]
++                for ime in platform::web::take_imes() {
++                    if let Some(id) = self.views.first().and_then(|v| v.window().map(|w| w.id())) {
++                        self.window_event(event_loop, id, WindowEvent::Ime(ime));
++                    }
++                }
+                 self.update(event_loop, false);
+                 self.redraw_all();
+             }
+--- a/src/app/view.rs	2027-01-01 13:38:32.063789266 +0800
++++ b/src/app/view.rs	2027-01-01 13:38:32.077210621 +0800
+@@ -1458,6 +1458,8 @@
+                 // `Focused(false)` and no `true` after it: ask the window instead.
+                 #[cfg(target_os = "macos")]
+                 let focused = self.window().map_or(focused, |window| window.has_focus());
++                #[cfg(target_arch = "wasm32")]
++                let focused = focused || platform::web::field_held();
+                 self.attention.focus(focused);
+                 // Screens may have changed unannounced, as on Wayland, while it was in the back.
+                 self.ctx.monitors.take();
+--- a/src/platform/field.js	1970-01-01 08:00:00.000000000 +0800
++++ b/src/platform/field.js	2027-01-01 13:38:32.080356729 +0800
+@@ -0,0 +1,30 @@
++// A hidden text field over the caret: what input methods, touch keyboards and paste write into.
++let el, canvas, tell, on = false;
++function make() {
++  el = document.createElement('textarea');
++  el.id = 'cpui-field';
++  el.setAttribute('autocapitalize', 'off'); el.setAttribute('autocomplete', 'off'); el.spellcheck = false;
++  el.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:20px;padding:0;border:0;outline:0;resize:none;opacity:0;font-size:16px;z-index:1;pointer-events:none';
++  document.body.append(el);
++  let composing = false;
++  for (const t of ['keydown', 'keyup']) el.addEventListener(t, (e) => {
++    if (composing || e.isComposing || e.keyCode === 229) return;
++    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') return;
++    canvas.dispatchEvent(new KeyboardEvent(t, e));
++    e.preventDefault();
++  });
++  el.addEventListener('compositionstart', () => { composing = true; });
++  el.addEventListener('compositionupdate', (e) => tell(0, e.data || ''));
++  el.addEventListener('compositionend', (e) => { composing = false; el.value = ''; tell(0, ''); if (e.data) tell(1, e.data); });
++  el.addEventListener('input', (e) => { if (composing || e.isComposing) return; const v = el.value; el.value = ''; if (v) tell(1, v); });
++}
++export function field(c, want, x, y, w, h, f) {
++  canvas = c; tell = f;
++  if (!el) make();
++  const r = c.getBoundingClientRect();
++  el.style.left = r.left + x + 'px'; el.style.top = r.top + y + 'px'; el.style.height = Math.max(h, 1) + 'px';
++  if (want && document.activeElement !== el && document.activeElement?.tagName !== 'IFRAME') el.focus({ preventScroll: true });
++  if (!want && on) c.focus({ preventScroll: true });
++  on = want;
++}
++export function held() { return !!el && document.activeElement === el; }
+--- a/src/platform/web.rs	2027-01-01 13:38:32.067991799 +0800
++++ b/src/platform/web.rs	2027-01-01 13:38:32.080039768 +0800
+@@ -111,3 +111,41 @@
+     );
+     frames.push(&entry);
+ }
++
++#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/platform/field.js")]
++extern "C" {
++    fn field(canvas: &HtmlCanvasElement, want: bool, x: f32, y: f32, w: f32, h: f32, tell: &Closure<dyn FnMut(u32, String)>);
++    fn held() -> bool;
++}
++
++thread_local! {
++    static IMES: RefCell<Vec<winit::event::Ime>> = const { RefCell::new(Vec::new()) };
++    static WAKE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
++    static TELL: Closure<dyn FnMut(u32, String)> = Closure::new(|kind, text: String| {
++        IMES.with_borrow_mut(|list| list.push(match kind {
++            0 => { let n = text.len(); winit::event::Ime::Preedit(text, Some((n, n))) }
++            _ => winit::event::Ime::Commit(text),
++        }));
++        WAKE.with_borrow(|wake| if let Some(wake) = wake { wake() });
++    });
++}
++
++pub(crate) fn set_wake(wake: impl Fn() + 'static) {
++    WAKE.set(Some(Box::new(wake)));
++}
++
++pub(crate) fn take_imes() -> Vec<winit::event::Ime> {
++    IMES.take()
++}
++
++/// The hidden field has the focus: the canvas lost it to its own.
++pub(crate) fn field_held() -> bool {
++    held()
++}
++
++pub(crate) fn sync_field(window: &winit::window::Window, focused: bool, area: Option<crate::Rect>) {
++    use winit::platform::web::WindowExtWebSys;
++    let Some(canvas) = window.canvas() else { return };
++    let a = area.unwrap_or(crate::Rect::new(0.0, 0.0, 1.0, 20.0));
++    TELL.with(|tell| field(&canvas, focused, a.x, a.y, a.w, a.h, tell));
++}
+--- a/src/platform.rs	2027-01-01 13:38:32.072092873 +0800
++++ b/src/platform.rs	2027-01-01 13:39:35.375273905 +0800
+@@ -986,6 +986,11 @@
+     area: Option<Rect>,
+     switched: bool,
+ ) -> bool {
++    #[cfg(target_arch = "wasm32")]
++    {
++        web::sync_field(window, focused, area);
++        true
++    }
+     #[cfg(target_os = "ios")]
+     {
+         apple::focus_text_field(window, focused, area, switched);
+@@ -1000,6 +1005,7 @@
+         linux::ime_sync(window, focused, area, switched)
+     }
+     #[cfg(not(any(
++        target_arch = "wasm32",
+         target_os = "ios",
+         target_os = "android",
+         all(unix, not(any(target_vendor = "apple", target_os = "android")))

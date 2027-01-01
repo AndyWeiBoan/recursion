@@ -1,5 +1,5 @@
 // Dictation into the chat box (the 🎙 in its toolbar): the desktop app records and turns the speech
-// into text offline (src-tauri/src/voice.rs, tools/recursion-stt). One recording at a time, for
+// into text offline (tools/recursion-stt). One recording at a time, for
 // the chat it was started in: the text goes into that chat's draft, even if another is open by
 // then, and is never sent by itself.
 import { useSyncExternalStore } from "react";

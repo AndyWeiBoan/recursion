@@ -12,7 +12,7 @@ use cpui::{Color, Key, Sizing, Ui};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 const ROW: f32 = 44.0;
 const STEP: f32 = 32.0;

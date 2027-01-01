@@ -12,7 +12,7 @@ import { Icon } from "./icons";
 import { PickTabs, layered, type Overrides } from "./PickList";
 import { PERM_MODES, type Member, type PermMode } from "./types";
 import { Avatar, Modal, isRunning } from "./WorkspaceView";
-import { useRoles } from "./workflowStore";
+import { useRoles } from "./rolesStore";
 import { openSettingsWindow } from "./SettingsWindow";
 
 /** `part`: its settings (who it is, how it works) or its extensions (files, MCP, Skills, Rules). */

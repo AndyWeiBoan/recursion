@@ -662,19 +662,18 @@ button.welcome-to { color: inherit; font: inherit; }
   background: var(--field); border: 1px solid var(--field-focus); border-radius: 7px; color: var(--fg); padding: 2px 8px; }
 :root[data-look="claude"] .br-bar input, :root[data-look="claude"] .acct-add input, :root[data-look="claude"] .poll-form input, :root[data-look="claude"] .poll-form textarea,
 :root[data-look="claude"] .fp input, :root[data-look="claude"] .mcp-form input, :root[data-look="claude"] .mcp-form textarea, :root[data-look="claude"] .tc-form .tc-part,
-:root[data-look="claude"] .agent-form textarea, :root[data-look="claude"] .repos-add input, :root[data-look="claude"] .wf-taskline select, :root[data-look="claude"] .wf-who-pop > input,
+:root[data-look="claude"] .agent-form textarea, :root[data-look="claude"] .repos-add input, :root[data-look="claude"] .wf-who-pop > input,
 :root[data-look="claude"] .td-search, :root[data-look="claude"] .td-compose, :root[data-look="claude"] .picks-search, :root[data-look="claude"] .input-wrap, :root[data-look="claude"] .select-wrap {
   background: var(--field); border-color: var(--field-line); }
 :root[data-look="claude"] .br-bar input:focus, :root[data-look="claude"] .acct-add input:focus, :root[data-look="claude"] .poll-form input:focus, :root[data-look="claude"] .poll-form textarea:focus,
 :root[data-look="claude"] .fp input:focus, :root[data-look="claude"] .mcp-form input:focus, :root[data-look="claude"] .mcp-form textarea:focus, :root[data-look="claude"] .tc-form .tc-part:focus,
-:root[data-look="claude"] .agent-form textarea:focus, :root[data-look="claude"] .repos-add input:focus, :root[data-look="claude"] .wf-taskline select:focus-visible, :root[data-look="claude"] .wf-who-pop > input:focus,
+:root[data-look="claude"] .agent-form textarea:focus, :root[data-look="claude"] .repos-add input:focus, :root[data-look="claude"] .wf-who-pop > input:focus,
 :root[data-look="claude"] .td-search:focus-within, :root[data-look="claude"] .td-compose:focus-within, :root[data-look="claude"] .picks-search:focus-within,
 :root[data-look="claude"] .input-wrap:focus-within, :root[data-look="claude"] .select-wrap:focus-within, :root[data-look="claude"] .cmp-box:focus-within {
   border-color: var(--field-focus); box-shadow: none; outline: none; }
 /* Any other field the app has: no orange focus ring either. */
 :root[data-look="claude"] input:focus-visible, :root[data-look="claude"] textarea:focus-visible, :root[data-look="claude"] select:focus-visible { outline: none; }
 :root[data-look="claude"] ::selection { background: color-mix(in srgb, var(--fg) 24%, transparent); }
-:root[data-look="claude"] .debate-fold:focus-visible { outline-color: var(--field-focus); }
 :root[data-look="claude"] .modal .input-wrap, :root[data-look="claude"] .modal .select-wrap, :root[data-look="claude"] .modal textarea, :root[data-look="claude"] .modal .path-field,
 :root[data-look="claude"] .dlg-text, :root[data-look="claude"] .dlg-ext .picks-search { background: var(--field); border: 1px solid var(--field-line); }
 :root[data-look="claude"] .modal .input-wrap:focus-within, :root[data-look="claude"] .modal .select-wrap:focus-within, :root[data-look="claude"] .modal textarea:focus, :root[data-look="claude"] .dlg-text:focus { border-color: var(--field-focus); box-shadow: none; }

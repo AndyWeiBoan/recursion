@@ -121,8 +121,68 @@ pub fn media_type(path: &Path) -> &'static str {
         Some("flac") => "audio/flac",
         Some("wav") => "audio/wav",
         Some("ogg" | "oga" | "opus") => "audio/ogg",
+        // Read in a browser's tab; a page (HTML) never is, it would run as the daemon's own.
+        Some("txt" | "md" | "log" | "csv" | "json") => "text/plain; charset=utf-8",
+        Some("pdf") => "application/pdf",
         _ => "application/octet-stream",
     }
+}
+
+/// Content-Disposition for a file to be downloaded by its own name, whatever is in it.
+pub fn attachment(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let said: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("attachment; filename*=UTF-8''{said}")
+}
+
+/// The most a file sent from a browser holds (`MOST` in the window's page.rs).
+pub const MAX_UPLOAD: u64 = 200 * 1024 * 1024;
+
+/// The name a file sent from elsewhere is kept by: never a path, hidden, or one that reads as another
+/// than it is, and no longer than a file system takes.
+pub fn kept_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let clean: String = last.chars().filter(|c| !turns(*c)).map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '-' } else { c }).collect();
+    let clean = clean.trim().trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
+    if clean.is_empty() {
+        return "file".into();
+    }
+    // What it ends in says what it is: that stays.
+    let (stem, end) = clean.rsplit_once('.').filter(|(s, e)| !s.is_empty() && e.len() <= 16).map_or((clean, String::new()), |(s, e)| (s, format!(".{e}")));
+    let mut cut = stem.len().min(200 - end.len());
+    while !stem.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{end}", &stem[..cut])
+}
+
+/// Keeps what comes as a file in a folder of its own under `dir`, by its name made safe. None: it is
+/// larger than `most`; then, and when it breaks off, nothing is left of it.
+pub async fn keep<B: AsRef<[u8]>, E: std::fmt::Display>(dir: &Path, name: &str, mut from: impl futures_util::Stream<Item = Result<B, E>> + Unpin, most: u64) -> Result<Option<PathBuf>, String> {
+    use futures_util::StreamExt;
+    use std::io::Write;
+    let own = dir.join(crate::model::new_id());
+    std::fs::create_dir_all(&own).map_err(|e| e.to_string())?;
+    let to = own.join(kept_name(name));
+    let all = async {
+        let mut f = std::fs::File::create_new(&to).map_err(|e| e.to_string())?;
+        let mut had = 0;
+        while let Some(b) = from.next().await {
+            let b = b.map_err(|e| e.to_string())?;
+            had += b.as_ref().len() as u64;
+            if had > most {
+                return Ok(false);
+            }
+            f.write_all(b.as_ref()).map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(true)
+    }
+    .await;
+    if !matches!(all, Ok(true)) {
+        let _ = std::fs::remove_dir_all(&own);
+    }
+    Ok(all?.then_some(to))
 }
 
 /// A Range header (`bytes=a-b`, `bytes=a-`, `bytes=-n`) as the first and last byte of a file of
@@ -224,6 +284,34 @@ pub fn read(path: Option<PathBuf>) -> Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_sent_here_keeps_only_a_name() {
+        for (said, kept) in [
+            ("報告 1.pdf", "報告 1.pdf"), ("../../etc/passwd", "passwd"), ("..\\..\\a.txt", "a.txt"), ("/abs/b.txt", "b.txt"), ("..", "file"), ("", "file"), ("x/", "file"),
+            (".bashrc", "bashrc"), (". .ssh", "ssh"), ("a\0b\n.txt", "a-b-.txt"), ("photo\u{202e}gnp.exe", "photognp.exe"), ("a:b?.md", "a-b-.md"),
+        ] {
+            assert_eq!(kept_name(said), kept, "{said:?}");
+        }
+        let long = kept_name(&format!("{}.tar", "長".repeat(300)));
+        assert!(long.len() <= 200 && long.ends_with("長.tar"));
+        assert_eq!(attachment(Path::new("/x/報 a\".txt")), "attachment; filename*=UTF-8''%E5%A0%B1%20a%22.txt");
+    }
+
+    #[tokio::test]
+    async fn a_file_sent_here_stays_in_its_folder_and_within_its_size() {
+        let dir = std::env::temp_dir().join(format!("rq-sent-{}", crate::model::new_id()));
+        let parts = |all: &[&str]| futures_util::stream::iter(all.iter().map(|s| Ok::<_, String>(s.as_bytes().to_vec())).collect::<Vec<_>>());
+        let a = keep(&dir, "../../a.txt", parts(&["ab", "cd"]), 4).await.unwrap().unwrap();
+        let b = keep(&dir, "a.txt", parts(&[]), 4).await.unwrap().unwrap();
+        assert!(a.starts_with(&dir) && a.ends_with("a.txt") && a != b, "two of a name stand apart");
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap().len()), (b"abcd".to_vec(), 0));
+        assert_eq!(keep(&dir, "big", parts(&["abc", "de"]), 4).await, Ok(None));
+        let broken = futures_util::stream::iter([Ok(b"ab".to_vec()), Err("cut off".to_string())]);
+        assert_eq!(keep(&dir, "broken", broken, 4).await, Err("cut off".into()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing is left of those");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_list_of_home_leaves_out_what_the_system_asks_about() {

@@ -1,6 +1,6 @@
 // Settings → 遠端主機: other computers' Recursion over SSH. Each host is tested (SSH gets in,
 // Recursion is installed, its daemon runs) and opened in a window of its own; the app does the
-// SSH (src-tauri/src/remote.rs), so this page is the desktop app's only.
+// SSH, so this page is the desktop app's only.
 import { useEffect, useState } from "react";
 import { t } from "./i18n";
 import { Icon } from "./icons";

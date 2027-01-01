@@ -160,6 +160,30 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install the browser window's wasm-bindgen CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '/^name = "wasm-bindgen"$/{getline; print $3; exit}' crates/recursion-cpui/Cargo.lock | tr -d '"')
+          # SHA-256 digests from the upstream release, pinned to the lockfile version. On Linux those of
+          # musl: the other needs a newer glibc than Ubuntu 22.04 has.
+          case "$version-${{ matrix.name }}" in
+            0.2.130-macos-arm64) target=aarch64-apple-darwin; sum=b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444 ;;
+            0.2.130-linux-arm64) target=aarch64-unknown-linux-musl; sum=99ffc93ce80081b91632e2b539b782821a8f3439ab0fddc645287462b2f55d3d ;;
+            0.2.130-linux-x86_64) target=x86_64-unknown-linux-musl; sum=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f ;;
+            *) echo "Missing checksum for wasm-bindgen $version on ${{ matrix.name }}"; exit 1 ;;
+          esac
+          name=wasm-bindgen-$version-$target
+          dir=$(mktemp -d "$RUNNER_TEMP/wasm.XXXXXXXX")
+          cd "$dir"
+          curl --retry 3 -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" -o cli.tar.gz
+          actual=$( (sha256sum cli.tar.gz 2>/dev/null || shasum -a 256 cli.tar.gz) | cut -d' ' -f1)
+          [ "$actual" = "$sum" ] || { echo "Bad checksum for $name"; exit 1; }
+          tar xzf cli.tar.gz "$name/wasm-bindgen"
+          "$dir/$name/wasm-bindgen" --version
+          echo "$dir/$name" >> "$GITHUB_PATH"
       # Sending it from the Mac took 6 minutes each time; our own machines have theirs.
       - uses: Swatinem/rust-cache@v2
         if: ${{ !matrix.kept }}
@@ -172,7 +196,6 @@ jobs:
             crates/recursion-web -> target
             crates/recursion-updater -> target
             tools/recursion-pack -> target
-            tools/recursion-rules -> target
             tools/recursion-stt -> target
       - run: pnpm install --frozen-lockfile
       - name: Version
@@ -218,7 +241,7 @@ jobs:
       - name: Collect
         shell: bash
         run: |
-          programs="recursion-cpui recursion-doc recursion-updater recursiond recursion-agent recursion-rules recursion-stt"
+          programs="recursion-cpui recursion-doc recursion-updater recursiond recursion-agent recursion-stt"
           mkdir out
           cd target/release/bundle
           if [ -d macos ]; then
@@ -312,7 +335,7 @@ jobs:
           cargo metadata --format-version 1 >/dev/null
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock package.json src-tauri/tauri.conf.json
+          git add Cargo.toml Cargo.lock package.json
           git commit -m "Release $v"
           # main may have moved while this built: the bump goes on top.
           git pull --rebase origin main

@@ -305,16 +305,12 @@ pub struct NewTask {
     pub knowledge: Vec<String>,
     pub outputs: Vec<String>,
     pub detach: bool,
-    /// From a workflow: a script step's, and where the run goes from it.
-    pub script: Option<crate::workflows::Script>,
-    pub var: String,
-    pub file: String,
+    /// Where the run goes from it.
     pub branches: Vec<crate::workflows::Branch>,
-    /// From a workflow: who it goes to, its tie to the step before, its checks.
+    /// Who it goes to, its tie to the step before.
     pub assign: crate::workspace::Assign,
     pub rel: crate::workspace::Rel,
     pub rel_to: Option<usize>,
-    pub checks: Vec<crate::workflows::Check>,
     pub retries: Option<u32>,
     pub gate: bool,
     pub timeout_m: Option<u32>,
@@ -439,9 +435,9 @@ impl Hub {
                         backs: 0,
                         rounds: vec![],
                         hits: vec![0; n.branches.len()],
-                        script: n.script.clone(),
-                        var: n.var.clone(),
-                        file: n.file.clone(),
+                        script: None,
+                        var: String::new(),
+                        file: String::new(),
                         branches: n.branches.clone(),
                         skipped: String::new(),
                         queue: String::new(),
@@ -461,7 +457,7 @@ impl Hub {
                         attempts: 0,
                         retries: n.retries,
                         wait: String::new(),
-                        checks: n.checks.clone(),
+                        checks: vec![],
                         gate: n.gate,
                         timeout_m: n.timeout_m,
                         ver: n.ver,
@@ -1127,7 +1123,6 @@ impl Hub {
                     return Err(if done { "Say what came of it in `result`: what you made or found, and where it is." } else { "Say why in `reason`." }.into());
                 }
                 let msg = self.msg_now(panel, member);
-                let mut checking = false;
                 let mut gated: Option<(String, String, String)> = None;
                 let mut branched: Option<(String, String, String, Went)> = None;
                 let lb = self.with_list(panel, &list, |l| {
@@ -1184,17 +1179,10 @@ impl Hub {
                             return Ok(lb);
                         }
                     }
-                    // It has checks (from its workflow), or rules to judge where the run goes: done
-                    // once they pass, then on by the rule that holds (agents/auto.rs).
-                    if done && (!t.checks.is_empty() || t.branches.iter().any(|b| matches!(b.when, crate::workflows::Cond::Rule { .. }))) {
-                        t.result = text.clone();
-                        event(t, member, "check", msg);
-                        checking = true;
-                        return Ok(lb);
-                    }
                     t.worker = None;
-                    // A gate: done by its agent, it waits for the human to pass it.
-                    if done && t.gate {
+                    // A gate: done by its agent, it waits for the human to pass it. So does one with the
+                    // checks or rules of a workflow's old run, which nothing runs now.
+                    if done && (t.gate || !t.checks.is_empty() || t.branches.iter().any(|b| matches!(b.when, crate::workflows::Cond::Rule { .. }))) {
                         t.state = TaskState::Waiting;
                         t.done_by = Some(member.to_string());
                         t.result = text.clone();
@@ -1244,9 +1232,6 @@ impl Hub {
                 } else if let Some((id, plan, task)) = gated {
                     self.run_line(panel, &id, Some(task.clone()), crate::tr!("auto.gate", plan = plan, task = task));
                     format!("{lb} done: the human looks it over before the plan goes on. Nothing more to do on it unless it comes back to you.")
-                } else if checking {
-                    self.kick(panel);
-                    format!("{lb}: checking it now. You'll be told if a check doesn't pass; then fix it and task_done again.")
                 } else if fail {
                     format!("{lb} failed. The plan stops here until it is done after all or someone lets it go.")
                 } else {

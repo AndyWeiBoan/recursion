@@ -15,11 +15,12 @@ fn main() {
     }
     out += "];\n";
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("locales.rs"), out).unwrap();
-    ui();
+    ui("dist", "UI_FILES", "ui.rs", false);
+    ui("target/web", "WINDOW_FILES", "window.rs", true);
 }
 
-fn ui() {
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist");
+fn ui(folder: &str, name: &str, file: &str, gzip: bool) {
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(folder);
     println!("cargo:rerun-if-changed={}", dist.display());
     println!("cargo:rerun-if-changed={}", dist.join("index.html").display());
     let mut files = Vec::new();
@@ -27,13 +28,24 @@ fn ui() {
         walk(&dist, &mut files);
     }
     files.sort();
-    let mut out = String::from("pub const UI_FILES: &[(&str, &[u8])] = &[\n");
-    for p in &files {
+    let dest = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let mut out = format!("pub const {name}: &[(&str, &[u8])] = &[\n");
+    for (i, p) in files.iter().enumerate() {
         let rel = p.strip_prefix(&dist).unwrap().to_string_lossy().replace('\\', "/");
-        out += &format!("    ({rel:?}, include_bytes!({:?})),\n", p.canonicalize().unwrap());
+        let asset = if gzip {
+            use flate2::{write::GzEncoder, Compression};
+            let path = dest.join(format!("window-{i}.gz"));
+            let mut encoder = GzEncoder::new(fs::File::create(&path).unwrap(), Compression::best());
+            std::io::copy(&mut fs::File::open(p).unwrap(), &mut encoder).unwrap();
+            encoder.finish().unwrap();
+            path
+        } else {
+            p.canonicalize().unwrap()
+        };
+        out += &format!("    ({rel:?}, include_bytes!({asset:?})),\n");
     }
     out += "];\n";
-    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("ui.rs"), out).unwrap();
+    fs::write(dest.join(file), out).unwrap();
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {

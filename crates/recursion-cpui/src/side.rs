@@ -212,7 +212,7 @@ impl Window {
         let l = look(ui);
         ui.column().fill().bg(l.side).children(|ui| {
             self.side_top(ui, l);
-            if self.far.is_some() {
+            if self.far.is_some() && !crate::sys::WEB {
                 ui.row().w_fill().px(10).pb(6).children(|ui| self.far_mark(ui, l));
             }
             ui.column().w_fill().px(8).children(|ui| {
@@ -483,7 +483,7 @@ impl Window {
             let open = self.prefs.usage;
             ui.fold("usage", open, crate::look::slide(), |ui| {
             // "3 分鐘前" goes on.
-            ui.request_repaint_after(std::time::Duration::from_secs(30));
+            ui.request_repaint_after(crate::sys::time::Duration::from_secs(30));
             let tall = ui.window_size().1 * 0.36;
             ui.scroll().w_fill().max_h(tall).children(|ui| {
                 for (i, a) in all.iter().enumerate() {
@@ -601,7 +601,7 @@ impl Window {
                                     } else if !m.idle() && m.busy_at > 0 {
                                         let ms = crate::look::now().saturating_sub(m.busy_at);
                                         ui.text(crate::chat::took(ms / 1000 * 1000)).text_size(11).text_color(l.dim2);
-                                        ui.request_repaint_after(std::time::Duration::from_millis(1000 - ms % 1000));
+                                        ui.request_repaint_after(crate::sys::time::Duration::from_millis(1000 - ms % 1000));
                                     } else if m.idle() && m.replied_at > 0 {
                                         ui.text(ago(m.replied_at)).text_size(11).text_color(l.dim2);
                                     }

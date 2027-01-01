@@ -12,7 +12,7 @@ use cpui::{Color, Ui};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
+use crate::sys::time::Duration;
 
 /// Whose recaps the view reads: a chat's own, or, from Knowledge, those of any project.
 #[derive(Debug, Clone, PartialEq)]

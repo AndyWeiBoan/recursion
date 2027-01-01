@@ -28,6 +28,8 @@ mod look;
 mod mac;
 mod markdown;
 mod openui;
+#[cfg(target_arch = "wasm32")]
+mod page;
 mod plan;
 mod quote;
 mod syntax;
@@ -39,6 +41,7 @@ mod recaps;
 mod remote;
 mod settings;
 mod side;
+mod sys;
 mod split;
 mod term;
 mod themes;
@@ -55,7 +58,7 @@ use cpui::Options;
 use std::path::PathBuf;
 
 /// Whether nothing draws a title bar over the window here, so that it draws its own lights: a tiling
-/// compositor on Linux (bare_window in src-tauri/src/lib.rs).
+/// compositor on Linux.
 pub fn bare() -> bool {
     const TILING: [&str; 10] = ["niri", "hyprland", "sway", "river", "i3", "qtile", "dwl", "bspwm", "xmonad", "awesome"];
     cfg!(target_os = "linux")
@@ -65,6 +68,25 @@ pub fn bare() -> bool {
             .any(|v| v.to_lowercase().split(':').any(|d| TILING.contains(&d)))
 }
 
+/// In a browser's page: web/index.html begins it with the fonts, which a page can't look up.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn begin(fonts: Vec<js_sys::Uint8Array>) {
+    let host = remote::page();
+    let mut window = view::Window::new(sys::HOME.into(), false);
+    window.far = Some(host);
+    look::FONTS.with(|f| f.replace(fonts.iter().map(|b| &*Box::leak(b.to_vec().into_boxed_slice())).collect()));
+    let [light, dark] = look::pair(look::chosen(Some(&window.prefs.theme)));
+    let options = Options::new("Recursion").themes(look::theme(light), look::theme(dark)).fonts(look::fonts(&window.prefs.font, &window.prefs.mono));
+    if let Err(e) = cpui::run(options, window) {
+        web_sys::console::error_1(&e.to_string().into());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     // An AppImage stays mounted while anyone has the pipe it was begun with: not the daemon and the
     // window begun from here, which outlive it.

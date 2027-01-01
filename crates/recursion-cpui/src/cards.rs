@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 /// Between a chat's panel and the agent whose card it is.
-const OF: char = '\u{1f}';
+pub const OF: char = '\u{1f}';
 /// How wide a card gets, alone and beside others; the least it is read well at; between two; beside
 /// the first and the last.
 const ALONE: f32 = 760.0;
@@ -1043,10 +1043,10 @@ mod tests {
                     h.app.open(&p);
                 }
                 h.app.model.theme = Some(Some(theme.into()));
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(50));
             }
             assert!(h.app.model.chats[&p].mode.parallel);
-            let began = std::time::Instant::now();
+            let began = crate::sys::time::Instant::now();
             for _ in 0..20 {
                 h.app.model.chats.get_mut(&p).unwrap().rev += 1;
                 h.frame();

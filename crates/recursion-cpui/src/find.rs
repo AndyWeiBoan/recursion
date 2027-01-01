@@ -10,7 +10,7 @@ use crate::view::{Act, Window};
 use cpui::{Color, Key, Ui};
 use serde::Deserialize;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 /// Once this long nothing was written, it is looked for.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -399,7 +399,7 @@ mod tests {
         let (panel, seq) = (std::env::var("PANEL").unwrap(), std::env::var("SEQ").unwrap());
         let p = panel.as_str();
         let mut h = cpui_test::Harness::new(Window::new(home.into(), true));
-        let rss = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find_map(|l| l.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse::<u64>().ok()).unwrap() / 1024;
+        let rss = || crate::sys::fs::read_to_string("/proc/self/status").unwrap().lines().find_map(|l| l.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse::<u64>().ok()).unwrap() / 1024;
         let until = |h: &mut cpui_test::Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
             let t = Instant::now();
             while t.elapsed() < Duration::from_secs(15) {
@@ -408,7 +408,7 @@ mod tests {
                     println!("{what}: {:?}, {} MB", t.elapsed(), rss());
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                crate::sys::thread::sleep(Duration::from_millis(2));
             }
             panic!("{what}: {:?}", h.app.model.error);
         };
@@ -436,7 +436,7 @@ mod tests {
         h.click(cpui::accesskit::Role::Button, tr!("回到最新"));
         until(&mut h, "let go", &|w| w.model.chats[p].messages.len() < MANY);
         frame(&mut h);
-        std::thread::sleep(Duration::from_secs(1));
+        crate::sys::thread::sleep(Duration::from_secs(1));
         println!("in the end {} MB", rss());
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set the version everywhere: the app compares tauri.conf.json's with latest.json's.
+"""Set the version everywhere: the app compares Cargo.toml's with latest.json's.
 Used by the release workflow."""
 import re
 import sys
@@ -7,7 +7,6 @@ import sys
 ver = sys.argv[1]
 for path, pattern in (
     ("Cargo.toml", r'^(version = ")[^"]*(")'),
-    ("src-tauri/tauri.conf.json", r'("version": ")[^"]*(")'),
     ("package.json", r'("version": ")[^"]*(")'),
 ):
     s = open(path).read()
