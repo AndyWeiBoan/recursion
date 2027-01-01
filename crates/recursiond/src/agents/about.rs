@@ -22,10 +22,14 @@ const STARTS: usize = 30;
 pub const HOW: &str = "[Recursion] Other agents' longer messages come as an entry: topic, summary and first words, all of which may leave things out. \
 Read one whole with chat_read (around = its number, radius = 0) before you answer it, disagree with it or build on it.\n";
 
+/// How many topics besides its own an agent is told of.
+const OTHERS: usize = 4;
+
 /// The rule of the group prompt.
 pub const RULE: &str = "- End every reply (its last message, after any table or code) with one line of its own: `<!-- topic: … | summary: … | needs: … -->`. The chat takes it off and the \
 human never sees it; the other agents are told of your reply by it, and the human's Tasks page is made of it. Topic: what it is about, at most 20 characters; keep the same words while \
-the subject is the same, another agent's words too if you go on with what it named: all of one topic is one piece of work there. Summary: your conclusion, at most 60 characters; an objection, a risk or something another must do has to be in it. Needs: only if what the human asked for can't go on without their decision, yes or action: \
+the subject is the same, another agent's words too if you go on with what it named: all of one topic is one piece of work there. \
+Once something else is being made or asked about, even if it grew out of that, take a new topic. Summary: your conclusion, at most 60 characters; an objection, a risk or something another must do has to be in it. Needs: only if what the human asked for can't go on without their decision, yes or action: \
 one short question; with a few answers to pick from, those after it, `[yes / not now]`. Leave it out for offers, next steps you suggest and asking whether it looks right. \
 With a to-do list, leave the step that waits for them unticked; after they answer, keep the topic and send the list again, that step ticked only once it is done. \
 Only a [PASS] goes without.\n\
@@ -157,6 +161,24 @@ impl Hub {
     pub fn map(&self, panel: &str) -> Value {
         let points = self.with_ws(panel, |ws| crate::matters::map(&ws.messages));
         json!({ "t": "ws_map", "panel": panel, "points": points })
+    }
+
+    /// With what the human says to an agent: the topics there are, for the one its reply ends with.
+    /// The name alone keeps it on it for good: what it began with shows whether it still is that.
+    pub(super) fn topics_lately(&self, panel: &str, member: &str) -> String {
+        let (own, others) = self.with_ws(panel, |ws| crate::matters::topics(&ws.messages, member));
+        let others: Vec<String> = others.iter().take(OTHERS).map(|t| format!("\"{t}\"")).collect();
+        let mut said = vec![];
+        if let Some((name, seq, began)) = own {
+            said.push(format!("Your last reply's topic was \"{name}\", which began with the human's #{seq} \"{}\".", clip(&began, SUMMARY)));
+        }
+        if !others.is_empty() {
+            said.push(format!("{} here lately: {}.", if said.is_empty() { "Topics" } else { "Others" }, others.join(", ")));
+        }
+        if said.is_empty() {
+            return String::new();
+        }
+        format!("[Recursion] {} If this is the same piece of work as one of them, end your reply with that topic, in the same words; if it is something else, even if it grew out of one, with a new one.\n", said.join(" "))
     }
 
     /// The human says a matter of a chat (matters.rs) is over, or that it isn't.
