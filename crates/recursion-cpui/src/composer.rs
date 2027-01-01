@@ -189,79 +189,87 @@ pub fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: 
     });
 }
 
-/// What the agent of a card is on, over its box.
+/// What the agent of a card is on, over its box, and what it has in the background.
 pub fn line_of(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str) {
-    let all = chat.doing();
-    if all.is_empty() {
-        return background(ui, l, chat);
-    }
-    background(ui, l, chat);
-    let (_, what, step) = &all[0];
+    let (all, back) = (chat.doing(), chat.background());
     let (busy, ink) = (chat.active, ui.theme().foreground);
+    if all.is_empty() && back.is_empty() {
+        return;
+    }
     ui.row().w_fill().h(24).pl(6).gap(8).items_center().children(|ui| {
         if busy {
             ui.spinner().size(12);
         }
-        ui.row().w_fill().children(|ui| drop(ui.text(what).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate()));
+        ui.row().w_fill().gap(6).items_center().children(|ui| {
+            if let Some((_, what, step)) = all.first() {
+                ui.text(what).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate();
+            }
+            if let Some((_, what, since)) = back.first() {
+                in_background(ui, l, if all.is_empty() { "" } else { "· " }, (what, *since), None);
+            }
+        });
         if busy && tool(ui, icons::STOP.at(12.0).lit(), tr!("停止它"), false).clicked() {
             acts.push(Act::Send(json!({ "t": "ws_stop", "panel": panel })));
         }
     });
 }
 
-/// How many of what runs in the background are told, a line each.
-const TOLD: usize = 3;
-
-/// What runs in the background, and for how long: one sees that it goes on.
-fn background(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
-    let all = chat.background();
-    if all.iter().any(|t| t.2 > 0) {
+/// What an agent has in the background, for how long, and `end` after it. All but the name are one
+/// text that keeps the room it needs: beside a long name all of a row would be made narrower.
+fn in_background(ui: &mut Ui<'_>, l: Look, before: &str, (what, since): (&str, u64), end: Option<&str>) {
+    ui.text(format_args!("{before}{what}")).text_size(12.5).text_color(l.dim).truncate();
+    let mut rest = String::new();
+    if since > 0 {
         ui.request_repaint_after(crate::sys::time::Duration::from_secs(1));
+        rest = format!("· {}", lasts(now().saturating_sub(since)));
     }
-    // Beside a long name all of a row would be made narrower: these keep the room they need.
-    let whole = |ui: &mut Ui<'_>, text: &str| {
-        let room: f32 = text.chars().map(|c| if c.is_ascii() { 7.5 } else { 12.5 }).sum();
-        ui.row().min_w(room).children(|ui| drop(ui.text(text).text_size(12.5).tabular_nums(true).text_color(l.dim)));
-    };
-    for (i, (m, what, since)) in all.iter().take(TOLD).enumerate() {
-        ui.key(("background", i), |ui| ui.row().w_fill().h(24).px(2).gap(8).items_center().children(|ui| {
-            ui.row().size(20, 20).center().children(|ui| avatar(ui, &m.kind, 18));
-            ui.text(format_args!("@{} {what}", m.alias)).text_size(12.5).text_color(l.dim).truncate();
-            if *since > 0 {
-                whole(ui, &format!("· {}", lasts(now().saturating_sub(*since))));
-            }
-            if i + 1 == TOLD && all.len() > TOLD {
-                whole(ui, &tr!("還有 {} 個", all.len() - TOLD));
-            }
-        }));
+    if let Some(end) = end {
+        rest = format!("{rest} · {end}").trim_start().into();
+    }
+    if !rest.is_empty() {
+        let room: f32 = rest.chars().map(|c| if c.is_ascii() { 7.5 } else { 12.5 }).sum();
+        ui.row().min_w(room).children(|ui| drop(ui.text(rest).text_size(12.5).tabular_nums(true).text_color(l.dim)));
     }
 }
 
-/// Everyone still at work, on one line over the box: scrolling up never hides it.
+/// Who is still at work, over the box: scrolling up never hides it. One with something in the
+/// background has a line of its own, with what it is on; the others are on one together. What the
+/// master asked another for is said where it asked it ([`Chat::asked_of`]).
 fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
-    background(ui, l, chat);
-    let all = chat.doing();
-    if all.is_empty() {
+    let (all, back) = (chat.doing(), chat.background());
+    let (ground, ink) = (ui.theme().background, ui.theme().foreground);
+    let rest: Vec<(Vec<&Member>, &str, bool)> = all.iter().map(|(who, what, step)| {
+        (who.iter().copied().filter(|m| !back.iter().any(|b| b.0.id == m.id) && !chat.asked_of(m)).collect::<Vec<_>>(), what.as_str(), *step)
+    }).filter(|x| !x.0.is_empty()).collect();
+    for (i, (m, what, since)) in back.iter().enumerate() {
+        ui.key(("background", &m.id), |ui| ui.row().w_fill().h(24).px(2).gap(8).items_center().children(|ui| {
+            ui.row().size(20, 20).center().children(|ui| avatar(ui, &m.kind, 18));
+            let on = all.iter().find(|x| x.0.iter().any(|w| w.id == m.id));
+            if let Some((_, what, step)) = on {
+                ui.text(format_args!("@{} {what}", m.alias)).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate();
+            }
+            let before = if on.is_some() { "· ".to_string() } else { format!("@{} ", m.alias) };
+            let stops = i + 1 == back.len() && rest.is_empty() && !all.is_empty();
+            in_background(ui, l, &before, (what, *since), stops.then(|| tr!("esc 全部停止")));
+        }));
+    }
+    if rest.is_empty() {
         return;
     }
-    let ground = ui.theme().background;
     ui.row().w_fill().h(24).px(2).gap(8).items_center().children(|ui| {
         ui.row().children(|ui| {
-            for (i, m) in all.iter().flat_map(|x| &x.0).enumerate() {
+            for (i, m) in rest.iter().flat_map(|x| &x.0).enumerate() {
                 ui.key(&m.id, |ui| ui.row().size(20, 20).ml(if i > 0 { -5 } else { 0 }).center().rounded_full().bg(ground).children(|ui| avatar(ui, &m.kind, 18)));
             }
         });
-        let ink = ui.theme().foreground;
-        for (i, (who, what, step)) in all.iter().enumerate() {
+        for (i, (who, what, step)) in rest.iter().enumerate() {
             ui.key(i, |ui| {
                 let names: Vec<String> = who.iter().map(|m| format!("@{}", m.alias)).collect();
                 let dot = if i > 0 { "· " } else { "" };
                 ui.text(format_args!("{dot}{} {what}", names.join(tr!("、")))).text_size(12.5).text_color(if *step { ink } else { l.dim }).truncate();
             });
         }
-        if chat.members.iter().any(|m| !m.idle()) {
-            ui.text(tr!("esc 全部停止")).text_size(12.5).text_color(l.dim);
-        }
+        ui.text(tr!("esc 全部停止")).text_size(12.5).text_color(l.dim);
     });
 }
 

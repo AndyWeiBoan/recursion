@@ -1504,6 +1504,9 @@ fn inquiry(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, panel: &s
         "cancelled" => (tr!("已取消").to_string(), l.dim, false),
         _ => (tr!("沒有回答").to_string(), l.err, false),
     };
+    // Answered, what it began for it may still run.
+    let behind = if going { None } else { chat.behind(m) };
+    let (word, color) = if behind.is_some() { (tr!("背景執行中").to_string(), l.fg2) } else { (word, color) };
     let mut stop = false;
     let (_, r) = ui.row().w_fill().h(30).px(6).gap(8).items_center().rounded(6).hover(|s| s.bg(l.lit(0.5))).children_with_response(|ui| {
         ui.icon(if open { icons::DROPDOWN } else { icons::EXPAND }).size(12).text_color(l.dim);
@@ -1512,8 +1515,14 @@ fn inquiry(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, panel: &s
         if !m.may.is_empty() {
             ui.text(tr!("可改 {}", places(&m.may))).text_size(12).text_color(l.dim).truncate();
         }
-        let end = m.ended.or((m.state == "answering").then(crate::look::now));
-        let took = end.map(|e| format!(" · {}", took(e.saturating_sub(m.ts) / 1000 * 1000))).unwrap_or_default();
+        let (from, end) = match behind {
+            Some(since) => (since, (since > 0).then(crate::look::now)),
+            None => (m.ts, m.ended.or((m.state == "answering").then(crate::look::now))),
+        };
+        let took = end.map(|e| format!(" · {}", took(e.saturating_sub(from) / 1000 * 1000))).unwrap_or_default();
+        if m.state == "answering" || behind.is_some() {
+            ui.spinner().size(12);
+        }
         ui.text(format!("{word}{took}")).text_size(12).text_color(color);
         stop = going && ui.button(tr!("停止")).ghost().small().clicked();
     });
@@ -1522,7 +1531,7 @@ fn inquiry(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, panel: &s
     } else if r.clicked() {
         flip(unfolded, &key);
     }
-    if m.state == "answering" {
+    if m.state == "answering" || behind.is_some() {
         ui.request_repaint_after(crate::sys::time::Duration::from_secs(1));
     }
     if !open {

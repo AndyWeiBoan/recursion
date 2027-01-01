@@ -1180,7 +1180,7 @@
  "背景、限制、希望大家考慮什麼…": "Background, limits, what to weigh…",
   "背景：{what}": "In the background: {what}",
   "背景程式還是舊版，更新後就看得到地圖": "The background service is an older version: update it to see the map",
-  "在背景工作": "Working in the background",
+  "背景執行中": "Running in the background",
   "{s} 秒": "{s}s",
   "{} 分 {} 秒": "{}m {}s",
   "{} 小時 {} 分": "{}h {}m",

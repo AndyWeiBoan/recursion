@@ -109,6 +109,21 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
     out
 }
 
+/// The topic of an agent's latest reply, with the number and words of what the human said that it
+/// began with, and the others of the chat, the latest first. (What another said in Parallel, or the
+/// human said to another there, it is not told of.)
+pub fn topics(all: &[Message], who: &str) -> (Option<(String, u64, String)>, Vec<String>) {
+    let apart: HashSet<&str> = all.iter().filter(|m| m.parallel && m.from != who && m.from != "you").map(|m| m.id.as_str()).collect();
+    let not_its: HashSet<u64> = all.iter().filter(|m| m.parallel && m.from == "you" && !m.to.is_empty() && !m.to.iter().any(|t| t == who)).map(|m| m.seq).collect();
+    let told = |r: &Round| !r.asked.as_ref().is_some_and(|a| not_its.contains(&a.seq)) && !apart.contains(r.first.as_str()) && !r.texts.iter().any(|t| apart.contains(t.as_str()));
+    let all: Vec<Round> = rounds(all, None).into_iter().filter(|r| !r.topic.is_empty() && r.asked.is_some() && told(r)).collect();
+    let own = all.iter().rev().find(|r| r.from == who).map(|r| key(&r.topic));
+    let began = all.iter().find(|r| Some(key(&r.topic)) == own).and_then(|r| Some((r.topic.clone(), r.asked.as_ref()?)));
+    let own_name = began.map(|(name, a)| (name, a.seq, own_words(&a.text).unwrap_or_else(|| a.text.split_whitespace().collect::<Vec<_>>().join(" "))));
+    let mut seen: HashSet<String> = own.into_iter().collect();
+    (own_name, all.iter().rev().filter(|r| seen.insert(key(&r.topic))).map(|r| r.topic.clone()).collect())
+}
+
 impl Round {
     /// It ended before it was through (stopped, Recursion closed, an error): one that is through
     /// closes with what it came to.
@@ -428,6 +443,29 @@ mod tests {
         assert!(at(&chat("idle", json!(old))).is_empty());
         let new = [you(4, "現在說的這件事"), reply(5, "a", "好", about("新的", "好了"))];
         assert_eq!(at(&chat("idle", json!([&old[..], &new].concat()))), ["3 很久以前的另一件 [新的] ", "4 現在說的這件事 [新的] 好了"]);
+    }
+
+    #[test]
+    fn an_agent_is_told_the_topics_there_are_and_what_its_own_began_with() {
+        let about = |t: &str| json!({ "topic": t, "summary": "好" });
+        let ws = chat("idle", json!([
+            you(1, "為什麼要等這麼久"), reply(2, "a", "查了", about("等待")),
+            you(3, "順便看登入"), reply(4, "b", "好了", about("登入")),
+            you(5, "背景怎麼有兩行"), reply(6, "a", "一行", about("等 待")), reply(7, "b", "對", about("任務頁")),
+        ]));
+        assert_eq!(topics(&ws.messages, "a"), (Some(("等待".into(), 1, "為什麼要等這麼久".into())), vec!["任務頁".into(), "登入".into()]));
+        assert_eq!(topics(&ws.messages, "c"), (None, vec!["任務頁".into(), "等 待".into(), "登入".into()]));
+        assert_eq!(topics(&[], "a"), (None, vec![]));
+        // In Parallel each knows of its own only, were it on the same.
+        let mut apart = ws;
+        apart.messages.iter_mut().for_each(|m| m.parallel = true);
+        assert_eq!(topics(&apart.messages, "b"), (Some(("任務頁".into(), 5, "背景怎麼有兩行".into())), vec!["登入".into()]));
+        assert_eq!(topics(&apart.messages, "c"), (None, vec![]));
+        // Said to one in Parallel, and answered in Normal: no other is shown the words.
+        let mut mixed = chat("idle", json!([you(1, "只跟你說的事"), reply(2, "a", "好", about("私事")), you(3, "大家都看一下"), reply(4, "b", "好", about("私事"))]));
+        (mixed.messages[0].parallel, mixed.messages[0].to) = (true, vec!["a".into()]);
+        assert_eq!(topics(&mixed.messages, "b"), (Some(("私事".into(), 3, "大家都看一下".into())), vec![]));
+        assert_eq!(topics(&mixed.messages, "a").0.unwrap().1, 1);
     }
 
     /// `MAP_IN=<a copy of a chat's file>`: what its map is.

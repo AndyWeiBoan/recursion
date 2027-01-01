@@ -3560,6 +3560,9 @@ impl Hub {
         if let Some(what) = self.slipped(panel, &m.id) {
             text.push_str(&format!("[Recursion] In your last turn {what} failed first and then worked. If what made it work is worth knowing next time, keep it with lesson_write (when it applies, what was tried, what worked); if it was only a slip of no use to anyone, go on.\n"));
         }
+        if latest.is_some() && m.temp_run.is_none() {
+            text.push_str(&self.topics_lately(panel, &m.id));
+        }
         // The chat's rules: again whenever they changed since this agent last got them.
         let (rules, rver, rseen) = (self.with_ws(panel, |ws| ws.settings.rules.clone()), self.rt(panel, |r| r.rules_version), self.rt(panel, |r| r.rules_seen.get(&m.id).copied()));
         if rseen != Some(rver) {
@@ -4819,10 +4822,12 @@ mod entry_tests {
         assert!(sent[1].contains(&format!("[#{} @codex]: Looking.", short.seq)));
         let entry = format!("{}[#{} @codex · 259 characters · names you]\nTopic: Index\nSummary: Agreed, with a risk\nBegins: Yes, @audit: words words words…", "", long.seq);
         assert!(sent[1].contains(&entry) && !sent[1].contains("SECRET") && sent[1].matches(about::HOW).count() == 1, "{}", sent[1]);
-        assert!(!sent[2].contains("Index") && !sent[2].contains(about::HOW), "once");
+        assert!(!sent[2].contains("Topic: Index") && !sent[2].contains(about::HOW), "once");
         let whole = hub.chat_tool(&panel, &json!({"around": long.seq, "radius": 0})).unwrap();
         assert!(whole.ends_with("SECRET"), "{whole}");
         assert!(mine.seq < short.seq);
+        // With what the human says: the topics there are, and not before there is one.
+        assert!(!sent[0].contains("[Recursion] Topics") && sent[2].contains("[Recursion] Topics here lately: \"Index\"."), "{}", sent[2]);
         child.lock().await.kill().await.unwrap();
     }
 }
