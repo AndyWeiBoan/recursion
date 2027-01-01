@@ -24,9 +24,9 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Pictures are no closer together than this: 30 a second, 60 under the hand.
+/// Pictures are no closer together than this: 30 a second; under the hand as many as a screen shows, 120.
 const APART: Duration = Duration::from_millis(33);
-const QUICK: Duration = Duration::from_millis(16);
+const QUICK: Duration = Duration::from_millis(8);
 /// A script that goes on longer in one loop is stopped, and its document let go.
 const ROUNDS: u64 = 20_000_000;
 
@@ -119,6 +119,78 @@ fn down_at(tall: f64, more: f64, y: f64, least: f64) -> f64 {
     if play > 0.0 { (y / play).clamp(0.0, 1.0) * more } else { 0.0 }
 }
 
+/// What is to be sent of a picture that is the last one moved up by `up` lines: the lines that came
+/// in, the side where the bar is, and what stands still on the page or changed. Nothing where that is
+/// most of it.
+fn moved(last: &[u8], next: &[u8], w: usize, h: usize, up: isize, side: usize) -> Option<Vec<[usize; 4]>> {
+    let (row, by) = (w * 4, up.unsigned_abs());
+    if by * 2 > h {
+        return None;
+    }
+    let (from, to) = if up > 0 { (0, h - by) } else { (by, h) };
+    let keep = (w - side) * 4;
+    let mut parts = vec![[0, if up > 0 { h - by } else { 0 }, w, by]];
+    if side > 0 {
+        parts.push([w - side, from, side, to - from]);
+    }
+    let (mut run, mut sent) = (None::<(usize, usize)>, by);
+    for y in from..to {
+        let was = (y as isize + up) as usize * row;
+        if last[was..was + keep] == next[y * row..y * row + keep] {
+            continue;
+        }
+        sent += 1;
+        if sent * 2 > h {
+            return None;
+        }
+        run = match run {
+            // A few lines alike between two that aren't go along.
+            Some((a, b)) if y - b < 16 => Some((a, y + 1)),
+            Some((a, b)) => {
+                parts.push([0, a, w - side, b - a]);
+                Some((y, y + 1))
+            }
+            None => Some((y, y + 1)),
+        };
+    }
+    if let Some((a, b)) = run {
+        parts.push([0, a, w - side, b - a]);
+    }
+    Some(parts)
+}
+
+#[test]
+fn only_what_came_in_is_sent_of_a_picture_that_moved() {
+    let (w, h) = (20usize, 100usize);
+    // A line that stands still at the top, a bar at the side, the rest moves.
+    let page = |down: usize| -> Vec<u8> {
+        (0..h).flat_map(|y| (0..w).flat_map(move |x| {
+            let v = if x >= 18 { (y / 9 + down) as u8 } else if y < 3 { 200 } else { ((y + down) * 7 % 251) as u8 };
+            [v, x as u8, 0, 255]
+        })).collect()
+    };
+    for (a, b) in [(40, 50), (50, 40), (10, 11)] {
+        let (last, next, up) = (page(a), page(b), b as isize - a as isize);
+        let parts = moved(&last, &next, w, h, up, 2).unwrap();
+        assert!(parts.iter().map(|p| p[2] * p[3]).sum::<usize>() < w * h / 2, "{parts:?}");
+        let mut seen = vec![0; last.len()];
+        for y in 0..h as isize {
+            if (0..h as isize).contains(&(y + up)) {
+                let (to, from) = (y as usize * w * 4, (y + up) as usize * w * 4);
+                seen[to..to + w * 4].copy_from_slice(&last[from..from + w * 4]);
+            }
+        }
+        for [x, y, pw, ph] in parts {
+            for y in y..y + ph {
+                let (a, b) = ((y * w + x) * 4, (y * w + x + pw) * 4);
+                seen[a..b].copy_from_slice(&next[a..b]);
+            }
+        }
+        assert!(seen == next, "{up}");
+    }
+    assert!(moved(&page(0), &page(80), w, h, 80, 2).is_none());
+}
+
 #[test]
 fn the_thumb_is_where_the_page_is() {
     assert_eq!(thumb(500.0, 500.0, 0.0, 32.0), (0.0, 250.0));
@@ -132,6 +204,10 @@ fn the_thumb_is_where_the_page_is() {
 }
 
 struct Page {
+    /// How far down it was when last drawn, in dots.
+    drawn: f64,
+    /// The part of a dot it was scrolled by and hasn't moved yet.
+    over_by: (f64, f64),
     doc: ScriptDocument,
     around: Arc<Around>,
     born: Instant,
@@ -241,7 +317,7 @@ impl Page {
         if let Some(e) = doc.take_js_errors().first() {
             return Err(e.clone());
         }
-        let mut p = Page { doc, around, born: Instant::now(), drawer: VelloCpuImageRenderer::new(size.0, size.1), last: vec![], next: vec![], size, scale, zoom: 1.0, ready: true, sent: Instant::now() - APART, heard: Instant::now() - APART, dirty: true, held: None, on_bar: false, shown: true, loaded: false, hurt: false, selects: false, list: None, field: None, buttons: MouseEventButtons::None, mods: Modifiers::empty(), at: (0.0, 0.0), over: "", press: (Instant::now(), (-99.0, 0.0), 0) };
+        let mut p = Page { drawn: 0.0, over_by: (0.0, 0.0), doc, around, born: Instant::now(), drawer: VelloCpuImageRenderer::new(size.0, size.1), last: vec![], next: vec![], size, scale, zoom: 1.0, ready: true, sent: Instant::now() - APART, heard: Instant::now() - APART, dirty: true, held: None, on_bar: false, shown: true, loaded: false, hurt: false, selects: false, list: None, field: None, buttons: MouseEventButtons::None, mods: Modifiers::empty(), at: (0.0, 0.0), over: "", press: (Instant::now(), (-99.0, 0.0), 0) };
         // Laid out before its scripts, which ask how big things are.
         p.settle();
         p.selects = m["html"].as_str().is_some_and(|h| h.to_ascii_lowercase().contains("select"));
@@ -465,8 +541,20 @@ impl Page {
                 self.hear(UiEventData::PointerUp(self.pointer(button)));
             }
             "leave" => self.hear(UiEventData::PointerLeave(self.pointer(MouseEventButton::default()))),
-            // The window counts 40 to a step, down and right first.
-            "scroll" => self.hear(UiEventData::Wheel(BlitzWheelEvent { delta: BlitzWheelDelta::Pixels(-n("dx") * 40.0, -n("dy") * 40.0), phase: BlitzWheelPhase::Moved, source: BlitzWheelSource::Unknown, coords: self.coords(), buttons: self.buttons, mods: self.mods, element: Default::default() })),
+            // The window counts 40 to a step, down and right first. In whole dots, what is over goes
+            // with the next: between them the letters are drawn anew, and all of it is sent.
+            "scroll" => {
+                let k = (self.scale * self.zoom) as f64;
+                let mut whole = |d: f64, over: &mut f64| {
+                    let dots = d * 40.0 * k + *over;
+                    *over = dots - dots.round();
+                    dots.round() / k
+                };
+                let (dx, dy) = (whole(n("dx"), &mut self.over_by.0), whole(n("dy"), &mut self.over_by.1));
+                if (dx, dy) != (0.0, 0.0) {
+                    self.hear(UiEventData::Wheel(BlitzWheelEvent { delta: BlitzWheelDelta::Pixels(-dx, -dy), phase: BlitzWheelPhase::Moved, source: BlitzWheelSource::Unknown, coords: self.coords(), buttons: self.buttons, mods: self.mods, element: Default::default() }));
+                }
+            }
             _ => {}
         }
     }
@@ -650,6 +738,10 @@ impl Page {
             (Rect::new(w as f64 - 2.0 * s - thick, top + 2.0 * s, w as f64 - 2.0 * s, top + long - 2.0 * s).to_rounded_rect(thick / 2.0), color)
         });
         self.drawer.reset();
+        let now = self.doc.inner().viewport_scroll().y * (self.scale * self.zoom) as f64;
+        let by = now - std::mem::replace(&mut self.drawn, now);
+        let side = if bar.is_some() { ((14.0 * self.scale) as usize).min(w as usize) } else { 0 };
+        {
         let doc = &mut *self.doc.inner_mut();
         self.drawer.render_to_vec(
             |s| {
@@ -661,8 +753,15 @@ impl Page {
             },
             &mut self.next,
         );
+        }
         let row = w as usize * 4;
         let whole = self.last.len() != self.next.len();
+        // Scrolled, most of it is what was there, higher or lower: only the rest is sent.
+        if !whole && parts_known() && by.abs() >= 1.0 && (by - by.round()).abs() < 0.01 {
+            if let Some(parts) = moved(&self.last, &self.next, w as usize, h as usize, by.round() as isize, side) {
+                return self.send(&parts, by.round() as isize);
+            }
+        }
         let (mut top, mut end, mut left, mut right) = (0, h as usize, 0, w as usize);
         if !whole {
             (top, end, left, right) = (usize::MAX, 0, usize::MAX, 0);
@@ -677,15 +776,23 @@ impl Page {
         if end == 0 {
             return;
         }
-        let (dw, dh) = (right - left, end - top);
-        let mut bytes = Vec::with_capacity(dw * dh * 4);
-        for line in self.next.chunks_exact(row).take(end).skip(top) {
-            bytes.extend_from_slice(&line[left * 4..right * 4]);
+        self.send(&[[left, top, right - left, end - top]], 0);
+    }
+
+    /// These parts of the new picture, one after the other; the window first moves what it has up by
+    /// so many lines.
+    fn send(&mut self, parts: &[[usize; 4]], up: isize) {
+        let ((w, h), row) = (self.size, self.size.0 as usize * 4);
+        let mut bytes = Vec::with_capacity(parts.iter().map(|p| p[2] * p[3] * 4).sum());
+        for [x, y, pw, ph] in parts {
+            for line in self.next.chunks_exact(row).skip(*y).take(*ph) {
+                bytes.extend_from_slice(&line[x * 4..(x + pw) * 4]);
+            }
         }
         std::mem::swap(&mut self.last, &mut self.next);
         self.ready = false;
         let mut out = std::io::stdout().lock();
-        let head = json!({ "t": "frame", "id": self.around.id, "w": w, "h": h, "x": left, "y": top, "dw": dw, "dh": dh, "len": bytes.len() });
+        let head = json!({ "t": "frame", "id": self.around.id, "w": w, "h": h, "up": up, "parts": parts, "len": bytes.len(), "x": parts[0][0], "y": parts[0][1], "dw": parts[0][2], "dh": parts[0][3] });
         if writeln!(out, "{head}").and_then(|_| out.write_all(&bytes)).and_then(|_| out.flush()).is_err() {
             std::process::exit(0);
         }
@@ -694,6 +801,13 @@ impl Page {
             say(json!({ "t": "loaded", "id": self.around.id }));
         }
     }
+}
+
+/// Whether the window takes a picture in parts. One from before an update, still open, starts the
+/// new program and knows of one part alone.
+fn parts_known() -> bool {
+    static KNOWN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RECURSION_DOC_PARTS").is_some());
+    *KNOWN
 }
 
 /// What goes wrong in one document takes only that one with it.

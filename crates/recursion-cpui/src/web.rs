@@ -149,7 +149,7 @@ impl Engine {
         #[cfg(not(target_arch = "wasm32"))]
         {
         let at = if light { light_program() } else { program() }.ok_or(std::io::ErrorKind::NotFound)?;
-        let mut child = Command::new(at).args(Some(home.join("cpui-web")).filter(|_| !light && !home.as_os_str().is_empty())).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut child = Command::new(at).args(Some(home.join("cpui-web")).filter(|_| !light && !home.as_os_str().is_empty())).stdin(Stdio::piped()).stdout(Stdio::piped()).env("RECURSION_DOC_PARTS", "1").spawn()?;
         let (mut stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
         let (to, lines) = channel::<String>();
         crate::sys::thread::spawn(move || {
@@ -250,6 +250,7 @@ struct Options {
 
 #[derive(Default)]
 struct Page {
+    glide: Glide,
     id: u64,
     /// The document's edition it shows; its window's address as last seen, and as last told to the
     /// daemon.
@@ -600,17 +601,31 @@ impl Window {
             let num = |k: &str| m[k].as_u64().unwrap_or(0) as usize;
             match m["t"].as_str().unwrap_or_default() {
                 "frame" => {
-                    let (w, h, x, y, dw, dh) = (num("w"), num("h"), num("x"), num("y"), num("dw"), num("dh"));
+                    let (w, h) = (num("w"), num("h"));
+                    // WebKit's is one part, a document's may be several.
+                    let parts: Vec<[usize; 4]> = serde_json::from_value(m["parts"].clone()).unwrap_or_else(|_| vec![[num("x"), num("y"), num("dw"), num("dh")]]);
+                    let up = m["up"].as_i64().unwrap_or(0) as isize;
                     if p.wide != (w as u32, h as u32) {
                         p.wide = (w as u32, h as u32);
                         p.px = vec![255; w * h * 4];
                     }
-                    if (dw, dh) == (w, h) && bytes.len() == p.px.len() {
+                    if parts == [[0, 0, w, h]] && bytes.len() == p.px.len() {
                         p.px = bytes;
-                    } else if x + dw <= w && y + dh <= h && bytes.len() == dw * dh * 4 && dw > 0 {
-                        for (i, line) in bytes.chunks_exact(dw * 4).enumerate() {
-                            let at = ((y + i) * w + x) * 4;
-                            p.px[at..at + line.len()].copy_from_slice(line);
+                    } else if up.unsigned_abs() <= h && parts.iter().all(|[x, y, pw, ph]| x + pw <= w && y + ph <= h) && bytes.len() == parts.iter().map(|q| q[2] * q[3] * 4).sum::<usize>() {
+                        let (by, end) = (up.unsigned_abs() * w * 4, p.px.len());
+                        if up > 0 {
+                            p.px.copy_within(by.., 0);
+                        } else if up < 0 {
+                            p.px.copy_within(..end - by, by);
+                        }
+                        let mut rest = &bytes[..];
+                        for [x, y, pw, ph] in parts {
+                            for i in 0..ph {
+                                let (line, more) = rest.split_at(pw * 4);
+                                let at = ((y + i) * w + x) * 4;
+                                p.px[at..at + line.len()].copy_from_slice(line);
+                                rest = more;
+                            }
                         }
                     }
                     p.fresh = true;
@@ -1489,11 +1504,75 @@ fn install() -> Result<(), String> {
     }
 }
 
+/// A document goes on as a chat does: a wheel's notch eases over a moment, a trackpad's swipe goes on
+/// after the fingers lift. (WebKit's pages do so themselves.)
+#[derive(Default)]
+struct Glide {
+    /// What of a wheel's notches is still to go.
+    left: (f32, f32),
+    /// Points a second, of the fingers and after them.
+    speed: (f32, f32),
+    flung: bool,
+    last: Option<Instant>,
+}
+
+impl Glide {
+    /// What to scroll by in this frame, of what came in it and what goes on.
+    fn step(&mut self, dx: f32, dy: f32, notches: bool, stop: bool, lifted: bool, now: Instant) -> (f32, f32) {
+        let dt = self.last.replace(now).map_or(1.0 / 120.0, |t| now.duration_since(t).as_secs_f32());
+        // Nothing went on, so the time since says nothing.
+        let dt = if dt > 0.1 { 1.0 / 120.0 } else { dt.max(0.001) };
+        if stop {
+            (self.left, self.speed, self.flung) = Default::default();
+        }
+        let came = dx != 0.0 || dy != 0.0;
+        if notches && came {
+            (self.speed, self.flung) = Default::default();
+            self.left = (self.left.0 + dx, self.left.1 + dy);
+        }
+        if self.left != (0.0, 0.0) {
+            let part = 1.0 - (-dt / 0.045).exp();
+            let one = |left: &mut f32| {
+                let by = if left.abs() < 1.0 { *left } else { *left * part };
+                *left -= by;
+                by
+            };
+            return (one(&mut self.left.0), one(&mut self.left.1));
+        }
+        if came {
+            // Of the last few frames, the newest most.
+            let part = 1.0 - (-dt / 0.03).exp();
+            self.speed = (self.speed.0 + (dx / dt - self.speed.0) * part, self.speed.1 + (dy / dt - self.speed.1) * part);
+            self.flung = lifted;
+            return (dx, dy);
+        }
+        if lifted {
+            self.flung = true;
+        }
+        // Fingers that rest lose their speed soon, a page let go of slowly.
+        let keep = if self.flung { 0.996f32.powf(dt * 1000.0) } else { (-dt / 0.03).exp() };
+        self.speed = (self.speed.0 * keep, self.speed.1 * keep);
+        if self.speed.0.hypot(self.speed.1) < 50.0 {
+            (self.speed, self.flung) = Default::default();
+        }
+        if self.flung { (self.speed.0 * dt, self.speed.1 * dt) } else { (0.0, 0.0) }
+    }
+
+    fn goes(&self) -> bool {
+        self.left != (0.0, 0.0) || self.speed != (0.0, 0.0)
+    }
+}
+
 impl Page {
     fn hand(&mut self, ui: &mut Ui<'_>, web: &Web, r: &Response, scale: f32) {
         let i = ui.input();
         let (pressed, second, shift, ctrl, scroll, side) = (i.pressed, i.secondary, i.shift, i.command, i.scroll, i.scroll_x);
-        let Some(q) = i.pointer.map(|q| (q.0 - r.rect().x, q.1 - r.rect().y)) else { return };
+        let (began, ended, notches) = (i.scroll_began, i.scroll_ended, i.scroll_notches);
+        let Some(q) = i.pointer.map(|q| (q.0 - r.rect().x, q.1 - r.rect().y)) else {
+            // Gone out of the window: it doesn't go on when the pointer is back.
+            self.glide = Glide::default();
+            return;
+        };
         let mods = shift as u32 | (ctrl as u32) << 2;
         let say = |k: &str, b: u32, more: Value| {
             let mut m = json!({ "t": "mouse", "k": k, "b": b, "x": q.0 * scale, "y": q.1 * scale, "mods": mods });
@@ -1534,9 +1613,17 @@ impl Page {
             self.held = false;
             say("up", 1, Value::Null);
         }
-        if over && (scroll != 0.0 || side != 0.0) {
+        let (mut dx, mut dy) = if over { (side, scroll) } else { (0.0, 0.0) };
+        if light(self.id) {
+            let now = Instant::now();
+            (dx, dy) = self.glide.step(dx, dy, notches, began || pressed, ended && over, now);
+            if self.glide.goes() {
+                ui.request_repaint();
+            }
+        }
+        if dx != 0.0 || dy != 0.0 {
             // A step of the wheel's is 40 of the page's.
-            say("scroll", 0, json!({ "dx": side / 40.0, "dy": scroll / 40.0 }));
+            say("scroll", 0, json!({ "dx": dx / 40.0, "dy": dy / 40.0 }));
         }
     }
 
@@ -1654,6 +1741,28 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notch_eases_and_a_swipe_goes_on() {
+        let (mut g, mut at) = (Glide::default(), Instant::now());
+        let mut step = |g: &mut Glide, dy: f32, notches: bool, stop: bool, lifted: bool| {
+            at += Duration::from_micros(8333);
+            g.step(0.0, dy, notches, stop, lifted, at).1
+        };
+        let first = step(&mut g, 60.0, true, false, false);
+        let all = first + (0..60).map(|_| step(&mut g, 0.0, false, false, false)).sum::<f32>();
+        assert!(first < 20.0 && (all - 60.0).abs() < 0.01 && !g.goes(), "{first} {all}");
+        // Fingers: as they go, and on once they lift, until pressed.
+        assert_eq!((0..20).map(|_| step(&mut g, 10.0, false, false, false)).sum::<f32>(), 200.0);
+        let on: Vec<f32> = (0..20).map(|i| step(&mut g, 0.0, false, false, i == 0)).collect();
+        assert!(on[0] > 8.0 && on.windows(2).all(|w| w[1] < w[0]) && g.goes(), "{on:?}");
+        assert_eq!(step(&mut g, 0.0, false, true, false), 0.0);
+        assert!(!g.goes());
+        // Resting before they lift, it stays.
+        (0..20).for_each(|_| drop(step(&mut g, 10.0, false, false, false)));
+        (0..30).for_each(|_| assert_eq!(step(&mut g, 0.0, false, false, false), 0.0));
+        assert_eq!(step(&mut g, 0.0, false, false, true), 0.0);
+    }
 
     #[test]
     fn what_is_typed_is_an_address_or_searched_for() {
