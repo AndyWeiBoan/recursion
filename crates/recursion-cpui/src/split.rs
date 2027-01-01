@@ -469,7 +469,7 @@ mod tests {
             h.settle();
             let edge = h.find(Role::Splitter, "左右的分隔線").unwrap().rect().x;
             let first = |role, n: &str| h.all(role).into_iter().filter(|e| e.name() == Some(n)).map(|e| e.rect().right()).fold(f32::MAX, f32::min);
-            let (bubble, tool) = (first(Role::Label, "看一下這段"), first(Role::Button, "素材：討論串、文件、任務、投票"));
+            let (bubble, tool) = (first(Role::Label, "看一下這段"), first(Role::Button, "地圖：說過的事，點了回到那裡"));
             assert!(bubble < edge && tool < edge && edge - tool < 20.0, "{part}: {bubble} {tool} {edge}");
         }
     }

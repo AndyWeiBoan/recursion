@@ -2,7 +2,7 @@
 
 use crate::chat::WIDE;
 use crate::icons;
-use crate::look::{avatar, beside, look, tool, tool_if, Icon, Look};
+use crate::look::{avatar, beside, lasts, look, now, tool, tool_if, Icon, Look};
 use crate::model::{Chat, Member, Spell};
 use crate::settings::{self, Of};
 use crate::view::{Act, Draft, Window};
@@ -192,7 +192,11 @@ pub fn queue(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: 
 /// What the agent of a card is on, over its box.
 pub fn line_of(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel: &str) {
     let all = chat.doing();
-    let Some((_, what, step)) = all.first() else { return };
+    if all.is_empty() {
+        return background(ui, l, chat);
+    }
+    background(ui, l, chat);
+    let (_, what, step) = &all[0];
     let (busy, ink) = (chat.active, ui.theme().foreground);
     ui.row().w_fill().h(24).pl(6).gap(8).items_center().children(|ui| {
         if busy {
@@ -205,8 +209,37 @@ pub fn line_of(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, chat: &Chat, panel
     });
 }
 
+/// How many of what runs in the background are told, a line each.
+const TOLD: usize = 3;
+
+/// What runs in the background, and for how long: one sees that it goes on.
+fn background(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
+    let all = chat.background();
+    if all.iter().any(|t| t.2 > 0) {
+        ui.request_repaint_after(crate::sys::time::Duration::from_secs(1));
+    }
+    // Beside a long name all of a row would be made narrower: these keep the room they need.
+    let whole = |ui: &mut Ui<'_>, text: &str| {
+        let room: f32 = text.chars().map(|c| if c.is_ascii() { 7.5 } else { 12.5 }).sum();
+        ui.row().min_w(room).children(|ui| drop(ui.text(text).text_size(12.5).tabular_nums(true).text_color(l.dim)));
+    };
+    for (i, (m, what, since)) in all.iter().take(TOLD).enumerate() {
+        ui.key(("background", i), |ui| ui.row().w_fill().h(24).px(2).gap(8).items_center().children(|ui| {
+            ui.row().size(20, 20).center().children(|ui| avatar(ui, &m.kind, 18));
+            ui.text(format_args!("@{} {what}", m.alias)).text_size(12.5).text_color(l.dim).truncate();
+            if *since > 0 {
+                whole(ui, &format!("· {}", lasts(now().saturating_sub(*since))));
+            }
+            if i + 1 == TOLD && all.len() > TOLD {
+                whole(ui, &tr!("還有 {} 個", all.len() - TOLD));
+            }
+        }));
+    }
+}
+
 /// Everyone still at work, on one line over the box: scrolling up never hides it.
 fn busy_line(ui: &mut Ui<'_>, l: Look, chat: &Chat) {
+    background(ui, l, chat);
     let all = chat.doing();
     if all.is_empty() {
         return;

@@ -24,6 +24,7 @@ mod icons;
 mod join;
 mod know;
 mod look;
+mod map;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
 mod markdown;

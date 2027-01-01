@@ -153,6 +153,12 @@ pub fn line(x: &Message, text: &str, by: &str, answers: Option<u64>, names_me: b
 }
 
 impl Hub {
+    /// The map of a chat, for its window.
+    pub fn map(&self, panel: &str) -> Value {
+        let points = self.with_ws(panel, |ws| crate::matters::map(&ws.messages));
+        json!({ "t": "ws_map", "panel": panel, "points": points })
+    }
+
     /// The human says a matter of a chat (matters.rs) is over, or that it isn't.
     pub fn close_matter(&self, panel: &str, key: &str, over: bool) {
         self.with_ws(panel, |ws| crate::matters::close(&mut ws.closed, key, over, now_ms()));

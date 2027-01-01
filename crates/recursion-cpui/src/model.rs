@@ -4,7 +4,7 @@
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -599,22 +599,30 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// What each agent still at work is on, those doing the same together (BusyLine in
+    /// What runs in the background for the agents: whose, what, and since when (0: not told).
+    pub fn background(&self) -> Vec<(&Member, String, u64)> {
+        let text = |t: &Value, k: &str| t[k].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        self.members.iter().flat_map(|m| m.bg_tasks.iter().map(move |t| {
+            let what = text(t, "description");
+            (m, if what.is_empty() { tr!("在背景工作").into() } else { tr!("背景：{what}") }, t["since"].as_u64().unwrap_or(0))
+        })).collect()
+    }
+
+    /// What each agent in a turn is on, those doing the same together (BusyLine in
     /// ui/src/WorkspaceView.tsx): who, the words, and whether it is a step of its own list.
     pub fn doing(&self) -> Vec<(Vec<&Member>, String, bool)> {
         let (mut steps, mut rest): (Vec<(Vec<&Member>, String, bool)>, Vec<(Vec<&Member>, String, bool)>) = Default::default();
-        for m in self.members.iter().filter(|m| !m.idle() || !m.bg_tasks.is_empty()) {
+        for m in self.members.iter().filter(|m| !m.idle()) {
             // The list it wrote in this turn, if it did (not one a turn before it left, stopped or
             // not); while it compacts it is at none of its steps.
             let mut own = self.messages.iter().rev().filter(|x| x.from == m.id);
-            let list = own.find(|x| x.kind == "todo" || x.turn).filter(|x| x.kind == "todo" && x.ts >= m.busy_at && !m.idle() && m.status != "compacting");
+            let list = own.find(|x| x.kind == "todo" || x.turn).filter(|x| x.kind == "todo" && x.ts >= m.busy_at && m.status != "compacting");
             let list = list.or_else(|| self.messages.iter().rev().find(|x| x.kind == "todo" && x.from == m.id).filter(|x| m.status != "compacting" && self.goes_on(x)));
             if let Some((i, s, of)) = list.and_then(|x| x.todos.iter().position(|t| t.state == "doing").map(|i| (i, &x.todos[i], x.todos.len()))) {
                 steps.push((vec![m], tr!("正在：{}（{} / {of}）", s.text, i + 1), true));
                 continue;
             }
             let what = match m.status.as_str() {
-                _ if m.idle() => tr!("背景工作中…"),
                 "starting" => tr!("啟動中…"),
                 "compacting" => tr!("壓縮中…"),
                 "waiting_permission" => tr!("等你核准…"),
@@ -894,6 +902,12 @@ pub struct Model {
     pub spell_uses: HashMap<String, usize>,
     /// What was found of the words looked for (find.rs).
     pub found: Option<crate::find::Found>,
+    /// The maps of chats (map.rs).
+    pub maps: HashMap<String, Vec<crate::map::Point>>,
+    /// Those that came and weren't looked at yet.
+    pub mapped: HashSet<String>,
+    /// The daemon is of before there were any: not asked again.
+    pub no_maps: bool,
     /// The chat a question on Welcome made.
     pub answered: Option<String>,
     /// Done as asked, to be said once.
@@ -1004,7 +1018,9 @@ impl Model {
         }
         if kind == "error" {
             let why = m["msg"].as_str().unwrap_or("?");
-            if !self.tasks.unknown(why) {
+            if why.contains("unknown variant `ws_map`") {
+                self.no_maps = true;
+            } else if !self.tasks.unknown(why) {
                 self.error = Some(why.into());
             }
             return;
@@ -1023,6 +1039,11 @@ impl Model {
                 return;
             }
             "ws_found" => return self.found = Some(read(&mut m)),
+            "ws_map" => {
+                let (panel, points) = (m["panel"].as_str().unwrap_or_default().to_string(), list(&mut m["points"]));
+                self.mapped.insert(panel.clone());
+                return drop(self.maps.insert(panel, points));
+            }
             "tasks" => return self.tasks.report(&mut m),
             "task_turn" => return self.tasks.turn(&mut m),
             "usage_report" => return self.reports.usage = Some((crate::look::now(), read(&mut m))),
@@ -1300,6 +1321,7 @@ impl Model {
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.
     /// The line dropped: what is said till a chat is sent whole again isn't had.
     pub fn dropped(&mut self) {
+        self.no_maps = false;
         for c in self.chats.values_mut() {
             c.whole_to = c.whole_to.or(Some(c.messages.last().map_or(0, |m| m.seq)));
             c.loading_older = false;

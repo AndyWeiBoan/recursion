@@ -923,6 +923,28 @@ mod tests {
     }
 
     #[test]
+    fn what_the_map_goes_to_is_marked_in_whichever_card_it_is() {
+        let all: Vec<Value> = (1..61).map(|i| msg(i, if i % 2 == 0 { "a" } else { "b" }, &format!("第 {i} 句\n\n別的話"))).collect();
+        let mut h = chat(2, (1500, 800), true, all);
+        h.settle();
+        h.app.materials = Some(crate::materials::Tab::Map);
+        h.settle();
+        let used = h.app.card.clone();
+        for n in [11u64, 20, 31] {
+            let points: Vec<Value> = [1, n, n + 1].iter().map(|i| json!({ "id": format!("m{i}"), "seq": i, "ts": 1, "text": format!("那件 {i}") })).collect();
+            h.app.model.apply(json!({ "t": "ws_map", "panel": "p", "points": points }));
+            h.settle();
+            h.click(Role::Label, &format!("那件 {n}"));
+            h.settle();
+            let (left, words) = (h.app.mat.left(), format!("第 {n} 句"));
+            let r = h.all(Role::Label).iter().find(|e| e.name().is_some_and(|x| x.contains(&words))).map(|e| e.rect());
+            assert!(r.is_some_and(|r| r.x < left && (60.0..760.0).contains(&r.y)), "{n}: {r:?}");
+            assert_eq!((h.app.mat.map.line(&h.app.model.maps["p"]), h.app.find.jump.is_none()), (Some(n), true));
+            assert_eq!(h.app.card, used, "whom one writes to stays");
+        }
+    }
+
+    #[test]
     fn one_conversation_says_where_it_was_in_parallel() {
         let lines = |h: &Harness<Window>| h.app.lines["p"].1.iter().filter_map(|r| match r { crate::chat::Row::Mode { at, on } => Some((*at, *on)), _ => None }).collect::<Vec<_>>();
         let mut h = chat(3, (1280, 820), false, talk());

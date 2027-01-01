@@ -846,19 +846,19 @@ impl Reader {
                     }
                 }
                 // A command still running goes on in the background; its card waits for the result.
-                let running: Vec<(String, String, String)> = self
+                let running: Vec<(String, String, String, u64)> = self
                     .items
                     .iter()
                     .filter_map(|(item, id)| {
-                        hub.with_ws(&panel, |ws| match ws.message_mut(id).map(|m| &m.body) {
-                            Some(Body::Tool { name, summary, result: None, .. }) if name == "Shell" => Some((item.clone(), id.clone(), summary.clone())),
+                        hub.with_ws(&panel, |ws| match ws.message_mut(id).map(|m| (&m.body, m.ts)) {
+                            Some((Body::Tool { name, summary, result: None, .. }, ts)) if name == "Shell" => Some((item.clone(), id.clone(), summary.clone(), ts)),
                             _ => None,
                         })
                     })
                     .collect();
                 if !running.is_empty() {
-                    let tasks: Vec<BgTask> = running.iter().map(|(item, _, summary)| BgTask { id: item.clone(), kind: "command".into(), description: summary.clone() }).collect();
-                    self.bg.extend(running.into_iter().map(|(item, id, _)| (item, id)));
+                    let tasks: Vec<BgTask> = running.iter().map(|(item, _, summary, ts)| BgTask { id: item.clone(), kind: "command".into(), description: summary.clone(), since: *ts }).collect();
+                    self.bg.extend(running.into_iter().map(|(item, id, ..)| (item, id)));
                     hub.update_member(&panel, &member, |m| m.bg_tasks.extend(tasks));
                 }
                 // Anything still marked streaming from this turn is done.

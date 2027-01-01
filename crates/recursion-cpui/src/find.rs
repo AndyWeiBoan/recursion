@@ -58,6 +58,8 @@ pub struct Jump {
     pub panel: String,
     pub id: String,
     pub seq: u64,
+    /// To its beginning, put at the top: no words of it are looked for.
+    pub top: bool,
     /// How many times its line was drawn since it was scrolled to.
     pub drawn: Option<u8>,
 }
@@ -184,7 +186,7 @@ impl Window {
         (self.find.at, self.find.reveal) = (Some(i), true);
         match h.recap {
             Some(id) => self.acts.push(Act::Recap { panel: f.panel.clone(), id, at: Some(h.seq) }),
-            None => self.find.jump = Some(Jump { panel: f.panel.clone(), id: h.id.clone(), seq: h.seq, drawn: None }),
+            None => self.find.jump = Some(Jump { panel: f.panel.clone(), id: h.id.clone(), seq: h.seq, top: false, drawn: None }),
         }
         self.find.again = true;
     }
@@ -330,7 +332,12 @@ impl Window {
         }
         let to = cards.iter().find(|k| self.carded.get(*k).is_some_and(|c| c.messages.iter().any(|m| m.id == id))).cloned();
         match (&to, &mut self.find.jump) {
-            (Some(k), Some(j)) => j.panel = k.clone(),
+            (Some(k), Some(j)) => {
+                j.panel = k.clone();
+                if let Some(g) = &mut self.mat.map.gone {
+                    g.card = Some(k.clone());
+                }
+            }
             _ => {
                 self.find.jump = None;
                 self.acts.push(Act::Say(tr!("這則訊息在聊天裡沒有顯示").into()));
@@ -342,13 +349,20 @@ impl Window {
     /// What was fetched to be gone to is let go of, once it is looked at no more: a long chat is
     /// tens of MB.
     pub fn let_go_found(&mut self, panel: &str, at_end: bool) {
-        if self.materials != Some(Tab::Find) {
-            (self.find.jump, self.find.at) = (None, None);
+        let goes = matches!(self.materials, Some(Tab::Find | Tab::Map));
+        if !goes {
+            // Of another beside it, it goes on.
+            self.find.jump.take_if(|j| crate::cards::real(&j.panel) == crate::cards::real(panel));
+        }
+        // What another beside it looks for stays.
+        let of = self.model.found.as_ref().is_none_or(|f| f.panel == crate::cards::real(panel));
+        if self.materials != Some(Tab::Find) && of {
+            self.find.at = None;
             if self.mat.tab != Some(Tab::Find) || !self.mat.there {
                 self.model.found = None;
             }
         }
-        if !at_end || self.materials == Some(Tab::Find) || self.find.fetched.as_deref() != Some(panel) || self.kept.is_some() {
+        if !at_end || goes || self.find.fetched.as_deref() != Some(panel) || self.kept.is_some() {
             return;
         }
         self.find.fetched = None;
@@ -387,6 +401,18 @@ mod tests {
         assert_eq!((marked(&b[0]), marked(&b[1])), (vec!["Scroll".to_string(), "scroll".into()], vec!["Scroll".to_string()]));
         assert_eq!(read("沒有")[1], markdown::Block::Code { lang: "rust".into(), text: "let x = Scroll;".into() });
         assert!(words("#12").is_empty() && enough("#1") && !enough("#") && !enough("a") && enough("好"));
+    }
+
+    #[test]
+    fn what_one_looks_for_is_kept_by_the_map_of_another_beside_it() {
+        let mut w = Window::new(Default::default(), true);
+        w.materials = Some(Tab::Map);
+        let found = |w: &mut Window| (w.model.found, w.find.at) = (Some(Found { panel: "q".into(), ..Default::default() }), Some(3));
+        found(&mut w);
+        w.let_go_found("p", true);
+        assert!(w.model.found.is_some() && w.find.at == Some(3));
+        w.let_go_found("q", true);
+        assert!(w.model.found.is_none() && w.find.at.is_none());
     }
 
     /// With a daemon of its own (JOIN: its home, PANEL: a long chat of it, SEQ: one far up): what

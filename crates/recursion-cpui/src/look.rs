@@ -461,6 +461,15 @@ pub fn clock(ms: u64) -> String {
     format!("{h:02}:{m:02}")
 }
 
+/// How long something has run, to the second.
+pub fn lasts(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..60 => tr!("{s} 秒"),
+        s @ 60..3600 => tr!("{} 分 {} 秒", s / 60, s % 60),
+        s => tr!("{} 小時 {} 分", s / 3600, s / 60 % 60),
+    }
+}
+
 pub fn ago(ms: u64) -> String {
     match now().saturating_sub(ms) / 60_000 {
         0 => tr!("剛剛").into(),

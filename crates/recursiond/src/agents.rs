@@ -4110,17 +4110,19 @@ impl ClaudeReader {
                 if !self.current() {
                     return;
                 }
+                let before = hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.clone())).unwrap_or_default();
                 let tasks: Vec<BgTask> = v["tasks"]
                     .as_array()
                     .map(|a| {
                         a.iter()
                             .filter_map(|t| {
-                                Some(BgTask { id: t["task_id"].as_str()?.to_string(), kind: t["task_type"].as_str().unwrap_or("").to_string(), description: t["description"].as_str().unwrap_or("").to_string() })
+                                let id = t["task_id"].as_str()?;
+                                let since = before.iter().find(|b| b.id == id).map_or_else(crate::workspace::now_ms, |b| b.since);
+                                Some(BgTask { id: id.to_string(), kind: t["task_type"].as_str().unwrap_or("").to_string(), description: t["description"].as_str().unwrap_or("").to_string(), since })
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-                let before = hub.with_ws(&panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| m.bg_tasks.clone())).unwrap_or_default();
                 if before != tasks {
                     let new: Vec<String> = tasks.iter().filter(|t| !before.iter().any(|b| b.id == t.id)).map(|t| t.id.clone()).collect();
                     let ended: Vec<BgTask> = before.into_iter().filter(|b| !tasks.iter().any(|t| t.id == b.id)).collect();
@@ -4543,7 +4545,7 @@ fn squash(s: &str) -> String {
 /// `group_prompt`, with what only Claude needs. Its CLI stops for the human, in full access too and
 /// whatever they allowed before, at a command it can't read as the shell will (2.1.358: `${(f)x}`).
 fn claude_prompt(alias: &str) -> String {
-    format!("{}\n- In shell commands don't use zsh's expansion flags (`${{(f)x}}`, `${{(@)x}}`, `${{(s:,:)x}}`): Claude Code can't read them, so each such command stops and waits for the human's yes, even in full access. For a line at a time pipe into `while IFS= read -r x; do …; done` (or `xargs`) instead.", group_prompt(alias))
+    format!("{}\n{JOBS}\n- In shell commands don't use zsh's expansion flags (`${{(f)x}}`, `${{(@)x}}`, `${{(s:,:)x}}`): Claude Code can't read them, so each such command stops and waits for the human's yes, even in full access. For a line at a time pipe into `while IFS= read -r x; do …; done` (or `xargs`) instead.", group_prompt(alias))
 }
 
 fn group_prompt(alias: &str) -> String {
@@ -4611,6 +4613,11 @@ fn group_prompt(alias: &str) -> String {
          {about}{todo}- Reply in the human's language."
     )
 }
+
+/// Of Claude alone: its CLI wakes it when what it left running ends, Codex's doesn't.
+const JOBS: &str = "- What takes more than a minute (a build, a test suite), run in the background, each step as a job of its own: never several in one \
+script, you are only woken when the last of it ends. First what gives the human something to look at or try, then the checks. \
+Say what runs and about how long it takes, and as each ends say at once what came of it, also while others still run; say what isn't checked yet.";
 
 /// The to-do rule of the group prompt, while Recursion's to-do tool is on (Settings > Agents).
 fn todo_rule() -> &'static str {
@@ -5289,7 +5296,7 @@ mod subagent_fold {
         /// What runs in the background now, as Claude says it.
         fn runs(&self, on: &[&str]) {
             let before = self.hub.with_ws(&self.panel, |ws| ws.members[0].bg_tasks.clone());
-            let tasks: Vec<BgTask> = on.iter().map(|t| BgTask { id: t.to_string(), kind: "local_bash".into(), description: String::new() }).collect();
+            let tasks: Vec<BgTask> = on.iter().map(|t| BgTask { id: t.to_string(), kind: "local_bash".into(), description: String::new(), since: 0 }).collect();
             let new = tasks.iter().filter(|t| !before.iter().any(|b| b.id == t.id)).map(|t| t.id.clone()).collect();
             let ended: Vec<BgTask> = before.into_iter().filter(|b| !tasks.iter().any(|t| t.id == b.id)).collect();
             self.hub.update_member(&self.panel, "c", |m| m.bg_tasks = tasks);

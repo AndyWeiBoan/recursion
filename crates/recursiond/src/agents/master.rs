@@ -1272,7 +1272,7 @@ mod tests {
     fn runs(c: &Chat, who: &str, what: &str) {
         c.hub.with_ws(&c.p, |ws| {
             let m = ws.members.iter_mut().find(|m| m.id == who).unwrap();
-            m.bg_tasks = vec![crate::workspace::BgTask { id: "t".into(), kind: "local_bash".into(), description: what.into() }];
+            m.bg_tasks = vec![crate::workspace::BgTask { id: "t".into(), kind: "local_bash".into(), description: what.into(), since: 0 }];
         });
     }
 
