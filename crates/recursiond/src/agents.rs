@@ -44,7 +44,7 @@ mod tidy;
 mod split;
 mod steps;
 mod stuck;
-pub use auto::{allow_workflow_checks, pick_parts, run_dir, run_rule, try_check, try_star_script};
+pub use auto::run_dir;
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
@@ -1606,12 +1606,6 @@ impl Hub {
                 }
                 None => msg.run = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned()),
             }
-        }
-        // A debate's record (its document) and what its turn changed go in its card, not the chat;
-        // what a workflow's step makes stays in the chat.
-        if speaking && msg.run.is_none() && matches!(msg.body, Body::Doc { .. } | Body::Changes { .. }) {
-            let tag = self.rt(panel, |r| r.turn_run.get(&msg.from).cloned());
-            msg.run = tag.filter(|t| self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.id == t.plan && l.from.as_ref().is_some_and(|f| f.debate.is_some()))));
         }
         // Answering the master: kept with what it asked. What it makes or changes stays in the chat.
         if speaking && msg.run.is_none() && matches!(msg.body, Body::Text { .. } | Body::Tool { .. } | Body::Todo { .. } | Body::Think { .. }) {
@@ -3648,35 +3642,12 @@ impl Hub {
         }
         text.push_str(&batch.join("\n\n"));
 
-        // Woken for a debate (its step, a reminder of it, its vote): all this turn says is the
-        // debate's, kept out of the chat (its card shows it).
-        let debate_tag = self.with_ws(panel, |ws| {
-            let debate = |plan: &str| ws.todo_lists.iter().find(|l| l.id == plan && l.from.as_ref().is_some_and(|f| f.debate.is_some()));
-            ws.messages.iter().filter(|x| x.seq > m.seen).rev().find_map(|x| match &x.body {
-                Body::Run { plan, woke: Some(w), .. } if *w == m.id => debate(plan)?
-                    .items
-                    .iter()
-                    .rev()
-                    .find(|t| t.worker.as_deref() == Some(m.id.as_str()) || (t.worker.is_none() && t.done_by.as_deref() == Some(m.id.as_str())))
-                    .map(|t| crate::workspace::RunTag::new(plan.clone(), t.id.clone())),
-                Body::Poll { poll } => {
-                    let p = ws.polls.iter().find(|p| p.id == *poll)?;
-                    let t = p.task.clone()?;
-                    debate(&t.plan)?;
-                    p.voters.contains(&m.id).then_some(t)
-                }
-                _ => None,
-            })
-        });
         // What an earlier turn left (one stopped by force never reported its end).
         self.think_over(panel, &m.id);
         self.inquiries_handed(panel, &m.id);
         self.rt(panel, |r| {
             r.turn_first.remove(&m.id);
-            match debate_tag {
-                Some(t) => r.turn_run.insert(m.id.clone(), t),
-                None => r.turn_run.remove(&m.id),
-            };
+            r.turn_run.remove(&m.id);
         });
         // The session's MCP servers, or its model, effort or mode changed since it started: start
         // it again (its conversation resumes).
@@ -4673,14 +4644,13 @@ fn spawn_trigger(hub: Arc<Hub>, panel: String, member: String, cwd: String) {
 
 /// What the composer's menu can ask of the agents: anything else sent is dropped. The one list,
 /// kept with the words for each (a missing one silently lost Let me pick and Show me, 1.2.13–1.2.16).
-const ASKS: &[&str] = &["doc", "todo", "workflow", "nvim", "vscode", "pick", "show", "redo", "recheck"];
+const ASKS: &[&str] = &["doc", "todo", "nvim", "vscode", "pick", "show", "redo", "recheck"];
 
 /// What a pick from the composer's menu asks of the agents, said plainly after the message.
 fn ask_brief(a: &str) -> &'static str {
     match a {
         "doc" => "\n(the human asks for this as a document: write it with the `doc_write` tool, then keep your chat reply short. A `doc_write` document is kept on this computer, in Recursion, not published online, so a project rule against online docs or artifacts doesn't bar it)",
         "todo" => "\n(the human asks for this as a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`)",
-        "workflow" => "\n(the human asks for this as a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; the human reads it, edits it if needed, publishes it and runs it with ▶)",
         "nvim" => "\n(the human asks to be shown this in Neovim: open the files at their lines with the `file_open` tool, editor \"nvim\", then say in a line what you opened; never run an editor in your own shell)",
         "vscode" => "\n(the human asks to be shown this in VS Code: open the files at their lines with the `file_open` tool, editor \"vscode\", then say in a line what you opened)",
         "pick" => "\n(the human asks to pick: answer with an ```openui card in your reply, not a document: the options as `Choices`, or `Compare` of `Option`s when they differ in more than a word, `Ask` for several questions at once, or `Form` for several things to fill in; a line or two of advice after it at most. Their pick comes back as their reply)",
@@ -5515,7 +5485,7 @@ mod ask_brief_tests {
         let types = include_str!("../../../ui/src/types.ts");
         let line = types.lines().find(|l| l.starts_with("export type Ask =")).expect("the UI's Ask type");
         let ui: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-        assert!(ui.len() >= 8, "read the UI's asks: {ui:?}");
+        assert!(ui.len() >= 7, "read the UI's asks: {ui:?}");
         for a in &ui {
             assert!(ASKS.contains(a), "the UI sends \"{a}\" but the daemon drops it");
             assert!(!ask_brief(a).is_empty(), "\"{a}\" is kept but tells the agents nothing");
@@ -5527,12 +5497,7 @@ mod ask_brief_tests {
     }
 
     #[test]
-    fn as_a_workflow_designs_a_draft_and_does_none_of_it() {
-        let b = ask_brief("workflow");
-        assert!(b.contains("`workflow_write`"), "it is saved as a workflow draft");
-        assert!(b.contains("Don't carry out any of it"), "nothing of it is done now");
-        assert!(!b.contains("then take tasks"), "no taking tasks to do them");
-        // A todo list is still laid out and done at once.
+    fn a_todo_list_is_laid_out_and_done_at_once() {
         assert!(ask_brief("todo").contains("task_claim"));
         assert_eq!(ask_brief("nope"), "");
     }

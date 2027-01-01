@@ -2,11 +2,9 @@ import { useChatCanvas } from "./ChatCanvas";
 // Group-chat panel. Chat layout: your messages on the right, agents on the left with avatar + name.
 import { WikiViewer } from "./WikiViews";
 import { SwarmCard, SwarmNote, swarmPlans, swarmTurns, TaskChatView } from "./Swarm";
-import { openTasks, Reassign, StuckActions, stuckStep, WaitActs } from "./TasksPage";
-import { leftUndone } from "./Todos";
-import { runWorkflow, startDebate } from "./Workflows";
-import { useWorkflows } from "./workflowStore";
-import { retiredSpell, WORKFLOWS } from "./retired";
+import { stuckStep } from "./TasksPage";
+import { } from "./Todos";
+import { retiredSpell } from "./retired";
 import { ChatSettingsForm } from "./ScopeSettings";
 import { openSettings } from "./Settings";
 import { castOf, SpellChip, useSpells } from "./Spells";
@@ -34,7 +32,7 @@ import { overlay } from "./browsers";
 import { KnowledgeChangeView } from "./KnowledgeChange";
 import { openThreadsFor, openWholeThread, previewInDrawer, showInChat, ThreadDrawer } from "./ThreadDrawer";
 import { outcome, PollCard, PollForm } from "./Polls";
-import { closeThreads, openRun, openThreads, useThreadsUI } from "./threadsUI";
+import { closeThreads, openThreads, useThreadsUI } from "./threadsUI";
 import { onGoTo, onReveal } from "./reveal";
 import { ModelRefresh } from "./ModelRefresh";
 import { accountName, isMac, onChatRequest, requestChatSettings, onUnqueued, toast, onReconnect, openExternal, grantComputerFiles, pasteImage, send, useAccounts, useAllAccounts, useChatSkills, useModels, useServerModels, useRoster, useSelect, useSnapshot, useWorkspace, getWorkspace, loadOlder, useOlder } from "./client";
@@ -44,7 +42,7 @@ import { ChangesCard, openDiff } from "./DiffView";
 import { RecapDialog, RecapStatus, RecapViewer, recapBlocked } from "./RecapViews";
 import { takeDrops } from "./drop";
 import { addToChat, mediaPayload, RefChip, takeRefs } from "./refs";
-import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type Bilingual, type ChatMode, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Task, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
+import { chatsOf, leaves, PERM_MODES, type Account, type AgentDefaults, type AgentKind, type Ask, type Bilingual, type ChatMode, type ChatSkill, type CodeSel, type PermMode, type DocVia, type Member, type Msg, type OutputRef, type Plan, type Poll, type Round, type Thread, type TurnUsage, type Workspace, type Rating, type SpellUse } from "./types";
 import { TurnActions } from "./TurnActions";
 import { markSeen } from "./seen";
 import { Follow, following } from "./follow";
@@ -706,28 +704,23 @@ export function ChatHeadButtons({ panel }: { panel: string }) {
   );
 }
 
-/** Materials (素材): opens the drawer of what the chat made; a dot when some are new or a run waits. */
+/** Materials (素材): opens the drawer of what the chat made; a dot when some are new. */
 function MaterialsButton({ panel, ws }: { panel: string; ws: Workspace }) {
   const ui = useThreadsUI(panel);
   // What the drawer lists that the human hasn't opened it to see yet (their own pictures aside).
   const listed = [ws.threads, (ws.artifacts ?? []).filter((a) => a.kind !== "page"), ws.polls].flatMap((l) => (l ?? []).filter((x) => !x.removed).map((x) => x.id));
   const unseen = useUnseen(`recursion.seen.${panel}`, listed, ui.open);
-  // Runs waiting for the human (debates and workflows' runs): said on the button, and a click goes
-  // to them (辯論 when a debate waits, else 任務).
-  const waiting = (ws.todo_lists ?? []).filter((l) => l.from && needsYou(l));
-  const needing = waiting.length;
-  const where = waiting.some((l) => l.from?.debate) ? ("debate" as const) : ("todo" as const);
   // Open on 素材 (the drawer shows 檔案 or 素材, one at a time).
   const mine = ui.open && ui.view.kind !== "files";
   return (
     <button
       className={`head-btn${mine ? " on" : ""}`}
-      onClick={() => (mine ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "", ...(needing ? { filter: where } : {}) }))}
+      onClick={() => (mine ? closeThreads(panel) : openThreads(panel, { view: { kind: "list" }, msg: null, query: "" }))}
       title={tr("outputs.title") + " · " + tr("outputs.buttonHint")}
       aria-label={tr("outputs.title")}
     >
       <Icon name="outputs" size={15} />
-      {(unseen > 0 || needing > 0) && <span className={`head-dot${needing ? " warn" : ""}`} title={needing ? tr("run.needCount", { n: needing }) : tr("outputs.new", { n: unseen })} />}
+      {unseen > 0 && <span className="head-dot" title={tr("outputs.new", { n: unseen })} />}
     </button>
   );
 }
@@ -1315,13 +1308,10 @@ function SelTag({ sel }: { sel: CodeSel }) {
 const ASKS: { id: Ask; icon: IconName; label: string; hint: string }[] = [
   { id: "doc", icon: "doc", get label() { return tr("ask.doc"); }, get hint() { return tr("ask.docHint"); } },
   { id: "todo", icon: "todo", get label() { return tr("ask.todo"); }, get hint() { return tr("ask.todoHint"); } },
-  { id: "workflow", icon: "workflow", get label() { return tr("ask.workflow"); }, get hint() { return tr("ask.workflowHint"); } },
   // Answered in the chat as an OpenUI card: options to pick from, or how something will look.
   { id: "pick", icon: "poll", get label() { return tr("ask.pick"); }, get hint() { return tr("ask.pickHint"); } },
   { id: "show", icon: "preview", get label() { return tr("ask.show"); }, get hint() { return tr("ask.showHint"); } },
 ];
-// A plan is one kind or the other: asking for one takes the other back.
-const OTHER_PLAN: Partial<Record<Ask, Ask>> = { todo: "workflow", workflow: "todo" };
 
 /** One of them on a message (or, with `onRemove`, in the composer). */
 /** The Skill picked for a message, in the composer (removable) and on the sent bubble. */
@@ -1661,18 +1651,6 @@ const SHOWN = 60;
 /** How many earlier messages are fetched at a time, scrolled up past those the chat came with. */
 const OLDER_BATCH = 300;
 
-// Memoized: a change elsewhere in the chat (Materials, a todo list) doesn't redraw the whole log.
-/** A debate, as one card: where it is, who is speaking or what it waits for, each speech a click
- *  away, and 終止. Its speeches are its steps' results (each speaker's task_done). */
-/** The debates folded on this device (their plan ids). */
-function foldedDebates(): Set<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem("recursion.debateFolded") ?? "[]") as string[]);
-  } catch {
-    return new Set();
-  }
-}
-
 /** "1h 4m", "3m 20s", "45s". */
 /** How long a run took (or has taken so far), by the clock: from when it started to its end, or
  *  the last thing that happened on it (a human's pass counts: waiting for them is part of it).
@@ -1689,251 +1667,11 @@ function dur(ms: number) {
   if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
   return sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
 }
-/** "1.2M", "45k", "800". */
-function kTok(n: number) {
-  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`;
-}
-
-/** Ends a run now: its steps left are skipped (it counts as failed), and the agents on its steps stop. */
-export function endRun(panel: string, plan: Plan) {
-  const working = plan.items.filter((t) => t.state === "doing" && t.worker && t.worker !== "you").map((t) => t.worker!);
-  send({ t: "plan_end", panel, list: plan.id });
-  for (const member of new Set(working)) send({ t: "ws_stop_agent", panel, member });
-}
 
 /** Whether a run waits for the human: paused, its next step nobody can take, or a task waiting. */
 export function needsYou(p: Plan) {
   return !!p.auto && (!!p.auto.paused || !!stuckStep(p) || p.items.some((t) => t.state === "waiting"));
 }
-
-/** A run's words, by task: what its agents said and did on each (the task's thread). */
-function runThreads(messages: Msg[] | undefined, plan: string) {
-  const by = new Map<string, Msg[]>();
-  for (const m of messages ?? []) if (m.run?.plan === plan && (m.kind === "text" || m.kind === "tool")) by.set(m.run.task, [...(by.get(m.run.task) ?? []), m]);
-  return by;
-}
-
-/** A workflow run (a debate is one), in Materials › 執行: its steps, who is on them, how long and
- *  how much; pause, stop, again; each step a click away from its result and what was said on it;
- *  a task waiting for the human answered right there. `focus`: asked for from the chat's line. */
-export function RunCard({ panel, plan, byId, aliases, result, focus, defaultFolded }: { panel: string; plan: Plan; byId: Map<string, Member>; aliases: Record<string, string>; result?: Msg[]; focus?: { task?: string; at: number }; defaultFolded?: boolean }) {
-  const [open, setOpen] = useState<string | null>(focus?.task ?? null);
-  const [all, setAll] = useState(false);
-  // Folded to its head (title, bar, totals) by a click on it; remembered per run on this device.
-  const [folded, setFolded] = useState(() => foldedDebates().has(plan.id) || !!defaultFolded);
-  const fold = () => {
-    const f = foldedDebates();
-    if (folded) f.delete(plan.id);
-    else f.add(plan.id);
-    try {
-      localStorage.setItem("recursion.debateFolded", JSON.stringify([...f].slice(-200)));
-    } catch {}
-    setFolded(!folded);
-  };
-  // Asked for from the chat: unfolded, all its steps, that task open.
-  useEffect(() => {
-    if (!focus) return;
-    setFolded(false);
-    setAll(true);
-    if (focus.task) setOpen(focus.task);
-  }, [focus?.at]);
-  const ws = useWorkspace(panel);
-  const threads = useMemo(() => runThreads(ws?.messages, plan.id), [ws?.messages, plan.id]);
-  const wfs = useWorkflows(panel);
-  const d = plan.from?.debate;
-  const items = plan.items;
-  // Through: done or failed. What a run left undone when it was stopped is marked done (skipped)
-  // but was never done: it doesn't count, and shows dim.
-  const done = items.filter((t) => (t.state === "done" && !leftUndone(plan, t)) || t.state === "failed").length;
-  const running = !!plan.auto;
-  const paused = !!plan.auto?.paused;
-  const failed = items.some((t) => t.state === "failed" && !t.ignored);
-  const status = running ? (paused ? tr("debate.st.paused") : tr("debate.st.running")) : (plan.ended && !plan.ended.ok) || (!d && failed) ? tr("debate.st.stopped") : tr("debate.st.done");
-  const who = (t: Task) => {
-    const id = t.worker ?? t.done_by ?? (typeof t.assign === "object" && "member" in t.assign ? t.assign.member : undefined);
-    // A step Recursion runs itself (the vote) has nobody's name on it.
-    return id && byId.has(id) ? "@" + byId.get(id)!.alias : "";
-  };
-  const mark = (t: Task) => (t.skipped ? "–" : t.state === "done" ? "✓" : t.state === "failed" ? "✕" : t.state === "doing" || t.state === "waiting" ? "●" : "○");
-  // Asked on the card itself (a click, then 確定終止 within a few seconds): a confirm box may be
-  // refused where the page is shown (a webview), and would answer no without asking.
-  const [sure, setSure] = useState(false);
-  useEffect(() => {
-    if (!sure) return;
-    const t = setTimeout(() => setSure(false), 4000);
-    return () => clearTimeout(t);
-  }, [sure]);
-  const stop = () => {
-    if (!sure) return setSure(true);
-    setSure(false);
-    endRun(panel, plan);
-  };
-  // Again: a debate with its topic and models; a workflow as it is now.
-  const w = !d ? wfs?.find((x) => x.id === plan.from?.workflow) : undefined;
-  const again = !WORKFLOWS ? undefined : d ? () => startDebate(panel, { topic: d.topic, models: d.picks?.length ? d.picks : undefined, modPick: d.mod_pick }) : w ? () => runWorkflow(panel, w) : undefined;
-  // While it runs, the steps done long ago fold behind a line; what is on now always shows.
-  const now = items.findIndex((t) => t.state !== "done" && t.state !== "failed");
-  const shown = all || !running || now < 0 ? items : items.filter((_, i) => i >= now - 2);
-  // When each step began and ended: its claim (or the step before's end), its done or fail.
-  const span = new Map<string, { from: number; to?: number }>();
-  {
-    let prev = plan.auto?.started ?? plan.created;
-    for (const t of items) {
-      const from = t.log?.find((e) => e.what === "claim")?.at ?? prev;
-      const to = [...(t.log ?? [])].reverse().find((e) => e.what === "done" || e.what === "fail")?.at;
-      span.set(t.id, { from, to });
-      if (to) prev = to;
-    }
-  }
-  const total = items.reduce((a, t) => (t.spent ? { tok: a.tok + t.spent.input + t.spent.output, cached: a.cached + (t.spent.cached ?? 0), usd: a.usd + t.spent.cost_usd } : a), { tok: 0, cached: 0, usd: 0 });
-  const agents = d ? new Set([d.moderator, ...d.debaters].filter(Boolean)).size : new Set(items.map((t) => t.done_by ?? t.worker).filter((w) => w && w !== "you" && w !== "auto")).size;
-  const busy = new Set(items.filter((t) => t.state === "doing" && t.worker).map((t) => t.worker)).size;
-  const stats = [
-    agents ? tr("debate.stat.agents", { n: agents }) : "",
-    running && !d ? tr("run.stat.atOnce", { n: busy, max: plan.from?.max_agents ?? 3 }) : "",
-    dur(runTook(plan, running)),
-    total.tok ? tr("tk.tokens", { n: kTok(total.tok) }) + (total.cached > 0 ? tr("tk.cachedPart", { n: kTok(total.cached) }) : "") : "",
-    total.usd >= 0.005 ? `$${total.usd.toFixed(2)}` : "",
-  ].filter(Boolean).join(" · ");
-  const stepStat = (t: Task) => {
-    const s = span.get(t.id)!;
-    const ms = s.to ? s.to - s.from : t.state === "doing" ? Date.now() - s.from : 0;
-    const tok = t.spent ? t.spent.input + t.spent.output : 0;
-    return [ms > 0 ? dur(ms) : "", tok ? kTok(tok) : ""].filter(Boolean).join(" · ");
-  };
-  const members = [...byId.values()];
-  return (
-    <div className={`debate-card${folded ? " folded" : ""}${needsYou(plan) ? " needs" : ""}`} id={`run-${plan.id}`}>
-      <div className="debate-head">
-        <button className="debate-fold" onClick={fold} aria-expanded={!folded} title={tr(folded ? "debate.unfold" : "debate.fold")}>
-          <span className="debate-chev" aria-hidden="true"><Icon name="dropdown" size={12} /></span>
-          <Icon name={d ? "poll" : "workflow"} size={14} />
-          <b>{d ? tr("debate.cardTitle", { topic: d.topic }) : plan.name}</b>
-        </button>
-        <span className={`debate-st${running && !paused ? " on" : ""}`}>{status}</span>
-        <span className="debate-sp" />
-        <span className="dim">{done}/{items.length}</span>
-        {/* Paused, it can't be started again while Workflow and Debate are hidden (only stopped). */}
-        {running && (WORKFLOWS || !paused) && (
-          <button className="debate-again" onClick={() => send({ t: "plan_auto", panel, list: plan.id, on: paused })} title={tr(paused ? "auto.startHint" : "auto.pauseHint")} aria-label={tr(paused ? "auto.start" : "auto.pause")}>
-            <Icon name={paused ? "play" : "pause"} size={13} />
-          </button>
-        )}
-        {running && (
-          <button className={`debate-again debate-end${sure ? " sure" : ""}`} onClick={stop} title={tr(d ? "debate.stopAsk" : "run.stopAsk")} aria-label={tr("debate.stop")}>
-            {sure ? tr("debate.stopSure") : <Icon name="stop" size={12} />}
-          </button>
-        )}
-        {!running && again && (
-          <button className="debate-again" onClick={again} title={tr("debate.again")} aria-label={tr("debate.again")}>
-            <Icon name="rewind" size={13} />
-          </button>
-        )}
-      </div>
-      <div className="debate-bar"><span style={{ width: `${(done / Math.max(1, items.length)) * 100}%` }} /></div>
-      {stats && <div className="debate-stats">{stats}</div>}
-      {/* Stuck: said, and what to do about it, even folded. */}
-      {stuckStep(plan) && (
-        <div className="debate-stuck">
-          <StuckActions panel={panel} l={plan} members={members} roles={[]} />
-        </div>
-      )}
-      {!folded && <>
-      {running && plan.auto?.why && <div className="debate-why">{plan.auto.why.replace(/^⚙\s*/, "")}</div>}
-      {!running && plan.ended && !plan.ended.ok && <div className="debate-why">{plan.ended.why}</div>}
-      <div className="debate-steps">
-        {shown.length < items.length && (
-          <button className="debate-more" onClick={() => setAll(true)}>
-            {tr("debate.earlier", { n: items.length - shown.length })}
-          </button>
-        )}
-        {shown.map((t) => {
-          const text = t.state === "failed" ? t.error : t.result;
-          const said = threads.get(t.id) ?? [];
-          const words = said.filter((m) => m.kind === "text").length;
-          const isOpen = open === t.id;
-          return (
-            <div key={t.id} className={`debate-step st-${t.state}${t.skipped ? " skipped" : ""}${leftUndone(plan, t) ? " undone" : ""}${isOpen ? " open" : ""}`}>
-              <button className="debate-line" disabled={!text && !said.length} onClick={() => setOpen(isOpen ? null : t.id)} aria-expanded={isOpen}>
-                <span className="debate-mark">{mark(t)}</span>
-                <span className="debate-who">{who(t)}</span>
-                <span className="debate-text">{t.text}</span>
-                {text && !isOpen ? <span className="debate-peek">{text.replace(/\s+/g, " ")}</span> : <span className="debate-sp" />}
-                {words > 0 && (
-                  <span className="debate-num" title={tr("run.said", { n: words })}>
-                    <Icon name="thread" size={11} /> {words}
-                  </span>
-                )}
-                {(() => { const st = stepStat(t); return st ? <span className="debate-num">{st}</span> : null; })()}
-              </button>
-              {t.state === "waiting" && (
-                <div className="debate-wait">
-                  <span className="debate-wait-why">{t.wait || tr("task.state.waiting")}</span>
-                  <span className="debate-wait-acts">
-                    <WaitActs panel={panel} list={plan.id} t={t} />
-                    <Reassign panel={panel} list={plan.id} t={t} members={members.filter((m) => !m.temp_run)} roles={[]} run={!d} />
-                    <button className="tk-btn tk-waitbtn" onClick={() => addToChat(panel, { ref: { kind: "todo", id: plan.id, item: t.id, title: t.text } })} title={tr("run.replyHint")}>
-                      {tr("run.reply")}
-                    </button>
-                  </span>
-                </div>
-              )}
-              {isOpen && (
-                <div className="debate-body">
-                  {text && <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(text, aliases, false, true) }} />}
-                  {said.length > 0 && (
-                    <div className="run-thread">
-                      {said.map((m) =>
-                        m.kind === "text" ? (
-                          <div key={m.id} className="run-said" data-msg={m.id}>
-                            <div className="run-said-head">
-                              <b style={{ color: colorFor(m.from) }}>@{byId.get(m.from)?.alias ?? "agent"}</b>
-                              <span className="dim">{new Date(m.ts).toTimeString().slice(0, 5)}</span>
-                            </div>
-                            <div className="md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text, aliases, false, true) }} />
-                          </div>
-                        ) : m.kind === "tool" ? (
-                          <div key={m.id} className="run-tool dim" title={m.summary}>
-                            {toolName(m.name)} · {m.summary}
-                          </div>
-                        ) : null,
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {!!result?.length && (
-        <div className="debate-result">
-          {result.map((r) =>
-            r.kind === "doc" ? (
-              // Each its message: a right-click gives a document's (or the text's) own menu.
-              <button key={r.id} className="m-doc debate-doc" data-msg={r.id} onClick={() => previewInDrawer(panel, { doc: r.doc })} title={tr("doc.previewHere")}>
-                <span className="m-doc-ic" aria-hidden="true">
-                  <Icon name="doc" size={15} />
-                </span>
-                <span className="m-doc-text">
-                  <b>{r.title}</b>
-                  <span>{tr("kind.doc")} · {tr("doc.clickToOpen")}</span>
-                </span>
-              </button>
-            ) : r.kind === "text" ? (
-              <div key={r.id} className="md" data-msg={r.id} dangerouslySetInnerHTML={{ __html: renderMarkdown(r.text, aliases, false, true) }} />
-            ) : null,
-          )}
-        </div>
-      )}
-      {d?.temp && running && <div className="dim debate-foot">{tr("debate.tempNote", { who: "@" + (byId.get(d.moderator)?.alias ?? "agent") })}</div>}
-      </>}
-    </div>
-  );
-}
-
-/** The workflow a run is of (none for a debate: those have a place of their own). */
-const wfOf = (plan: Plan) => (plan.from?.debate ? undefined : plan.from?.workflow);
 
 /** A run's line in the chat: it started, it waits for the human, or it ended; 打開 shows it in
  *  Materials › 執行. The card itself lives there, out of the conversation. */
@@ -1971,12 +1709,6 @@ function RunLine({ panel, plan, what, result, words }: { panel: string; plan: Pl
           <Icon name="doc" size={12} /> {r.title}
         </button>
       ))}
-      {/* Its card is in Workflow or 辯論, hidden for now: nowhere to open it in. */}
-      {WORKFLOWS && (
-        <button className="run-line-open" onClick={() => openRun(panel, plan.id, what === "need" ? stuck?.id : undefined, wfOf(plan))}>
-          {tr("run.line.open")}
-        </button>
-      )}
     </div>
   );
 }
@@ -2546,16 +2278,9 @@ const Transcript = memo(function Transcript({
       return (
         <div key={m.id} className="run-ask">
           <MessageView panel={panel} m={m} who={byId.get(m.from)} byId={byId} first aliases={aliases} threads={threadCounts.get(m.id) ?? 0} />
-          {/* Where it was asked: a link while Workflow shows, else only said. */}
-          {WORKFLOWS ? (
-            <button className="run-ask-from" onClick={() => openRun(panel, p.id, m.run!.task, wfOf(p))} title={tr("run.line.open")}>
-              <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
-            </button>
-          ) : (
-            <span className="run-ask-from">
-              <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
-            </span>
-          )}
+          <span className="run-ask-from">
+            <Icon name="workflow" size={11} /> {p.name}{task ? ` › ${task.text}` : ""}
+          </span>
         </div>
       );
     }
@@ -3113,15 +2838,9 @@ const MessageView = memo(function MessageView({
     // A swarm plan's latest line: the plan's card in its place.
     if (m.plan && !m.plan.startsWith("wf:")) return <SwarmAt panel={panel} plan={m.plan} line={m} />;
     if (!m.text) return null;
-    const wf = m.plan.startsWith("wf:") ? m.plan.slice(3) : null;
     return (
       <div className={`m-sys m-run${m.woke ? " woke" : ""}`} title={m.brief || undefined}>
         {m.text}
-        {wf && WORKFLOWS && (
-          <button className="link-btn" onClick={() => openTasks({ workflow: wf, edit: true })}>
-            {" "}{tr("wf.openDraft")}
-          </button>
-        )}
       </div>
     );
   }
@@ -3734,7 +3453,7 @@ function AskPicker({ cast, onPick, onClose }: { cast: SpellUse[]; onPick: (id: s
   const listed = spells.filter((x) => !x.hidden && !retiredSpell(x)).map((x, i) => ({ x, i, n: uses[x.id] ?? 0 }));
   listed.sort((a, b) => b.n - a.n || a.i - b.i);
   type Row = { id: string; label: string; hint: string; full?: string; cmd: string; on?: boolean };
-  const all: Row[] = listed.map(({ x }) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "debate" ? tr("spell.debateNote") : x.action === "swarm" ? tr("spell.swarmNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) }));
+  const all: Row[] = listed.map(({ x }) => ({ id: "spell:" + x.id, label: x.name, hint: x.action === "swarm" ? tr("spell.swarmNote") : firstSentence(x.prompt), full: x.prompt, cmd: "/" + x.name, on: cast.some((c) => c.name === x.name) }));
   const manage: Row = { id: "spells:manage", label: tr("spell.manage"), hint: "", cmd: "" };
   const words = q.trim().toLowerCase().replace(/^\//, "").split(/\s+/).filter(Boolean);
   const rest = all.length - SPELL_TOP;
@@ -4183,28 +3902,14 @@ function Composer({
   const { state: snap } = useSnapshot();
   const session = snap?.sessions.find((x) => x.windows.some((w) => leaves(w.root).includes(panel)))?.id;
   const edSel = useEditorSel(session);
-  // A debate on what was typed: its words the topic, its @named the debaters.
-  const debateOn = (said: string) => {
-    const named = [...said.matchAll(/(?:^|\s)@([\p{L}\p{N}_.-]+)/gu)].map((x) => x[1].replace(/\.+$/, "").toLowerCase());
-    const picks = members.filter((m) => named.includes(m.alias.toLowerCase())).map((m) => m.id);
-    const topic = said.replace(/(^|\s)@[\p{L}\p{N}_.-]+/gu, " ").replace(/\s+/g, " ").trim();
-    startDebate(panel, { topic, picks });
-    setText("");
-    setCaret(0);
-  };
   const submit = () => {
     if ((!text.trim() && !files.length && !refs.length && !edSel.length) || disabled) return;
-    // `/辯論 題目`: a debate on it, the @named debating (asked to confirm, then it starts).
-    const deb = /^\/(?:辯論|debate)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-    if (deb && WORKFLOWS && !rewindId) return debateOn(deb[1] ?? "");
     // `/name` at the start casts that spell (each one there, before the words).
     let said = text;
     const spells = [...cast];
     for (let m; (m = /^\s*\/(\S+)(?:\s+|$)/.exec(said)); ) {
       const sp = spellList.find((x) => !retiredSpell(x) && x.name.toLowerCase() === m![1].toLowerCase());
       if (!sp) break;
-      // The Debate spell, under whatever name: a debate on the rest.
-      if (sp.action === "debate") return rewindId ? undefined : (spellUsed([sp.id]), debateOn(said.slice(m[0].length)));
       if (!spells.some((x) => x.name === sp.name)) spells.push(castOf(sp));
       said = said.slice(m[0].length);
     }
@@ -4418,16 +4123,14 @@ function Composer({
           cast={cast}
           onPick={(pick) => {
             setAsking(false);
-            if (pick === "debate") return debateOn(text.replace(/^\/(?:辯論|debate)\s*/i, ""));
             if (pick === "spells:manage") return openSettings("spells");
             if (pick.startsWith("spell:")) {
               const sp = spellList.find((x) => "spell:" + x.id === pick);
-              if (sp?.action === "debate") return spellUsed([sp.id]), debateOn(text.replace(/^\/\S+\s*/, ""));
               if (sp) setCast((c) => (c.some((x) => x.name === sp.name) ? c.filter((x) => x.name !== sp.name) : [...c, castOf(sp)]));
               return ref.current?.focus();
             }
             const id = pick as Ask;
-            setAsks((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x.filter((y) => y !== OTHER_PLAN[id]), id]));
+            setAsks((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]));
             ref.current?.focus();
           }}
           onClose={(escaped) => (setAsking(false), escaped && ref.current?.focus())}

@@ -8,9 +8,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { send, useWorkspace } from "./client";
 import { openTodoCard } from "./TodoCard";
-import { CardRun } from "./Workflows";
-import { ChatTasks, openTasks } from "./TasksPage";
-import { stepsOf } from "./workflowStore";
+import { ChatTasks } from "./TasksPage";
 import { QuoteButton, startRefDrag, type Payload } from "./refs";
 import { t as tr } from "./i18n";
 import type { Member, PlanKind, Task, Plan, Workspace } from "./types";
@@ -18,17 +16,11 @@ import { Icon, type IconName } from "./icons";
 import { Avatar, modelLabel } from "./WorkspaceView";
 import { SwarmLead, swarmPlans, SwarmRow } from "./Swarm";
 import { actor, labels, openStep, steps, stopper, through } from "./tasks";
-import { WORKFLOWS } from "./retired";
 import { openList, openSubs } from "./todoOpen";
 export { showTodoList } from "./todoOpen";
 
 /** Steps the human wrote, not running by themselves: ticked off by hand like a todo list's. */
 const handTicked = (l: Plan) => !l.from && !(l.auto && !l.auto.paused);
-
-/** A task a run left undone when it ended short (stopped, or failed at an earlier step): marked
- *  done, skipped, but never done. */
-/** A run asked for from the chat: which, its task, and its workflow. */
-export type RunFocus = { plan: string; task?: string; workflow?: string; at: number };
 
 export const leftUndone = (l: Plan, t: Task) => t.state === "done" && !!t.skipped && !!l.ended && !l.ended.ok;
 export const progress = (l: Plan) => ({ done: l.items.filter((x) => x.state === "done" && !leftUndone(l, x)).length, total: l.items.length });
@@ -285,7 +277,6 @@ export function Peek({ panel, list, members: here, fresh, query }: { panel: stri
         )}
         <span className="todo-peek-text">{t.text}</span>
         <Waiting panel={panel} list={list} t={t} />
-        {WORKFLOWS && !list.from && t.state === "todo" && !t.archived && <CardRun panel={panel} list={list.id} item={t.id} />}
         {by && <Who id={by} members={members} />}
         <span className="todo-peek-acts" onClick={(e) => e.stopPropagation()}>
           {!flow && (t.archived ? (
@@ -386,8 +377,8 @@ export function AutoRun({ panel, list, compact }: { panel: string; list: Plan; c
       {running && <span className={`auto-tag${a?.why ? " held" : ""}`} title={a?.why || tr("auto.running")}><Icon name="auto" size={11} />{!compact && ` ${tr("auto.running")}`}</span>}
       {running && a?.why && !a.held && !compact && <span className="auto-why" title={a.why}>{a.why}</span>}
       {a?.paused && <span className="auto-tag off" title={a.why || undefined}>{tr("auto.pausedTag")}{a.why && !compact ? ` · ${a.why}` : ""}</span>}
-      {/* A workflow's or debate's run, while they are hidden: paused, it stays so. */}
-      {left && (WORKFLOWS || running || !list.from) && (
+      {/* A workflow's or debate's old run: paused, it stays so. */}
+      {left && (running || !list.from) && (
         <button className="auto-btn" onClick={() => send({ t: "plan_auto", panel, list: list.id, on: !running })} title={tr(running ? "auto.pauseHint" : "auto.startHint")}>
           <Icon name={running ? "stop" : "auto"} size={12} /> {tr(running ? "auto.pause" : "auto.start")}
         </button>
@@ -402,11 +393,7 @@ function Waiting({ panel, list, t }: { panel: string; list: Plan; t: Task }) {
   return (
     <span className="task-wait" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
       <span className="task-tag" title={t.wait}>{t.wait || tr("task.state.waiting")}</span>
-      {t.log?.[t.log.length - 1]?.what === "allow" ? (
-        <button className="task-hold" onClick={() => send({ t: "plan_check_allow", panel, list: list.id, id: t.id })} title={tr("auto.allowHint")}>{tr("auto.allow")}</button>
-      ) : (
-        <button className="task-hold" onClick={() => send({ t: "plan_task_resume", panel, list: list.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
-      )}
+      <button className="task-hold" onClick={() => send({ t: "plan_task_resume", panel, list: list.id, id: t.id })} title={tr("auto.resumeHint")}>{tr("auto.resume")}</button>
     </span>
   );
 }
@@ -603,11 +590,6 @@ function PlanView({ panel, list, members, back }: { panel: string; list: Plan; m
           ({p.done}/{p.total})
         </span>
         <AutoRun panel={panel} list={list} />
-        {WORKFLOWS && !list.from && items.length > 0 && (
-          <button className="task-select" onClick={() => openTasks({ seed: { panel, name: list.name, steps: stepsOf(items, st) } })} title={tr("wf.fromPlanHint")}>
-            {tr("wf.fromPlan")}
-          </button>
-        )}
         {view === "list" && items.length > 0 && (
           <button className={`task-select${selecting ? " on" : ""}`} onClick={() => (selecting ? endSelect() : setSelecting(true))}>
             {tr(selecting ? "task.selectEnd" : "task.select")}
@@ -848,15 +830,9 @@ export function TaskGraph({ panel, list, members: here }: { panel: string; list:
 }
 
 /** The Tasks tab: every plan, or the one that's open. */
-export function TodoPane({ panel, query = "", run }: { panel: string; query?: string; run?: RunFocus }) {
+export function TodoPane({ panel, query = "" }: { panel: string; query?: string }) {
   const ws = useWorkspace(panel);
   const [open, setOpen] = useState<string | null>(openList.get(panel) ?? null);
-  // Asked for a workflow's run (from the chat's line about it): back to the list, where it is.
-  useEffect(() => {
-    if (!run) return;
-    openList.delete(panel);
-    setOpen(null);
-  }, [run?.at]);
   useEffect(() => {
     const f = () => setOpen(openList.get(panel) ?? null);
     openSubs.add(f);
@@ -870,5 +846,5 @@ export function TodoPane({ panel, query = "", run }: { panel: string; query?: st
   if (!ws) return null;
   const lists = ws.todo_lists ?? [];
   const list = open ? lists.find((l) => l.id === open) : undefined;
-  return list ? <PlanView key={list.id} panel={panel} list={list} members={withFormer(ws)} back={() => go(null)} /> : <ChatTasks panel={panel} query={query} run={run} />;
+  return list ? <PlanView key={list.id} panel={panel} list={list} members={withFormer(ws)} back={() => go(null)} /> : <ChatTasks panel={panel} query={query} />;
 }

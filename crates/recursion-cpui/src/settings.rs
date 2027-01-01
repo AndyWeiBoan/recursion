@@ -382,7 +382,8 @@ impl Window {
             ui.row().fill().items_stretch().children(|ui| {
                 ui.column().w(190).h_fill().px(10).py(22).gap(2).children(|ui| {
                     ui.row().px(10).pb(12).children(|ui| drop(ui.text(tr!("設定")).text_size(15).font_bold()));
-                    for (p, name, icon) in pages() {
+                    // Other computers are reached from the window, not from a page.
+                    for (p, name, icon) in pages().into_iter().filter(|p| !crate::sys::WEB || p.0 != Page::Remote) {
                         ui.key(name, |ui| {
                             let (on, th) = (p == page, ui.theme());
                             let ink = if on { th.foreground } else { l.dim };
@@ -461,8 +462,11 @@ impl Window {
             hint(ui, l, if cfg!(target_os = "macos") { tr!("整個 app 一起放大縮小。也可以按 ⌘ + = / - / 0。") } else { tr!("整個 app 一起放大縮小。也可以按 Ctrl + = / - / 0。") });
         });
         let was = (self.prefs.font.clone(), self.prefs.mono.clone());
-        font_pick(ui, l, tr!("介面字型"), tr!("選單、按鈕、對話。沒有的字（例如中文）會用預設的補上。只記在這台電腦。"), tr!("Recursion 讓 agent 一起工作 · 0123456789"), &SANS, false, &mut self.prefs.font, &mut self.set.own_font[0]);
-        font_pick(ui, l, tr!("等寬字型"), tr!("程式碼、路徑和終端機。只記在這台電腦。"), "const x = 42; // 中文 0Oo1lI", &MONO, true, &mut self.prefs.mono, &mut self.set.own_font[1]);
+        // A page can't tell which fonts there are here.
+        if !crate::sys::WEB {
+            font_pick(ui, l, tr!("介面字型"), tr!("選單、按鈕、對話。沒有的字（例如中文）會用預設的補上。只記在這台電腦。"), tr!("Recursion 讓 agent 一起工作 · 0123456789"), &SANS, false, &mut self.prefs.font, &mut self.set.own_font[0]);
+            font_pick(ui, l, tr!("等寬字型"), tr!("程式碼、路徑和終端機。只記在這台電腦。"), "const x = 42; // 中文 0Oo1lI", &MONO, true, &mut self.prefs.mono, &mut self.set.own_font[1]);
+        }
         if was != (self.prefs.font.clone(), self.prefs.mono.clone()) {
             ui.set_fonts(crate::look::fonts(self.prefs.font.trim(), self.prefs.mono.trim()));
         }
@@ -1108,7 +1112,7 @@ mod tests {
                 if f(&h.app) {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(5));
             }
             panic!("{what}: {:?}", h.app.model.error);
         };

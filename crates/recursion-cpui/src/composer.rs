@@ -243,11 +243,18 @@ impl Window {
         }
     }
 
+    /// Whether files dropped are for `panel`, and not for what is beside it or, a login, over it.
+    pub fn takes_files(&self, panel: &str) -> bool {
+        self.setup.as_ref().map(|s| s.0.as_str()).or(self.files_to.as_deref()).is_none_or(|p| p == panel)
+    }
+
     pub fn composer(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
         let away = self.away.is_some();
-        // Dropped on the window, wherever: the daemon lets them in to the chat and says so.
-        if !std::mem::take(&mut self.dropped) && !ui.dropped_files().is_empty() {
+        let mine = self.takes_files(panel);
+        let to_card = self.files_over.take().is_some();
+        // Dropped on the window, wherever (of a divided one, on its part): the daemon lets them in to the chat and says so.
+        if !std::mem::take(&mut self.dropped) && mine && !ui.dropped_files().is_empty() {
             let files = ui.dropped_files().to_vec();
             self.take_files(ui, panel, files);
         }
@@ -325,8 +332,9 @@ impl Window {
                 }
                 let mut high = 0.0;
                 // Something of this chat on its way: the box says where it goes.
-                let coming = ui.drag_payload::<crate::quote::Carried>().is_some_and(|c| c.panel == panel);
-                let rest = if coming { l.accent } else { rest };
+                let coming = crate::quote::coming(ui, panel, mine && !to_card);
+                // Typed in as well: files from outside leave the keyboard where it is.
+                let (rest, edge) = if coming { (l.accent, l.accent) } else { (rest, edge) };
                 let (lists, whole) = ui.column().w_fill().bg(l.field).rounded(16).border(1, rest).focus_within(|s| s.border(1, edge)).px(8).pt(9).pb(7).gap(4).children_with_response(|ui| {
                     let mut format = None;
                     if self.formats {
@@ -579,16 +587,29 @@ impl Window {
         if (room > 5 || self.formats) && tool(ui, icons::FORMAT, tr!("格式"), self.formats).clicked() {
             self.formats = !self.formats;
         }
-        if room > 0 && tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false).clicked() {
-            if self.far.is_some() {
-                self.pick(ui, crate::browse::For::Files(panel.into()));
-            } else {
-                ui.show_file_dialog(("files", panel), FileDialog::open_files().title(tr!("選擇檔案")));
+        if room > 0 {
+            let clip = tool(ui, icons::ATTACH, tr!("引用檔案（也可以把檔案拖進來）"), false);
+            if crate::sys::WEB {
+                // The one with the browser may not be the one the daemon is on.
+                let host = self.far.clone().unwrap_or_default();
+                ui.dropdown_menu(&clip).children(|ui| {
+                    if ui.menu_item(tr!("這台裝置的檔案")).icon(icons::ATTACH).clicked() {
+                        ui.show_file_dialog(("files", panel), FileDialog::open_files());
+                    }
+                    if ui.menu_item(tr!("{host} 上的檔案")).icon(icons::FOLDER).clicked() {
+                        self.pick(ui, crate::browse::For::Files(panel.into()));
+                    }
+                });
+            } else if clip.clicked() {
+                if self.far.is_some() {
+                    self.pick(ui, crate::browse::For::Files(panel.into()));
+                } else {
+                    ui.show_file_dialog(("files", panel), FileDialog::open_files().title(tr!("選擇檔案")));
+                }
             }
         }
-        if let Some(paths) = ui.file_dialog_result(("files", panel)) {
-            let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            self.acts.push(Act::Send(json!({ "t": "files_grant", "panel": panel, "paths": paths })));
+        if let Some(files) = ui.file_dialog_result(("files", panel)).map(|p| p.to_vec()).filter(|p| !p.is_empty()) {
+            self.take_files(ui, panel, files);
         }
         if room > 4 && tool(ui, icons::POLL, tr!("發起投票：每個 agent 選一個並附理由"), false).clicked() {
             self.acts.push(Act::PollForm);

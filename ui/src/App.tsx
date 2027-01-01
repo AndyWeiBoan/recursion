@@ -9,7 +9,6 @@ import { pruneTerminals } from "./terminals";
 import { LocMenu } from "./LocMenu";
 import { DiffView } from "./DiffView";
 import { TodoCardLayer } from "./TodoCard";
-import { WorkflowEditorLayer } from "./Workflows";
 import { AgentInfoLayer } from "./AgentInfo";
 import { AgentSettingsLayer } from "./AgentSettings";
 import { Collapse } from "./Collapse";
@@ -254,7 +253,6 @@ export default function App() {
       {pick && <KindPicker req={pick} close={closePicker} />}
       <Toast />
       <TodoCardLayer />
-      <WorkflowEditorLayer />
       <AgentInfoLayer />
       <AgentSettingsLayer />
       <UpdateNotice />

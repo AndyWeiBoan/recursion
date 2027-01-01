@@ -234,6 +234,7 @@
  "還沒有遠端主機。": "No remote hosts yet.",
  "「{name}」在這台電腦上，那台的 agent 讀不到：只有圖片能直接丟過去": "“{name}” is on this computer, where its agents can't read it: only pictures can be dropped",
  "這是另一台電腦的終端機，它看不到這台的檔案": "This terminal is on another computer and can't see this one's files",
+ "瀏覽器不讓這一頁讀剪貼簿。請在終端機裡按 Ctrl+V（Mac 是 ⌘V）貼上。": "The browser doesn't let this page read the clipboard. Press Ctrl+V in the terminal to paste (⌘V on a Mac).",
  "選取項目": "Select items",
  "to§引用": "Quote",
  "已選": "Selected",
@@ -1076,6 +1077,7 @@
  "白板的大小": "The whiteboard's size",
  "白板資料": "Board data",
  "白板還沒存好（{e}）。再關一次就會放棄沒存的內容。": "The board isn't saved yet ({e}). Close again to give up what isn't saved.",
+ "瀏覽器存不下這塊白板的草稿（{e}）。等它顯示已儲存，再關掉或重新整理這一頁。": "The browser has no room for a draft of this board ({e}). Wait until it says Saved before you close or reload this page.",
  "白板：Recursion 沒有回應": "Whiteboard: Recursion didn't answer",
  "直接輸入": "Type it in",
  "直線": "Line",
@@ -1592,5 +1594,11 @@
  "待辦事項": "Backlog",
  "正在進行": "In progress",
  "等你處理": "Waiting for you",
- "做完了": "Done"
+ "做完了": "Done",
+  "這台裝置的檔案": "Files on this device",
+  "{host} 上的檔案": "Files on {host}",
+  "「{name}」太大了，一個檔案最多 200 MB": "“{name}” is too large: 200 MB a file at most",
+  "「{name}」傳不上去：{why}": "“{name}” couldn't be sent: {why}",
+  "開始下載 {n} 個檔案": "Downloading {n} files",
+  "瀏覽器不讓這個網頁複製圖片：用另存新檔": "The browser doesn't let this page copy pictures: save it instead"
 }

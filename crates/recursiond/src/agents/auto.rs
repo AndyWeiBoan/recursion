@@ -13,12 +13,11 @@
 //! pass it or send it back; the human can give a task to someone else. Every wake and skip is a
 //! line in the chat (`Body::Run`).
 
-use super::plans::{end_run, event, go, labels, open_step, steps, stopper, through, went_line, Went};
+use super::plans::{event, go, labels, open_step, steps, stopper, through, went_line};
 use super::{msg, Hub};
 use crate::i18n::tr;
-use super::plans::NewTask;
-use crate::workflows::{fill_vars, Check, Cond, Script};
-use crate::workspace::{now_ms, AgentKind, Assign, Auto, Body, CardRef, DebateRun, Member, MemberStatus, PermMode, Plan, PlanFrom, PlanKind, PollStatus, Rel, RunTag, TaskState, RUN_AGENTS};
+use crate::workflows::{fill_vars, Cond};
+use crate::workspace::{now_ms, AgentKind, Assign, Auto, Body, Member, MemberStatus, PermMode, Plan, PlanFrom, PlanKind, Rel, TaskState, RUN_AGENTS};
 use std::sync::Arc;
 
 /// Wakes in a row with no task done before the plan pauses.
@@ -222,26 +221,22 @@ impl Hub {
             }
             let panels: Vec<String> = std::mem::take(&mut *self.kicked.lock().unwrap()).into_iter().collect();
             for p in panels {
-                self.run_checks(&p);
                 self.timeouts(&p);
                 self.dispatch(&p);
             }
-            // Moderators whose debate is over, in any chat: on every pass, not only the half-minute
+            // Agents added for a run that is over, in any chat: on every pass, not only the half-minute
             // one (a busy chat elsewhere kicks often enough that it never comes).
             let over: Vec<String> = self
                 .workspaces
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(_, ws)| {
-                    ws.todo_lists.iter().any(|l| l.auto.is_none() && l.from.as_ref().and_then(|f| f.debate.as_ref()).is_some_and(|d| d.temp))
-                        || !leavers(ws).is_empty()
-                })
+                .filter(|(_, ws)| !leavers(ws).is_empty())
                 .map(|(p, _)| p.clone())
                 .collect();
             for p in over {
                 if let Some(cwd) = self.project_lookup.get().and_then(|f| f(&p)).map(|x| x.cwd) {
-                    self.moderators_leave(&p, &cwd);
+                    self.run_agents_leave(&p, &cwd);
                 }
             }
         }
@@ -278,7 +273,7 @@ impl Hub {
         }
         self.swarm_settle(panel);
         let proj = !self.leads_here(panel).is_empty();
-        self.moderators_leave(panel, &cwd);
+        self.run_agents_leave(panel, &cwd);
         let plans: Vec<String> = self.with_ws(panel, |ws| {
             let mut ls: Vec<&crate::workspace::Plan> = ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).collect();
             // Project mode's order when room frees up: goals already going (their next step) before
@@ -374,15 +369,16 @@ impl Hub {
                 pool.running = running;
             }
             // Told only when something changed: telling triggers another look (`kick`).
-            let Some((wakes, lines, scripts, changed, held, lead)) = self.with_ws(panel, |ws| {
+            let Some((wakes, lines, changed, held, lead)) = self.with_ws(panel, |ws| {
                 let l = ws.todo_lists.iter_mut().find(|l| l.id == plan)?;
                 let lead = l.lead.clone();
                 let before = serde_json::to_string(&l.auto).ok();
-                let (wakes, lines, scripts) = hand_out_to(l, &members, &roles, &mut busy, &health, Some(&mut pool));
-                let changed = !wakes.is_empty() || !scripts.is_empty() || serde_json::to_string(&l.auto).ok() != before;
+                let (wakes, lines) = hand_out_to(l, &members, &roles, &mut busy, &health, Some(&mut pool));
+                // A task may come to wait without anyone woken: there is a line about it.
+                let changed = !wakes.is_empty() || !lines.is_empty() || serde_json::to_string(&l.auto).ok() != before;
                 // What holds the plan now (a task nobody can start, no room), said for the first time.
                 let held = l.auto.as_ref().map(|a| a.why.clone()).filter(|w| !w.is_empty() && lines.iter().any(|(_, t)| t == w));
-                Some((wakes, lines, scripts, changed, held, lead.filter(|_| proj && l.from.is_none())))
+                Some((wakes, lines, changed, held, lead.filter(|_| proj && l.from.is_none())))
             }) else { continue };
             // A task waits for one with its context full: that one makes room now, being idle, and
             // is looked at again once it has.
@@ -398,10 +394,6 @@ impl Hub {
             if !wakes.is_empty() {
                 self.save_now(panel);
             }
-            for item in scripts {
-                self.start_script(panel, &plan, &item, &cwd);
-            }
-            self.votes_closed(panel, &plan, &cwd);
             if let Some((from, run)) = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == plan && l.auto.is_none()).and_then(|l| l.from.clone().map(|f| (f, l.name.clone())))) {
                 self.card_done(panel, &from, &run);
             }
@@ -501,9 +493,8 @@ impl Hub {
         }
         let held = self.with_ws(panel, |ws| {
             ws.todo_lists.iter().filter(|l| l.auto.as_ref().is_some_and(|a| !a.paused)).find_map(|l| {
-                // Said done and being checked: it did say how it went; the check answers next.
                 // A project worker that asked on its channel waits for the answer: no reminder.
-                let i = l.items.iter().position(|t| t.state == TaskState::Doing && t.worker.as_deref() == Some(member) && !being_checked(t) && !t.channel.last().is_some_and(|c| c.kind == "question" && c.by == member))?;
+                let i = l.items.iter().position(|t| t.state == TaskState::Doing && t.worker.as_deref() == Some(member) && !t.channel.last().is_some_and(|c| c.kind == "question" && c.by == member))?;
                 let reminded = l.items[i].log.last().is_some_and(|e| e.what == "remind");
                 Some((l.id.clone(), l.name.clone(), labels(&l.items)[i].clone(), l.items[i].id.clone(), l.items[i].text.clone(), reminded))
             })
@@ -827,369 +818,6 @@ impl Hub {
         }
     }
 
-    /// Checks the tasks whose agent said they're done (`task_done` set them `check`): each command
-    /// must succeed in the project's folder (the first time a command runs there, the human allows
-    /// it), each file must be there. Passed, the task is done; failed, it goes back to its agent
-    /// with what went wrong, up to its retries, then waits for the human.
-    fn run_checks(self: &Arc<Self>, panel: &str) {
-        let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) else { return };
-        type Todo = (String, String, Vec<Check>, String, String, String, Vec<String>);
-        let (todo, waits): (Vec<Todo>, bool) = self.with_ws(panel, |ws| {
-            let (mut out, mut waits) = (vec![], false);
-            for l in ws.todo_lists.iter_mut() {
-                // A workflow's commands the human saw when they saved it are allowed wherever it runs.
-                let wf = l.from.as_ref().map(|f| format!("wf:{}", f.workflow));
-                for t in l.items.iter_mut().filter(|t| t.state == TaskState::Doing && t.log.last().is_some_and(|e| e.what == "check")) {
-                    let unapproved: Vec<String> = t.checks.iter().filter_map(|c| match c { Check::Cmd { cmd, .. } if !checks_allowed(&cwd, cmd) && !wf.as_ref().is_some_and(|w| checks_allowed(w, cmd)) => Some(cmd.clone()), _ => None }).collect();
-                    if unapproved.is_empty() {
-                        event(t, "auto", "checking", None);
-                        // What rules and judges look at: the run's folder, the task, what came of it.
-                        let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
-                        let what = format!("{}{}", t.text, if t.goal.is_empty() { String::new() } else { format!("\nGoal: {}", t.goal) });
-                        let rules = t.branches.iter().map(|b| match &b.when { Cond::Rule { code } => code.clone(), _ => String::new() }).collect();
-                        out.push((l.id.clone(), t.id.clone(), t.checks.clone(), dir, what, t.result.clone(), rules));
-                    } else {
-                        t.state = TaskState::Waiting;
-                        t.wait = tr!("auto.wait.allow", cmd = unapproved.join("；"));
-                        event(t, "auto", "allow", None);
-                        waits = true;
-                    }
-                }
-            }
-            (out, waits)
-        });
-        // Told only when something changed: telling looks again (`kick`).
-        if waits || !todo.is_empty() {
-            self.emit_todos(panel);
-        }
-        for (list, item, checks, dir, what, result, rules) in todo {
-            let (hub, panel, cwd) = (self.clone(), panel.to_string(), cwd.clone());
-            tokio::spawn(async move {
-                let mut failed = check_all(&cwd, &dir, &result, &checks).await;
-                // Criteria in words last (they cost a model call): only once the rest passed.
-                for c in &checks {
-                    if failed.is_some() {
-                        break;
-                    }
-                    if let Check::Prompt { text } = c {
-                        failed = hub.judge(&panel, &dir, &what, &result, text).await;
-                    }
-                }
-                // Passed: the branch whose rule holds (the first), judged here, not by the agent.
-                let mut hit = None;
-                if failed.is_none() {
-                    for (k, code) in rules.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
-                        match run_rule(&cwd, &dir, &result, code).await {
-                            Ok(None) => {
-                                hit = Some(k);
-                                break;
-                            }
-                            Ok(Some(_)) => {}
-                            Err(why) => {
-                                failed = Some(format!("The rule is wrong: {why}"));
-                                break;
-                            }
-                        }
-                    }
-                }
-                hub.checked(&panel, &list, &item, failed, &cwd, hit);
-            });
-        }
-    }
-
-    /// A criterion in words, judged by a small model apart from the agent that did the task (it
-    /// doesn't mark its own work): the task, what came of it, the files of its run (a little of
-    /// each). None: it holds; else why not. No Claude account to judge on: said so, for the human.
-    pub(super) async fn judge(&self, panel: &str, dir: &str, what: &str, result: &str, criterion: &str) -> Option<String> {
-        // On a chat's Claude agent's account, else any logged-in Claude account.
-        let account = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.kind == crate::workspace::AgentKind::Claude).map(|m| m.account.clone())).flatten().or_else(|| self.accounts.list().into_iter().find(|a| a.kind == crate::workspace::AgentKind::Claude && a.logged_in).map(|a| a.id));
-        let Some(account) = account else { return Some("The judge is wrong: no Claude account to judge with".into()) };
-        let judge: Member = match serde_json::from_value(serde_json::json!({ "id": "judge", "kind": "claude", "alias": "judge", "model": JUDGE_MODEL, "account": account })) {
-            Ok(m) => m,
-            Err(e) => return Some(format!("The judge is wrong: {e}")),
-        };
-        let mut files = String::new();
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().is_file()).take(5) {
-            let text: String = std::fs::read_to_string(e.path()).unwrap_or_default().chars().take(4000).collect();
-            files.push_str(&format!("\n--- {} ---\n{text}\n", e.file_name().to_string_lossy()));
-        }
-        let prompt = format!(
-            "You check one task's result against a criterion, for a workflow. Judge only by the criterion.\n\nCriterion: {criterion}\n\nTask: {what}\n\nWhat its agent said came of it:\n{result}\n{}\nAnswer with one line only: PASS, or FAIL: <why, in one sentence, in the criterion's language>.",
-            if files.is_empty() { String::new() } else { format!("\nThe files it made:{files}") }
-        );
-        let env = self.env().await;
-        let cwd = if dir.is_empty() { ".".to_string() } else { dir.to_string() };
-        match super::threads::claude_turn(&env, &self.accounts, &judge, super::threads::Start::Fresh, &cwd, &prompt, None).await {
-            Ok((text, _)) => {
-                let line = text.trim().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-                if line.to_uppercase().starts_with("PASS") {
-                    None
-                } else {
-                    Some(format!("The judge found it falls short of \"{criterion}\": {}", line.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == ':' || c == ' ').trim()))
-                }
-            }
-            Err(e) => Some(format!("The judge is wrong: {e}")),
-        }
-    }
-
-    /// How a task's checks went (None: all passed).
-    /// `hit`: the branch a rule chose (else "其他", if the step has one).
-    fn checked(self: &Arc<Self>, panel: &str, list: &str, item: &str, failed: Option<String>, cwd: &str, hit: Option<usize>) {
-        let mut back: Option<(String, String, String)> = None;
-        let mut line: Option<(String, Option<String>, String)> = None;
-        let _ = self.with_list(panel, list, |l| {
-            let lb = labels(&l.items);
-            let (name, num, plan) = (l.name.clone(), l.num, l.id.clone());
-            let Some(i) = l.items.iter().position(|t| t.id == item) else { return Ok(()) };
-            let t = &mut l.items[i];
-            let task = format!("{}「{}」", lb[i], t.text);
-            let who = t.worker.clone().unwrap_or_default();
-            // Passed, with a branch to take (a rule's, else "其他"): the run goes that way at once.
-            let route = if failed.is_none() { hit.or_else(|| t.branches.iter().position(|b| b.when == Cond::Else)) } else { None };
-            if let Some(k) = route {
-                t.state = TaskState::Done;
-                t.done_by = Some(who.clone());
-                t.worker = None;
-                t.error.clear();
-                event(t, &who, "done", None);
-                let result = t.result.clone();
-                let went = go(l, i, k, &result);
-                line = Some((plan, Some(task.clone()), went_line(&name, &task, &went)));
-                return Ok(());
-            }
-            match failed {
-                None if t.gate => {
-                    t.state = TaskState::Waiting;
-                    t.done_by = Some(who.clone());
-                    t.worker = None;
-                    t.error.clear();
-                    t.wait = tr!("auto.wait.gate");
-                    event(t, &who, "gate", None);
-                    line = Some((plan, Some(task.clone()), tr!("auto.gate", plan = name, task = task)));
-                }
-                None => {
-                    t.state = TaskState::Done;
-                    t.done_by = Some(who.clone());
-                    t.worker = None;
-                    t.error.clear();
-                    event(t, &who, "done", None);
-                    line = Some((plan, Some(task.clone()), tr!("auto.checked", plan = name, task = task)));
-                }
-                // The command itself is wrong: the human fixes the workflow, the agent can't.
-                Some(why) if check_broken(&why) => {
-                    t.error = why.clone();
-                    t.state = TaskState::Waiting;
-                    t.wait = tr!("auto.wait.badCheck");
-                    event(t, "auto", "check_failed", None);
-                    line = Some((plan, Some(task.clone()), tr!("auto.badCheck", plan = name, task = task)));
-                }
-                Some(why) => {
-                    t.error = why.clone();
-                    if t.attempts > t.retries.unwrap_or(2) {
-                        t.state = TaskState::Waiting;
-                        t.wait = tr!("auto.wait.checks", n = t.attempts);
-                        event(t, "auto", "check_failed", None);
-                        line = Some((plan, Some(task.clone()), tr!("auto.checkGaveUp", plan = name, task = task, n = t.attempts)));
-                    } else {
-                        t.attempts += 1;
-                        event(t, "auto", "check_failed", None);
-                        line = Some((plan, Some(task.clone()), tr!("auto.checkFailed", plan = name, task = task, n = t.attempts)));
-                        back = Some((who, task, format!("Task {} \"{}\" of plan \"#{num}\" didn't pass its check:\n{why}\nFix it, then task_done again (attempt {}).", lb[i], t.text, t.attempts)));
-                    }
-                }
-            }
-            Ok(())
-        });
-        if let Some((plan, task, text)) = line {
-            self.run_line(panel, &plan, task, text);
-        }
-        if let Some((member, task, brief)) = back {
-            let m = self.push_msg(panel, msg("system", Body::Run { plan: list.to_string(), task: Some(task), text: String::new(), woke: Some(member.clone()), brief }, false));
-            self.queue_round(panel, Some(vec![member]), cwd.to_string(), Some((m.id, m.seq)));
-        }
-        self.kick(panel);
-    }
-
-    /// The human allows a task's check commands in this project, and the checks run.
-    pub fn plan_check_allow(&self, panel: &str, list: &str, item: &str) -> Result<(), String> {
-        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).ok_or("This chat is no longer open.")?;
-        self.with_list(panel, list, |l| {
-            let t = l.items.iter_mut().find(|t| t.id == item).ok_or("No such task.")?;
-            for c in &t.checks {
-                if let Check::Cmd { cmd, .. } = c {
-                    allow_check(&cwd, cmd)?;
-                }
-            }
-            if let Some(Script::Cmd { cmd }) = &t.script {
-                allow_check(&cwd, cmd)?;
-            }
-            if t.state == TaskState::Waiting && t.log.last().is_some_and(|e| e.what == "allow") {
-                t.wait.clear();
-                // A script is run again from the start; a check goes on being checked.
-                if t.script.is_some() {
-                    t.state = TaskState::Todo;
-                    event(t, "you", "allowed", None);
-                } else {
-                    t.state = TaskState::Doing;
-                    event(t, "you", "check", None);
-                }
-            }
-            Ok(())
-        })?;
-        self.kick(panel);
-        Ok(())
-    }
-
-    /// Runs a script step of a running plan (taken by `hand_out`): its command (allowed by the human
-    /// when they saved the workflow, or in this project) or its Starlark, the run's variables put in.
-    fn start_script(self: &Arc<Self>, panel: &str, list: &str, item: &str, cwd: &str) {
-        let job = self.with_ws(panel, |ws| {
-            let l = ws.todo_lists.iter_mut().find(|l| l.id == list)?;
-            let i = l.items.iter().position(|t| t.id == item)?;
-            let wf = l.from.as_ref().map(|f| format!("wf:{}", f.workflow));
-            let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
-            // What the step before came to: a Starlark script's `result`.
-            let st = steps(&l.items);
-            let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
-            let before = at.checked_sub(1).map(|p| st[p].iter().map(|&j| l.items[j].result.clone()).filter(|r| !r.is_empty()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-            let vars = l.vars.clone();
-            let t = &mut l.items[i];
-            let minutes = t.timeout_m.filter(|m| *m > 0).unwrap_or(SCRIPT_MINUTES);
-            let script = t.script.clone()?;
-            if let Script::Cmd { cmd } = &script {
-                if !checks_allowed(cwd, cmd) && !wf.as_ref().is_some_and(|w| checks_allowed(w, cmd)) {
-                    t.state = TaskState::Waiting;
-                    t.wait = tr!("auto.wait.allow", cmd = cmd);
-                    event(t, "auto", "allow", None);
-                    return Some(None);
-                }
-            }
-            Some(Some((script, dir, before, vars, minutes)))
-        });
-        let Some(Some((script, dir, before, vars, minutes))) = job else {
-            self.emit_todos(panel);
-            return;
-        };
-        if let Script::Vote { question, voters, file } = &script {
-            self.emit_todos(panel);
-            self.start_vote(panel, list, item, cwd, &fill_vars(question, &vars), voters.clone(), file);
-            return;
-        }
-        let (hub, panel, list, item, cwd) = (self.clone(), panel.to_string(), list.to_string(), item.to_string(), cwd.to_string());
-        tokio::spawn(async move {
-            let ran = run_script(&cwd, &dir, &script, &vars, &before, minutes).await;
-            hub.scripted(&panel, &list, &item, ran, &cwd);
-        });
-    }
-
-    /// How a script step went: what it printed is its result (and its variable), then the run goes
-    /// by the first branch that holds; else on, or, failed, the human decides.
-    fn scripted(self: &Arc<Self>, panel: &str, list: &str, item: &str, ran: Ran, cwd: &str) {
-        let r = self.with_list(panel, list, |l| {
-            let Some(i) = l.items.iter().position(|t| t.id == item && t.state == TaskState::Doing) else { return Ok(None) };
-            let lb = labels(&l.items);
-            let (name, id) = (l.name.clone(), l.id.clone());
-            let dir = l.from.as_ref().map(|f| f.dir.clone()).unwrap_or_default();
-            // What it printed goes to its file first (when it went), then its outputs must be there.
-            let file = l.items[i].file.clone();
-            let ran = match ran {
-                Ran::Ok(out) if !file.is_empty() => {
-                    let path = std::path::Path::new(cwd).join(out_path(&dir, &file));
-                    let _ = path.parent().map(std::fs::create_dir_all);
-                    match std::fs::write(&path, &out) {
-                        Ok(()) => Ran::Ok(out),
-                        Err(e) => Ran::Failed(format!("`{file}` couldn't be written: {e}"), out),
-                    }
-                }
-                r => r,
-            };
-            let ran = match ran {
-                Ran::Ok(out) => match l.items[i].outputs.iter().find(|o| !std::path::Path::new(cwd).join(out_path(&dir, o)).exists()) {
-                    Some(o) => Ran::Failed(format!("`{o}` isn't there."), out),
-                    None => Ran::Ok(out),
-                },
-                r => r,
-            };
-            let (out, failed) = match &ran {
-                Ran::Ok(o) | Ran::End(_, o) => (o.trim().to_string(), None),
-                Ran::Failed(w, o) | Ran::Broken(w, o) => (o.trim().to_string(), Some(w.clone())),
-            };
-            // What it printed last, as JSON, may set variables (or end the run: `{"end": "why"}`).
-            let said: Option<serde_json::Value> = out.lines().last().filter(|x| x.trim_start().starts_with('{')).and_then(|x| serde_json::from_str(x).ok());
-            if failed.is_none() {
-                if let Some(vs) = said.as_ref().and_then(|v| v["vars"].as_object()) {
-                    for (k, v) in vs {
-                        l.vars.insert(k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
-                    }
-                }
-                let var = l.items[i].var.clone();
-                if !var.is_empty() {
-                    let printed = if said.is_some() { out.lines().take(out.lines().count().saturating_sub(1)).collect::<Vec<_>>().join("\n") } else { out.clone() };
-                    l.vars.insert(var, printed.trim().to_string());
-                }
-            }
-            let task = format!("{}「{}」", lb[i], fill_vars(&l.items[i].text, &l.vars));
-            let t = &mut l.items[i];
-            t.worker = None;
-            t.result = clip(&out);
-            let end = match &ran {
-                Ran::End(why, _) => Some(why.clone()),
-                Ran::Ok(_) => said.as_ref().and_then(|v| v["end"].as_str()).map(str::to_string),
-                _ => None,
-            };
-            if let Some(why) = failed {
-                t.error = why.clone();
-                if let (false, Some(k)) = (matches!(ran, Ran::Broken(..)), t.branches.iter().position(|b| b.when == Cond::Failed)) {
-                    t.state = TaskState::Failed;
-                    t.ignored = Some(crate::workspace::Ignored { by: "auto".into(), why: tr!("auto.failBranch") });
-                    event(t, "auto", "fail", None);
-                    let went = go(l, i, k, &why);
-                    return Ok(Some((id, task.clone(), went_line(&name, &task, &went))));
-                }
-                // The script itself is wrong (not found, bad syntax): the human fixes the workflow.
-                let broken = matches!(ran, Ran::Broken(..));
-                t.state = TaskState::Waiting;
-                t.wait = tr!(if broken { "auto.wait.badScript" } else { "auto.wait.script" });
-                event(t, "auto", "script_failed", None);
-                return Ok(Some((id, task.clone(), tr!(if broken { "auto.badScript" } else { "auto.scriptFailed" }, plan = name, task = task))));
-            }
-            t.error.clear();
-            t.state = TaskState::Done;
-            t.done_by = Some("auto".into());
-            event(t, "auto", "done", None);
-            if let Some(why) = end {
-                end_run(l, i, true, &why);
-                return Ok(Some((id, task.clone(), went_line(&name, &task, &Went::Ended(true)))));
-            }
-            let hit = l.items[i].branches.iter().position(|b| match &b.when {
-                Cond::Empty => out.is_empty(),
-                Cond::Contains { text } => !text.is_empty() && out.contains(text.as_str()),
-                _ => false,
-            }).or_else(|| l.items[i].branches.iter().position(|b| b.when == Cond::Else));
-            if let Some(k) = hit {
-                let went = go(l, i, k, &out);
-                return Ok(Some((id, task.clone(), went_line(&name, &task, &went))));
-            }
-            let t = &mut l.items[i];
-            if t.gate {
-                t.state = TaskState::Waiting;
-                t.wait = tr!("auto.wait.gate");
-                event(t, "auto", "gate", None);
-                return Ok(Some((id, task.clone(), tr!("auto.gate", plan = name, task = task))));
-            }
-            Ok(Some((id, task.clone(), tr!("auto.scriptDone", plan = name, task = task))))
-        });
-        if let Ok(Some((plan, task, line))) = r {
-            self.run_line(panel, &plan, Some(task), line);
-        }
-        self.kick(panel);
-    }
-
-    /// Whether a run of this workflow is still going in this chat.
-    pub fn running_of(&self, panel: &str, workflow: &str) -> bool {
-        self.with_ws(panel, |ws| ws.todo_lists.iter().any(|l| l.from.as_ref().is_some_and(|f| f.workflow == workflow) && l.auto.is_some() && !l.items.iter().all(|t| through(t) || t.archived)))
-    }
-
     /// Every plan of the chats open now, with its chat: for Home's 任務. Those let go of from memory
     /// (nothing running in them) count as open still.
     pub fn all_plans(&self) -> Vec<(String, Plan)> {
@@ -1222,139 +850,9 @@ impl Hub {
         }
     }
 
-    /// Runs a workflow in this chat (for a card, a task of another plan, if given): a plan of its
-    /// tasks, running by itself at once. Returns the plan's id.
-    pub fn workflow_run(&self, panel: &str, w: &crate::workflows::Workflow, card: Option<CardRef>, how: &str, vars: std::collections::BTreeMap<String, String>, debate: Option<DebateRun>) -> Result<String, String> {
-        if w.version == 0 {
-            return Err(tr!("wf.err.draftOnly"));
-        }
-        // A debate is started by hand, with its topic and who is in it.
-        let debate = match (w.is_debate(), debate) {
-            (true, Some(d)) => Some(self.debate_check(panel, d, w.debate_rounds())?),
-            (true, None) => return Err(tr!("debate.err.byHand")),
-            (false, _) => None,
-        };
-        let card_text = match &card {
-            Some(c) => Some(self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == c.list).and_then(|l| l.items.iter().find(|t| t.id == c.item)).map(|t| t.text.clone())).ok_or("No such card.")?),
-            None => None,
-        };
-        let name_of = |n: usize| match (&card_text, &debate) {
-            (_, Some(d)) => format!("{} #{n} · {}", w.name, d.topic.chars().take(60).collect::<String>()),
-            (Some(c), None) => format!("{} #{n} · {c}", w.name),
-            (None, None) => format!("{} #{n}", w.name),
-        };
-        // The next number, past any plan that already has the name (a deleted run, one renamed, a
-        // plan whose run never got going).
-        let name = self.with_ws(panel, |ws| {
-            let mut n = ws.todo_lists.iter().filter(|l| l.from.as_ref().is_some_and(|f| f.workflow == w.id)).count() + 1;
-            while ws.todo_lists.iter().any(|l| l.name.eq_ignore_ascii_case(&name_of(n))) {
-                n += 1;
-            }
-            name_of(n)
-        });
-        let fill = |s: &str| match &card_text { Some(c) => s.replace("{卡片}", c), None => s.replace("{卡片}", "").trim().to_string() };
-        let plan = self.todo_list_create(panel, &name, PlanKind::Workflow)?;
-        // Its own folder for what its steps make; a step's outputs are checked to be there.
-        let cwd = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd).unwrap_or_default();
-        let dir = run_dir(&cwd, &plan.id);
-        let _ = std::fs::create_dir_all(&dir);
-        let dir = dir.to_string_lossy().to_string();
-        let specs = match &debate {
-            Some(d) => debate_steps(d, &self.with_ws(panel, |ws| ws.members.iter().map(|m| (m.id.clone(), m.alias.clone())).collect::<Vec<_>>())),
-            None => w.steps.clone(),
-        };
-        // A step given to an agent of the chat (before runs had their own): one on that agent's model.
-        let members = self.with_ws(panel, |ws| ws.members.clone());
-        let assign = |a: &Assign| match a {
-            Assign::Member(id) if debate.is_none() => match members.iter().find(|m| &m.id == id) {
-                Some(m) if m.kind != AgentKind::Acp => Assign::Agent(pick_of(m)),
-                _ => Assign::Anyone,
-            },
-            a => a.clone(),
-        };
-        let steps: Vec<Vec<NewTask>> = specs
-            .iter()
-            .map(|s| {
-                s.iter()
-                    .map(|t| {
-                        let mut checks = t.checks.clone();
-                        checks.extend(t.outputs.iter().map(|o| Check::File { path: out_path(&dir, o) }));
-                        NewTask { text: fill(&t.text), goal: fill(&t.goal), note: fill(&t.how), refs: t.refs.clone(), knowledge: t.knowledge.clone(), outputs: t.outputs.iter().cloned().chain(Some(t.file.clone()).filter(|f| !f.is_empty() && !t.outputs.contains(f))).collect(), script: t.script.clone(), var: t.var.clone(), file: t.file.clone(), branches: t.branches.clone(), detach: t.detach, assign: assign(&t.assign), rel: t.rel, rel_to: t.rel_to, checks, retries: t.retries, gate: t.gate, timeout_m: t.timeout_m.or(w.timeout_m) , accept: String::new(), forbid: String::new(), touches: vec![], ver: 0 }
-                    })
-                    .collect()
-            })
-            .collect();
-        self.todo_add(panel, &plan.id, "you", steps)?;
-        self.with_list(panel, &plan.id, |l| {
-            l.from = Some(PlanFrom { workflow: w.id.clone(), version: w.version, card, how: how.to_string(), dir: dir.clone(), debate: debate.clone(), max_agents: w.max_agents, sources: w.sources.clone(), mode: w.mode, accounts: w.accounts.clone() });
-            l.vars = vars.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, _)| !k.is_empty()).collect();
-            Ok(())
-        })?;
-        self.plan_auto(panel, &plan.id, true)?;
-        // On disk at once: a run Recursion forgets when it stops within the save's wait is lost.
-        self.save_now(panel);
-        Ok(plan.id)
-    }
-
-    /// A debate as the human gave it, checked against the chat: a topic, two or more debaters
-    /// among its agents, a moderator who is not one of them.
-    fn debate_check(&self, panel: &str, mut d: DebateRun, rounds: u8) -> Result<DebateRun, String> {
-        d.topic = d.topic.trim().to_string();
-        if d.topic.is_empty() {
-            return Err(tr!("debate.err.topic"));
-        }
-        let ids: Vec<String> = self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect());
-        d.debaters.dedup();
-        d.debaters.retain(|x| ids.contains(x) && *x != d.moderator);
-        if d.debaters.len() < 2 {
-            return Err(tr!("debate.err.debaters"));
-        }
-        if !ids.contains(&d.moderator) {
-            return Err(tr!("debate.err.moderator"));
-        }
-        d.rounds = rounds;
-        Ok(d)
-    }
-
-    /// A debate's vote step, now its turn: the poll of its debaters on the options its moderator
-    /// wrote. Options that aren't there or are too few: the step fails, for the human to see.
-    fn start_vote(self: &Arc<Self>, panel: &str, list: &str, item: &str, cwd: &str, question: &str, voters: Vec<String>, file: &str) {
-        let dir = self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == list).and_then(|l| l.from.as_ref().map(|f| f.dir.clone()))).unwrap_or_default();
-        let path = std::path::Path::new(cwd).join(out_path(&dir, file));
-        let options = std::fs::read_to_string(&path).map(|s| vote_options(&s)).unwrap_or_default();
-        if options.len() < 2 || options.len() > crate::workspace::POLL_OPTIONS_MAX {
-            let why = tr!("debate.err.options", file = path.display().to_string(), max = crate::workspace::POLL_OPTIONS_MAX);
-            self.scripted(panel, list, item, Ran::Broken(why, String::new()), cwd);
-            return;
-        }
-        let task = Some(RunTag::new(list, item));
-        if let Err(why) = self.poll_start(panel, question, &tr!("debate.pollNote"), options, None, cwd.to_string(), Some(voters), task) {
-            self.scripted(panel, list, item, Ran::Broken(why, String::new()), cwd);
-        }
-    }
-
-    /// A debate over (or ended), its moderator added for it done talking: it leaves the chat.
-    fn moderators_leave(self: &Arc<Self>, panel: &str, cwd: &str) {
-        let going: Vec<String> = self.with_ws(panel, |ws| {
-            let idle: Vec<String> = ws.members.iter().filter(|m| m.status == MemberStatus::Idle).map(|m| m.id.clone()).collect();
-            ws.todo_lists
-                .iter_mut()
-                .filter(|l| l.auto.is_none())
-                .filter_map(|l| l.from.as_mut()?.debate.as_mut().filter(|d| d.temp && idle.contains(&d.moderator)))
-                .map(|d| {
-                    d.temp = false;
-                    d.moderator.clone()
-                })
-                .collect()
-        });
-        // Agents added for a run that is over or stopped, once they are done talking.
-        let runs_over: Vec<String> = self.with_ws(panel, |ws| leavers(ws));
-        let mut going = going;
-        for id in runs_over {
-            if !going.contains(&id) {
-                going.push(id);
-            }
-        }
+    /// Agents added for a run that is over or stopped leave the chat, once they are done talking.
+    fn run_agents_leave(self: &Arc<Self>, panel: &str, cwd: &str) {
+        let going: Vec<String> = self.with_ws(panel, |ws| leavers(ws));
         let mut leaving = LEAVING.lock().unwrap();
         for id in going {
             // Asked once: its removal takes a moment, and the sweep comes round often.
@@ -1378,21 +876,6 @@ impl Hub {
             let plan = ws.members.iter().find(|m| m.id == member)?.temp_run.clone()?;
             ws.todo_lists.iter().find(|l| l.id == plan)?.from.as_ref().map(|f| f.sources.clone())
         })
-    }
-
-    /// Agents added before their run was made (a debate's): theirs now, leaving when it is over.
-    pub fn temps_join_run(&self, panel: &str, ids: &[String], plan: &str) {
-        if ids.is_empty() {
-            return;
-        }
-        self.with_ws(panel, |ws| {
-            for m in ws.members.iter_mut().filter(|m| ids.contains(&m.id)) {
-                m.temp_run = Some(plan.to_string());
-            }
-        });
-        for m in self.with_ws(panel, |ws| ws.members.iter().filter(|m| ids.contains(&m.id)).cloned().collect::<Vec<_>>()) {
-            self.emit(serde_json::json!({ "t": "ws_member", "panel": panel, "member": m }));
-        }
     }
 
     /// Whether an agent on this model could work now (None), or why not: its account logged in
@@ -1535,26 +1018,6 @@ impl Hub {
         Err(last)
     }
 
-    /// Vote steps of this run whose poll has closed: done, the result their output.
-    fn votes_closed(self: &Arc<Self>, panel: &str, plan: &str, cwd: &str) {
-        let done: Vec<(String, String)> = self.with_ws(panel, |ws| {
-            let names: std::collections::HashMap<String, String> = ws.members.iter().map(|m| (m.id.clone(), m.alias.clone())).collect();
-            let Some(l) = ws.todo_lists.iter().find(|l| l.id == plan) else { return vec![] };
-            l.items
-                .iter()
-                .filter(|t| t.state == TaskState::Doing && matches!(t.script, Some(Script::Vote { .. })))
-                .filter_map(|t| {
-                    let p = ws.polls.iter().find(|p| p.status == PollStatus::Closed && p.task.as_ref().is_some_and(|r| r.plan == plan && r.task == t.id))?;
-                    let who = |v: &str| if v == "you" { "the human".to_string() } else { format!("@{}", names.get(v).cloned().unwrap_or_else(|| "agent".into())) };
-                    Some((t.id.clone(), format!("{}\n{}", p.ballot(), p.result(&who))))
-                })
-                .collect()
-        });
-        for (item, result) in done {
-            self.scripted(panel, plan, &item, Ran::Ok(result), cwd);
-        }
-    }
-
     /// A run that is done marks its card done.
     fn card_done(&self, panel: &str, from: &PlanFrom, run: &str) {
         let Some(c) = &from.card else { return };
@@ -1571,11 +1034,6 @@ impl Hub {
         });
     }
 
-    /// A line in the chat about a workflow (an agent drafted one): the UI offers to open it.
-    pub fn workflow_note(&self, panel: &str, workflow: &str, text: String) {
-        self.push_msg(panel, msg("system", Body::Run { plan: format!("wf:{workflow}"), task: None, text, woke: None, brief: String::new() }, false));
-    }
-
     /// A line in the chat about a running plan, for the human only.
     pub(super) fn run_line(&self, panel: &str, plan: &str, task: Option<String>, text: String) {
         self.push_msg(panel, msg("system", Body::Run { plan: plan.to_string(), task, text, woke: None, brief: String::new() }, false));
@@ -1588,268 +1046,12 @@ fn skip_context(m: &Member, ctx: f64) -> String {
     tr!("auto.skip.context", alias = m.alias, pct = (ctx * 100.0).round() as u64)
 }
 
-fn allowed_path() -> std::path::PathBuf {
-    if cfg!(test) {
-        return std::env::temp_dir().join(format!("recursiond-test-checks-{}.json", std::process::id()));
-    }
-    crate::home().join("check-commands.json")
-}
-
-fn checks_allowed(cwd: &str, cmd: &str) -> bool {
-    let all: std::collections::BTreeMap<String, Vec<String>> = std::fs::read(allowed_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    all.get(cwd).is_some_and(|l| l.iter().any(|c| c == cmd))
-}
-
-/// The human saved (or published) workflow `id` seeing these commands: allowed as its checks.
-pub fn allow_workflow_checks(id: &str, cmds: &[String]) -> Result<(), String> {
-    cmds.iter().try_for_each(|c| allow_check(&format!("wf:{id}"), c))
-}
-
-fn allow_check(cwd: &str, cmd: &str) -> Result<(), String> {
-    let path = allowed_path();
-    let mut all: std::collections::BTreeMap<String, Vec<String>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let l = all.entry(cwd.to_string()).or_default();
-    if !l.iter().any(|c| c == cmd) {
-        l.push(cmd.to_string());
-    }
-    std::fs::write(&path, serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-}
-
-/// Runs the checks in order; the first that fails says why (its output's end).
-async fn check_all(cwd: &str, dir: &str, result: &str, checks: &[Check]) -> Option<String> {
-    for c in checks {
-        match c {
-            Check::Prompt { .. } => {}
-            Check::Rule { code } => match run_rule(cwd, dir, result, code).await {
-                Ok(None) => {}
-                Ok(Some(why)) => return Some(format!("The rule didn't hold: {why}")),
-                Err(why) => return Some(format!("The rule is wrong: {why}")),
-            },
-            Check::File { path } => {
-                if !std::path::Path::new(cwd).join(path).exists() {
-                    return Some(format!("`{path}` isn't there."));
-                }
-            }
-            Check::Cmd { cmd, timeout_s } => {
-                // Its own process group: past the time, the whole of it goes (a test runner's children too).
-                let mut c = tokio::process::Command::new("sh");
-                c.arg("-c").arg(cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-                #[cfg(unix)]
-                c.process_group(0);
-                let child = match c.spawn() {
-                    Ok(ch) => ch,
-                    Err(e) => return Some(format!("`{cmd}` didn't start: {e}")),
-                };
-                let pid = child.id();
-                let run = child.wait_with_output();
-                match tokio::time::timeout(std::time::Duration::from_secs(timeout_s.unwrap_or(600)), run).await {
-                    Err(_) => {
-                        #[cfg(unix)]
-                        if let Some(pid) = pid {
-                            let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status();
-                        }
-                        return Some(format!("`{cmd}` took longer than {} s.", timeout_s.unwrap_or(600)));
-                    }
-                    Ok(Err(e)) => return Some(format!("`{cmd}` didn't start: {e}")),
-                    Ok(Ok(out)) if !out.status.success() => {
-                        let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-                        let tail: Vec<&str> = all.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
-                        return Some(format!("`{cmd}` failed ({}):\n{}", out.status, tail.join("\n")));
-                    }
-                    Ok(Ok(_)) => {}
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Runs a Starlark rule (tools/recursion-rules, a program of its own beside this one: built with
-/// the daemon, the starlark crate would change how it reads JSON). Ok(None): it holds; Ok(Some):
-/// why not; Err: the rule itself is wrong, or the program can't be run.
-pub async fn run_rule(cwd: &str, dir: &str, result: &str, code: &str) -> Result<Option<String>, String> {
-    let v = rules_call(serde_json::json!({ "code": code, "cwd": cwd, "dir": dir, "result": result })).await?;
-    let why = v["why"].as_str().unwrap_or("").to_string();
-    match v["outcome"].as_str() {
-        Some("pass") => Ok(None),
-        Some("fail") => Ok(Some(why)),
-        _ => Err(why),
-    }
-}
-
-/// One call of tools/recursion-rules: what to run on its stdin, what it said back.
-async fn rules_call(input: serde_json::Value) -> Result<serde_json::Value, String> {
-    use tokio::io::AsyncWriteExt;
-    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("recursion-rules"))).filter(|p| p.exists());
-    let bin = beside.unwrap_or_else(|| std::path::PathBuf::from("recursion-rules"));
-    let mut child = tokio::process::Command::new(&bin)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("recursion-rules didn't start ({e})"))?;
-    let input = input.to_string();
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.as_bytes()).await;
-    }
-    let out = match tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output()).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("recursion-rules: {e}")),
-        Err(_) => return Err("it took longer than 10 s".into()),
-    };
-    serde_json::from_slice(&out.stdout).map_err(|_| "recursion-rules said nothing readable".to_string())
-}
-
-/// How long a script step may run when its step doesn't say (minutes): then it is stopped, failed.
-const SCRIPT_MINUTES: u32 = 10;
-
-/// How a script step went: what it printed; the run's end it asked for (exit status 78, or
-/// Starlark's `end("why")`: why, what it printed); a failure (why, what it printed); or the script
-/// itself is wrong (not found, bad syntax).
-#[derive(Debug, PartialEq)]
-enum Ran {
-    Ok(String),
-    End(String, String),
-    Failed(String, String),
-    Broken(String, String),
-}
-
-/// What a step keeps of what a script printed: its end, past 4000 characters.
-fn clip(s: &str) -> String {
-    let n = s.chars().count();
-    if n <= 4000 {
-        return s.to_string();
-    }
-    format!("…{}", s.chars().skip(n - 4000).collect::<String>())
-}
-
-/// Runs a script step: a command in the project's folder (the run's variables put in its words, and
-/// in its environment as RUN_<NAME>; RUN_DIR its run's folder), or Starlark (tools/recursion-rules).
-async fn run_script(cwd: &str, dir: &str, script: &Script, vars: &std::collections::BTreeMap<String, String>, before: &str, minutes: u32) -> Ran {
-    let cmd = match script {
-        Script::Star { code } => {
-            return match rules_call(serde_json::json!({ "mode": "script", "code": fill_vars(code, vars), "cwd": cwd, "dir": dir, "result": before, "vars": vars })).await {
-                Err(why) => Ran::Broken(why, String::new()),
-                Ok(v) => {
-                    let (why, out) = (v["why"].as_str().unwrap_or("").to_string(), v["output"].as_str().unwrap_or("").to_string());
-                    match v["outcome"].as_str() {
-                        Some("pass") => Ran::Ok(out),
-                        Some("end") => Ran::End(why, out),
-                        Some("fail") => Ran::Failed(why, out),
-                        _ => Ran::Broken(why, out),
-                    }
-                }
-            };
-        }
-        Script::Cmd { cmd } => fill_vars(cmd, vars),
-        // Held by Recursion (`start_vote`), never run.
-        Script::Vote { .. } => return Ran::Broken("a poll is not run as a script".into(), String::new()),
-    };
-    let mut c = tokio::process::Command::new("sh");
-    c.arg("-c").arg(&cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    for (k, v) in vars {
-        c.env(format!("RUN_{}", k.to_uppercase()), v);
-    }
-    if !dir.is_empty() {
-        c.env("RUN_DIR", dir);
-    }
-    #[cfg(unix)]
-    c.process_group(0);
-    let child = match c.spawn() {
-        Ok(ch) => ch,
-        Err(e) => return Ran::Broken(format!("`{cmd}` didn't start: {e}"), String::new()),
-    };
-    let pid = child.id();
-    match tokio::time::timeout(std::time::Duration::from_secs(minutes as u64 * 60), child.wait_with_output()).await {
-        Err(_) => {
-            #[cfg(unix)]
-            if let Some(pid) = pid {
-                let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status();
-            }
-            Ran::Failed(format!("`{cmd}` took longer than {minutes} min: stopped."), String::new())
-        }
-        Ok(Err(e)) => Ran::Broken(format!("`{cmd}` didn't start: {e}"), String::new()),
-        Ok(Ok(out)) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            if out.status.success() {
-                return Ran::Ok(stdout);
-            }
-            let err = String::from_utf8_lossy(&out.stderr);
-            let tail: Vec<&str> = err.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
-            let why = format!("`{cmd}` failed ({}){}", out.status, if tail.is_empty() { String::new() } else { format!(":\n{}", tail.join("\n")) });
-            match out.status.code() {
-                // The run ends here, done: the last line it printed says why.
-                Some(78) => Ran::End(stdout.trim().lines().last().unwrap_or("").to_string(), stdout),
-                Some(126) | Some(127) => Ran::Broken(why, stdout),
-                // The shell couldn't read it (any language it speaks: "sh: -c: …").
-                _ if shell_broken(&why) => Ran::Broken(why, stdout),
-                _ => Ran::Failed(why, stdout),
-            }
-        }
-    }
-}
-
-/// The human tries a Starlark script step before saving: on the workflow's latest run (its folder,
-/// its last result), whether it went, and what it printed (or why not).
-pub async fn try_star_script(cwd: &str, dir: &str, result: &str, code: &str) -> (bool, String) {
-    match run_script(cwd, dir, &Script::Star { code: code.to_string() }, &Default::default(), result, 1).await {
-        Ran::Ok(out) => (true, out),
-        Ran::End(why, _) => (true, format!("end: {why}")),
-        Ran::Failed(why, _) => (false, why),
-        Ran::Broken(why, _) => (false, format!("✗ {why}")),
-    }
-}
-
-/// The small model criteria in words are judged on.
-const JUDGE_MODEL: &str = "haiku";
-
 /// Where a step's output is: `./x` the project's (from its folder, as checks take paths), any
 /// other name in the run's folder.
 pub fn out_path(dir: &str, o: &str) -> String {
     match o.strip_prefix("./") {
         Some(p) => p.to_string(),
         None => format!("{dir}/{o}"),
-    }
-}
-
-/// The shell itself couldn't read a command (bad syntax), in whatever language it says so.
-fn shell_broken(why: &str) -> bool {
-    why.to_lowercase().contains("syntax error") || why.contains("語法錯誤") || why.contains("sh: -c:") || why.contains("sh: 1: Syntax")
-}
-
-/// A failed check that says the command itself is wrong (not found, not runnable, bad shell
-/// syntax), not what was made: no use sending the agent back to fix its work.
-fn check_broken(why: &str) -> bool {
-    why.contains("exit status: 127") || why.contains("exit status: 126") || why.contains("didn't start") || shell_broken(why) || why.starts_with("The rule is wrong") || why.starts_with("The judge is wrong")
-}
-
-/// The human tries a check command before saving: run once in the project's folder (a minute at
-/// most), whether it passed, and the end of what it printed.
-pub async fn try_check(cwd: &str, cmd: &str) -> (bool, String) {
-    let mut c = tokio::process::Command::new("sh");
-    c.arg("-c").arg(cmd).current_dir(cwd).kill_on_drop(true).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    #[cfg(unix)]
-    c.process_group(0);
-    let child = match c.spawn() {
-        Ok(ch) => ch,
-        Err(e) => return (false, format!("didn't start: {e}")),
-    };
-    let pid = child.id();
-    match tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await {
-        Err(_) => {
-            #[cfg(unix)]
-            if let Some(pid) = pid {
-                let _ = std::process::Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status();
-            }
-            (false, "took longer than 60 s".into())
-        }
-        Ok(Err(e)) => (false, format!("didn't start: {e}")),
-        Ok(Ok(out)) => {
-            let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            let tail: Vec<&str> = all.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
-            (out.status.success(), format!("({})\n{}", out.status, tail.join("\n")).trim().to_string())
-        }
     }
 }
 
@@ -1864,25 +1066,25 @@ fn done_count(l: &Plan) -> usize {
 
 /// Who gets which task of a running plan now (taking those tasks for them), and the lines to show.
 #[cfg(test)]
-fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
+fn hand_out(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64)) -> (Vec<Wake>, Vec<(Option<String>, String)>) {
     hand_out_to(l, members, roles, busy, health, None)
 }
 
 #[cfg(test)]
-pub(super) fn hand_out_for_test(l: &mut Plan, members: &[Member], pool: &mut Pool) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
+pub(super) fn hand_out_for_test(l: &mut Plan, members: &[Member], pool: &mut Pool) -> (Vec<Wake>, Vec<(Option<String>, String)>) {
     let healthy = |_: &Member| (None, 0.0, 0.0);
     hand_out_to(l, members, &[], &mut vec![], &healthy, Some(pool))
 }
 
 /// As `hand_out`; a workflow run's steps (given its pool) go to agents of its own, added as they
 /// are needed (up to the pool's room) and fit to the step: its role's, its model's, or plain ones.
-fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64), mut pool: Option<&mut Pool>) -> (Vec<Wake>, Vec<(Option<String>, String)>, Vec<String>) {
-    let (mut wakes, mut lines, mut scripts) = (vec![], vec![], vec![]);
+fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], busy: &mut Vec<String>, health: &dyn Fn(&Member) -> (Option<String>, f64, f64), mut pool: Option<&mut Pool>) -> (Vec<Wake>, Vec<(Option<String>, String)>) {
+    let (mut wakes, mut lines) = (vec![], vec![]);
     if l.from.is_none() && !pool.as_ref().is_some_and(|p| p.project) {
         pool = None;
     }
     let project = pool.as_ref().is_some_and(|p| p.project);
-    let Some(mut auto) = l.auto.clone() else { return (wakes, lines, scripts) };
+    let Some(mut auto) = l.auto.clone() else { return (wakes, lines) };
     // Said once: a reason said at the last look stays quiet, even with two tasks each waiting
     // for its own (which, one after the other, said both again at every look).
     let before_said = std::mem::take(&mut auto.said);
@@ -1905,19 +1107,19 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
             lines.push((None, tr!("auto.done", plan = l.name)));
         }
         l.auto = None;
-        return (wakes, lines, scripts);
+        return (wakes, lines);
     }
     if let Some(f) = stopper(&l.items) {
         say(&mut auto, &mut lines, Some(lb[f].clone()), tr!("auto.stopped", plan = l.name, task = format!("{}「{}」", lb[f], l.items[f].text)));
         l.auto = Some(auto);
-        return (wakes, lines, scripts);
+        return (wakes, lines);
     }
     let open = open_step(&l.items, &st);
     // What may start: the open step's tasks, and earlier ones nobody waits for that never started.
     let mut ready: Vec<usize> = st.iter().take(open + 1).flatten().copied().filter(|&i| l.items[i].state == TaskState::Todo && !l.items[i].archived).collect();
     // Project mode: reviews and checks first, then the rest in order.
     if pool.as_ref().is_some_and(|p| p.project) {
-        ready.sort_by_key(|&i| !(l.items[i].rel == Rel::Other || l.items[i].script.is_some()));
+        ready.sort_by_key(|&i| l.items[i].rel != Rel::Other);
     }
     // A run's own agents; any other plan's, the chat's (those added for runs are theirs only).
     let agents: Vec<&Member> = match &pool {
@@ -1934,7 +1136,7 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         auto.paused_by.clear();
         say(&mut auto, &mut lines, None, tr!("auto.stalled", plan = l.name, n = IDLE_WAKES));
         l.auto = Some(auto);
-        return (wakes, lines, scripts);
+        return (wakes, lines);
     }
     for i in ready {
         // What a task waited for at the last look is said again below if it still holds (the files of
@@ -1942,22 +1144,22 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         if project && l.items[i].state == TaskState::Todo {
             l.items[i].queue.clear();
         }
+        // A script step of a workflow's old run: nothing runs those now, the human says how it goes on.
+        if l.items[i].script.is_some() {
+            let t = &mut l.items[i];
+            t.state = TaskState::Waiting;
+            t.wait = tr!("auto.wait.oldScript");
+            event(t, "auto", "wait", None);
+            lines.push((Some(lb[i].clone()), tr!("auto.oldScript", plan = l.name, task = format!("{}「{}」", lb[i], l.items[i].text))));
+            continue;
+        }
         // A run's task handed out this often that came back undone: it waits for the human.
-        if pool.is_some() && l.items[i].script.is_none() && l.items[i].attempts >= IDLE_WAKES {
+        if pool.is_some() && l.items[i].attempts >= IDLE_WAKES {
             let t = &mut l.items[i];
             t.state = TaskState::Waiting;
             t.wait = tr!("auto.wait.tries", n = t.attempts);
             event(t, "auto", "waiting", None);
             lines.push((Some(lb[i].clone()), tr!("auto.gaveUp", plan = l.name, task = format!("{}「{}」", lb[i], l.items[i].text), n = IDLE_WAKES)));
-            continue;
-        }
-        // A script step: Recursion runs it (dispatch), nobody is woken.
-        if l.items[i].script.is_some() {
-            let t = &mut l.items[i];
-            t.state = TaskState::Doing;
-            t.attempts += 1;
-            event(t, "auto", "script", None);
-            scripts.push(t.id.clone());
             continue;
         }
         let task = format!("{}「{}」", lb[i], fill_vars(&l.items[i].text, &l.vars));
@@ -2128,19 +1330,12 @@ fn hand_out_to(l: &mut Plan, members: &[Member], roles: &[crate::roles::Role], b
         auto.idle_wakes += 1;
     }
     l.auto = Some(auto);
-    (wakes, lines, scripts)
+    (wakes, lines)
 }
 
 /// A run's agents that should leave now: idle, holding no task, and their run over or gone, or
 /// stopped (paused by the human, or at a failed step over to them); new ones join when it goes on.
-/// A debate's stay while it is stopped: its steps are theirs by name. The one rule for both the
-/// sweep that finds chats to look at and the look itself.
-/// A task its agent said is done, whose checks are to run or running (`task_done` logs `check`,
-/// `run_checks` then `checking`); the outcome logs `done`, `check_failed`, … after them.
-pub(super) fn being_checked(t: &crate::workspace::Task) -> bool {
-    t.state == TaskState::Doing && t.log.last().is_some_and(|e| e.what == "check" || e.what == "checking")
-}
-
+/// The one rule for both the sweep that finds chats to look at and the look itself.
 pub(super) fn leavers(ws: &crate::workspace::Workspace) -> Vec<String> {
     let holding: Vec<&str> = ws.todo_lists.iter().flat_map(|l| &l.items).filter(|t| matches!(t.state, TaskState::Doing | TaskState::Waiting | TaskState::Review)).filter_map(|t| t.worker.as_deref()).collect();
     ws.members
@@ -2159,7 +1354,7 @@ pub(super) fn leavers(ws: &crate::workspace::Workspace) -> Vec<String> {
                 None => true,
                 Some(l) => match &l.auto {
                     None => true,
-                    Some(a) => l.from.as_ref().is_none_or(|f| f.debate.is_none()) && (a.paused || super::plans::stopper(&l.items).is_some()),
+                    Some(a) => a.paused || super::plans::stopper(&l.items).is_some(),
                 },
             })
         })
@@ -2252,7 +1447,7 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
     if let Some(dir) = l.from.as_ref().map(|f| f.dir.as_str()).filter(|d| !d.is_empty()) {
         out.push_str(&format!("\nThis run's folder (put files you make for it here): {dir}"));
         if !t.outputs.is_empty() {
-            out.push_str(&format!("\nMake these (checked when you say it's done): {}", t.outputs.iter().map(|o| out_path(dir, o)).collect::<Vec<_>>().join(", ")));
+            out.push_str(&format!("\nMake these: {}", t.outputs.iter().map(|o| out_path(dir, o)).collect::<Vec<_>>().join(", ")));
         }
     }
     // This step's data sources (Knowledge items), by name, for knowledge_read.
@@ -2264,12 +1459,6 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
         }
     }
     let at = st.iter().position(|s| s.contains(&i)).unwrap_or(0);
-    // A debate's: every round so far, not only the last (a speaker answers the whole debate).
-    if l.from.as_ref().is_some_and(|f| f.debate.is_some()) && at > 1 {
-        for &j in st[..at - 1].iter().flatten().filter(|&&j| !l.items[j].result.trim().is_empty()) {
-            out.push_str(&format!("\nWhat came of {} \"{}\": {}", lb[j], fill_vars(&l.items[j].text, &l.vars), l.items[j].result.trim()));
-        }
-    }
     if let Some(prev) = at.checked_sub(1).map(|p| &st[p]) {
         for &j in prev.iter().filter(|&&j| !l.items[j].result.trim().is_empty()) {
             out.push_str(&format!("\nWhat came of {} \"{}\": {}", lb[j], l.items[j].text, l.items[j].result.trim()));
@@ -2298,77 +1487,10 @@ fn brief(l: &Plan, i: usize, lb: &[String], st: &[Vec<usize>], role: Option<&cra
     out
 }
 
-/// A debate's steps, made when it starts: the moderator opens it; every debater speaks in each
-/// round (all at once, each seeing every round before); the moderator writes the options down;
-/// the debaters vote (a poll Recursion holds); the moderator writes the record.
-pub fn debate_steps(d: &DebateRun, names: &[(String, String)]) -> Vec<Vec<crate::workflows::Spec>> {
-    use crate::workflows::Spec;
-    let at = |id: &str| format!("@{}", names.iter().find(|(m, _)| m == id).map(|(_, a)| a.as_str()).unwrap_or("agent"));
-    let debaters = d.debaters.iter().map(|x| at(x)).collect::<Vec<_>>().join("、");
-    let rounds = d.rounds.max(1);
-    let to = |id: &str| Assign::Member(id.to_string());
-    let mut steps = vec![vec![Spec { text: tr!("debate.open", topic = d.topic), how: tr!("debate.openHow", debaters = debaters, rounds = rounds), assign: to(&d.moderator), ..Default::default() }]];
-    for r in 1..=rounds {
-        let stage = if r == 1 { "opening" } else if r == rounds { "closing" } else { "rebuttal" };
-        let how = format!("{}\n{}", tr!(&format!("debate.how.{stage}")), tr!("debate.how.rules"));
-        steps.push(d.debaters.iter().map(|x| Spec { text: tr!("debate.round", n = r, of = rounds, stage = tr!(&format!("debate.stage.{stage}")), topic = d.topic), how: how.clone(), assign: to(x), ..Default::default() }).collect());
-    }
-    steps.push(vec![Spec { text: tr!("debate.options", topic = d.topic), how: tr!("debate.optionsHow", file = DEBATE_OPTIONS), outputs: vec![DEBATE_OPTIONS.into()], assign: to(&d.moderator), ..Default::default() }]);
-    steps.push(vec![Spec { text: tr!("debate.vote"), script: Some(Script::Vote { question: d.topic.clone(), voters: d.debaters.clone(), file: DEBATE_OPTIONS.into() }), var: "vote".into(), ..Default::default() }]);
-    steps.push(vec![Spec { text: tr!("debate.record", topic = d.topic), how: tr!("debate.recordHow", topic = d.topic), assign: to(&d.moderator), ..Default::default() }]);
-    steps
-}
-
-/// Where a debate's moderator writes the options to vote on, in its run's folder.
-pub const DEBATE_OPTIONS: &str = "options.txt";
-
-/// The options in what a moderator wrote: a line each, numbering and bullets dropped, no repeats.
-fn vote_options(s: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for line in s.lines() {
-        let mut o = line.trim().trim_start_matches(['-', '*', '•']).trim();
-        // "1." "1)" "A." "A)" "A、" in front.
-        if let Some((head, rest)) = o.split_once(['.', ')', '、', '）']) {
-            if (head.len() <= 2 && head.chars().all(|c| c.is_ascii_digit())) || (head.len() == 1 && head.chars().all(|c| c.is_ascii_uppercase())) {
-                o = rest.trim();
-            }
-        }
-        if !o.is_empty() && !out.iter().any(|x| x == o) {
-            out.push(o.to_string());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_debate_is_rounds_of_every_debater_then_options_a_vote_and_a_record() {
-        let d = DebateRun { topic: "Keys in a file?".into(), debaters: vec!["a".into(), "b".into(), "c".into()], moderator: "m".into(), rounds: 3, temp: false, picks: vec![], mod_pick: None };
-        let names: Vec<(String, String)> = [("a", "claude"), ("b", "codex"), ("c", "gemini"), ("m", "master")].iter().map(|(i, n)| (i.to_string(), n.to_string())).collect();
-        let st = debate_steps(&d, &names);
-        assert_eq!(st.iter().map(|s| s.len()).collect::<Vec<_>>(), [1, 3, 3, 3, 1, 1, 1], "open, three rounds of three, options, vote, record");
-        assert!(st[1..4].iter().all(|s| s.iter().map(|t| t.assign.clone()).collect::<Vec<_>>() == ["a", "b", "c"].map(|x| Assign::Member(x.into()))));
-        for k in [0, 4, 6] {
-            assert_eq!(st[k][0].assign, Assign::Member("m".into()), "the moderator opens, writes the options and the record");
-        }
-        assert!(st[0][0].how.contains("@claude、@codex、@gemini"), "{}", st[0][0].how);
-        assert_eq!(st[4][0].outputs, [DEBATE_OPTIONS]);
-        match &st[5][0].script {
-            Some(Script::Vote { voters, file, .. }) => assert_eq!((voters.as_slice(), file.as_str()), (d.debaters.as_slice(), DEBATE_OPTIONS), "only the debaters vote"),
-            s => panic!("the vote is a poll Recursion holds: {s:?}"),
-        }
-        let one = debate_steps(&DebateRun { rounds: 1, ..d.clone() }, &names);
-        assert_eq!(one.len(), 5);
-    }
-
-    #[test]
-    fn vote_options_come_a_line_each_without_numbers_or_repeats() {
-        assert_eq!(vote_options("- 改存檔案\n2. 維持鑰匙圈\nB) 先不動\n\n改存檔案\n暫不決定\n"), ["改存檔案", "維持鑰匙圈", "先不動", "暫不決定"]);
-        assert_eq!(vote_options("Version 2.0 first\nA、Ship it"), ["Version 2.0 first", "Ship it"]);
-    }
     use crate::workspace::Task;
 
     fn member(id: &str) -> Member {
@@ -2388,7 +1510,7 @@ mod tests {
     fn the_open_step_is_handed_out_to_whoever_is_free() {
         let mut l = plan(vec![task("a", 1, TaskState::Todo), task("b", 1, TaskState::Todo), task("c", 0, TaskState::Todo)]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         // Step 1's two tasks, one each; step 2 waits.
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
         assert_eq!(l.items[2].state, TaskState::Todo);
@@ -2403,7 +1525,7 @@ mod tests {
         review.rel = Rel::Other;
         let mut l = plan(vec![done, review]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
 
         let mut done = task("a", 0, TaskState::Done);
@@ -2411,7 +1533,7 @@ mod tests {
         let mut next = task("b", 0, TaskState::Todo);
         next.rel = Rel::Same;
         let mut l = plan(vec![done, next]);
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
     }
 
@@ -2435,7 +1557,7 @@ mod tests {
         a.assign = Assign::Agent("opus".into());
         let mut l = run_plan(vec![a, task("b", 1, TaskState::Todo)]);
         let mut pool = Pool { room: 3, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, _, _) = hand_out_to(&mut l, &[member("chat1")], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (wakes, _) = hand_out_to(&mut l, &[member("chat1")], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty());
         assert_eq!(pool.adds.iter().map(|x| x.pick.as_str()).collect::<Vec<_>>(), ["opus", ""]);
         assert_eq!(pool.room, 1);
@@ -2443,7 +1565,7 @@ mod tests {
         // Once they are there, each goes to the one that fits: the model asked for, a plain one.
         let members = [member("chat1"), ours("r1", Some("opus")), ours("r2", Some("sonnet"))];
         let mut pool = Pool { room: 1, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, _, _) = hand_out_to(&mut l, &members, &[], &mut vec![], &healthy, Some(&mut pool));
+        let (wakes, _) = hand_out_to(&mut l, &members, &[], &mut vec![], &healthy, Some(&mut pool));
         let mut got: Vec<(String, String)> = wakes.iter().map(|w| (w.task.clone(), w.member.clone())).collect();
         got.sort();
         assert_eq!(got.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["r1", "r2"]);
@@ -2457,7 +1579,7 @@ mod tests {
         let ok = |_: &str| None;
         let mut l = run_plan((0..4).map(|n| task(&format!("t{n}"), 1, TaskState::Todo)).collect());
         let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, _, _) = hand_out_to(&mut l, &[ours("r1", Some("sonnet")), ours("r2", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (wakes, _) = hand_out_to(&mut l, &[ours("r1", Some("sonnet")), ours("r2", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
         assert_eq!(wakes.len(), 2);
         assert!(pool.adds.is_empty(), "no more are added: {:?}", pool.adds);
         assert_eq!(pool.room, 0);
@@ -2468,11 +1590,11 @@ mod tests {
         let ok = |_: &str| None;
         let mut l = run_plan(vec![task("a", 1, TaskState::Todo), task("b", 1, TaskState::Todo)]);
         let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (_, lines) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert_eq!(lines.len(), 2, "each said once: {lines:?}");
         for _ in 0..3 {
             let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-            let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+            let (_, lines) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
             assert!(lines.is_empty(), "said again: {lines:?}");
         }
     }
@@ -2501,7 +1623,7 @@ mod tests {
         let ok = |_: &str| None;
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
         let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (wakes, lines) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty() && pool.adds.is_empty());
         assert!(lines[0].1.contains("flow"), "it says it waits in line: {lines:?}");
 
@@ -2512,21 +1634,21 @@ mod tests {
         review.rel = Rel::Other;
         let mut l = run_plan(vec![done, review]);
         let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, _, _) = hand_out_to(&mut l, &[ours("r1", None)], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (wakes, _) = hand_out_to(&mut l, &[ours("r1", None)], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(wakes.is_empty());
         assert_eq!(pool.adds.len(), 1);
 
         // One on its way for it already: it waits for that one quietly, nothing more added.
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
         let mut pool = Pool { room: 0, project: false, running: vec![], full_why: None, coming: vec![(String::new(), None)], ok: &ok, adds: vec![] };
-        let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (_, lines) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(pool.adds.is_empty() && lines.is_empty(), "{lines:?}");
 
         // An account that can't work now: said, nobody added.
         let no = |_: &str| Some("logged out".to_string());
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
         let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &no, adds: vec![] };
-        let (_, lines, _) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (_, lines) = hand_out_to(&mut l, &[], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(pool.adds.is_empty() && lines[0].1.contains("logged out"));
     }
 
@@ -2535,14 +1657,14 @@ mod tests {
         let mut l = plan(vec![task("a", 0, TaskState::Todo)]);
         let members = [member("m1")];
         let out = |_: &Member| (Some("m1 out of quota".to_string()), 0.9, 0.1);
-        let (wakes, lines, _) = hand_out(&mut l, &members, &[], &mut vec![], &out);
+        let (wakes, lines) = hand_out(&mut l, &members, &[], &mut vec![], &out);
         assert!(wakes.is_empty() && lines.len() == 1 && lines[0].1.contains("m1 out of quota"), "{lines:?}");
-        let (_, lines, _) = hand_out(&mut l, &members, &[], &mut vec![], &out);
+        let (_, lines) = hand_out(&mut l, &members, &[], &mut vec![], &out);
         assert!(lines.is_empty(), "the same reason isn't said twice");
 
         let mut l = plan(vec![task("a", 0, TaskState::Todo)]);
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES;
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert!(wakes.is_empty() && l.auto.as_ref().unwrap().paused);
     }
 
@@ -2552,9 +1674,9 @@ mod tests {
         t.assign = Assign::Member("m2".into());
         let mut l = plan(vec![t]);
         let members = [member("m1"), member("m2")];
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec!["m2".into()], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec!["m2".into()], &healthy);
         assert!(wakes.is_empty(), "m2 is busy and the task is m2's");
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
     }
 
@@ -2570,7 +1692,7 @@ mod tests {
         let mut l = hub.with_ws(&panel, |ws| ws.todo_lists[0].clone());
         l.auto = Some(Auto::default());
         let members = [member("rev"), member("lead")];
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["lead"], "the change goes to lead only, though rev is free and first");
     }
 
@@ -2579,7 +1701,7 @@ mod tests {
         let mut t = task("a", 0, TaskState::Todo);
         t.assign = Assign::Member("gone".into());
         let mut l = plan(vec![t]);
-        let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["m1"]);
     }
 
@@ -2743,30 +1865,8 @@ mod tests {
         let mut l = hub.with_ws(&panel, |ws| ws.todo_lists[0].clone());
         let members = hub.with_ws(&panel, |ws| ws.members.clone());
         assert_eq!(members[0].id, "rev");
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.iter().map(|w| w.member.as_str()).collect::<Vec<_>>(), ["lead"]);
-    }
-
-    #[tokio::test]
-    async fn checks_pass_or_say_why() {
-        let dir = std::env::temp_dir().join(format!("recursiond-test-checkdir-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("out.txt"), "x").unwrap();
-        let cwd = dir.to_string_lossy().to_string();
-        assert_eq!(check_all(&cwd, "", "", &[Check::File { path: "out.txt".into() }, Check::Cmd { cmd: "test -s out.txt".into(), timeout_s: None }]).await, None);
-        let why = check_all(&cwd, "", "", &[Check::Cmd { cmd: "echo boom; exit 3".into(), timeout_s: None }]).await.unwrap();
-        assert!(why.contains("boom"), "{why}");
-        assert!(check_all(&cwd, "", "", &[Check::File { path: "nope".into() }]).await.unwrap().contains("nope"));
-        // A command that can't run is told apart from one that ran and failed.
-        assert!(check_broken(&check_all(&cwd, "", "", &[Check::Cmd { cmd: "no-such-command-xyz".into(), timeout_s: None }]).await.unwrap()));
-        assert!(!check_broken(&why));
-        assert_eq!(out_path("/r", "./docs/a.md"), "docs/a.md");
-        assert_eq!(out_path("/r", "a.md"), "/r/a.md");
-        assert!(!checks_allowed(&cwd, "make"));
-        allow_check(&cwd, "make").unwrap();
-        assert!(checks_allowed(&cwd, "make") && !checks_allowed("/elsewhere", "make"));
-        let _ = std::fs::remove_dir_all(dir);
-        let _ = std::fs::remove_file(allowed_path());
     }
 
     #[test]
@@ -2774,7 +1874,7 @@ mod tests {
         // A run's agents joined one at a time, each woken for its task: three wakes, none done yet.
         let mut l = plan(vec![task("a", 1, TaskState::Doing), task("b", 1, TaskState::Doing), task("c", 1, TaskState::Todo)]);
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES;
-        let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert_eq!(wakes.len(), 1, "the one that just joined gets its task");
         assert!(!l.auto.as_ref().unwrap().paused);
     }
@@ -2787,14 +1887,14 @@ mod tests {
         l.items[0].attempts = IDLE_WAKES;
         let m = ours("m1", Some("sonnet"));
         let mut pool = Pool { room: 2, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, _, _) = hand_out_to(&mut l, &[m], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (wakes, _) = hand_out_to(&mut l, &[m], &[], &mut vec![], &healthy, Some(&mut pool));
         assert!(!l.auto.as_ref().unwrap().paused, "a run isn't paused by idle wakes");
         assert_eq!(l.items[0].state, TaskState::Waiting, "given out three times, it waits for the human");
         assert_eq!(wakes.len(), 1, "the other task still goes out");
     }
 
     #[test]
-    fn a_runs_agents_leave_when_it_is_over_paused_or_stopped_but_a_debates_stay() {
+    fn a_runs_agents_leave_when_it_is_over_paused_or_stopped() {
         let mut ws = crate::workspace::Workspace::default();
         let mut l = run_plan(vec![task("a", 0, TaskState::Todo)]);
         ws.members.push(ours("r1", None));
@@ -2814,12 +1914,6 @@ mod tests {
         l.auto.as_mut().unwrap().paused = true;
         ws.todo_lists[0] = l.clone();
         assert!(leavers(&ws).is_empty());
-        // A debate paused: its debaters stay.
-        let mut d = run_plan(vec![task("a", 0, TaskState::Todo)]);
-        d.from.as_mut().unwrap().debate = Some(DebateRun { topic: "t".into(), debaters: vec!["r1".into()], moderator: "m".into(), rounds: 1, temp: false, picks: vec![], mod_pick: None });
-        d.auto.as_mut().unwrap().paused = true;
-        ws.todo_lists[0] = d;
-        assert!(leavers(&ws).is_empty());
     }
 
     #[test]
@@ -2828,18 +1922,75 @@ mod tests {
         let mut a = task("a", 1, TaskState::Doing);
         a.worker = Some("r1".into());
         let mut b = task("b", 1, TaskState::Doing);
-        b.script = Some(Script::Vote { question: String::new(), voters: vec![], file: String::new() });
+        b.script = Some(crate::workflows::Script::Vote { question: String::new(), voters: vec![], file: String::new() });
         ws.todo_lists.push(run_plan(vec![a, b, task("c", 1, TaskState::Done)]));
-        assert_eq!(ws.release_interrupted(), 1);
+        assert_eq!(ws.release_interrupted(), 2);
         let items = &ws.todo_lists[0].items;
         assert_eq!((items[0].state, items[0].worker.as_deref()), (TaskState::Todo, None));
         assert_eq!(items[0].log.last().map(|e| e.what.as_str()), Some("interrupted"));
-        assert_eq!(items[1].state, TaskState::Doing, "a script step has no worker to lose");
+        assert_eq!(items[1].state, TaskState::Todo, "nothing runs an old script step any more");
         // Then handed out like any other.
         let ok = |_: &str| None;
         let mut pool = Pool { room: 1, project: false, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, _, _) = hand_out_to(&mut ws.todo_lists[0], &[ours("r1", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
+        let (wakes, _) = hand_out_to(&mut ws.todo_lists[0], &[ours("r1", Some("sonnet"))], &[], &mut vec![], &healthy, Some(&mut pool));
         assert_eq!(wakes.len(), 1);
+        assert_eq!((ws.todo_lists[0].items[1].state, ws.todo_lists[0].items[1].wait.clone()), (TaskState::Waiting, tr!("auto.wait.oldScript")), "the human says how it goes on");
+    }
+
+    /// What workflows and debates left in chats: read whole, kept whole when saved, and each step that
+    /// nothing runs or judges any more waits for the human instead of being stuck.
+    #[test]
+    fn an_old_workflow_run_still_reads_and_waits_for_the_human() {
+        let old = serde_json::json!({
+            "id": "l", "num": 1, "name": "Debate", "by": "you", "created": 1, "kind": "workflow", "auto": { "started": 1 }, "vars": { "issue": "7" },
+            "from": { "workflow": "w", "version": 2, "dir": "/p/.recursion/runs/l", "max_agents": 2, "sources": { "any": true }, "accounts": { "codex": "a2" },
+                "debate": { "topic": "tabs", "debaters": ["c"], "moderator": "m", "rounds": 2, "temp": true, "picks": ["codex:x"], "mod_pick": "" } },
+            "items": [
+                { "id": "s", "num": 1, "by": "you", "created": 1, "text": "look", "state": "todo", "var": "out", "file": "o.txt", "script": { "kind": "star", "code": "end('x')" },
+                  "branches": [{ "when": { "kind": "empty" }, "to": { "kind": "done" } }, { "when": { "kind": "contains", "text": "a" }, "to": { "kind": "step", "n": 1 }, "max": 2 }] },
+                { "id": "c", "num": 2, "by": "you", "created": 1, "text": "fix {issue}", "state": "todo", "detach": true,
+                  "checks": [{ "kind": "cmd", "cmd": "make" }, { "kind": "file", "path": "x" }, { "kind": "rule", "code": "True" }, { "kind": "prompt", "text": "good" }] },
+                { "id": "r", "num": 3, "by": "you", "created": 1, "text": "rule", "state": "todo", "branches": [{ "when": { "kind": "rule", "code": "True" }, "to": { "kind": "fail" } }] },
+                { "id": "v", "num": 4, "by": "you", "created": 1, "text": "vote", "state": "todo", "script": { "kind": "vote", "question": "?", "voters": ["c"], "file": "f" } }]
+        });
+        let l: Plan = serde_json::from_value(old.clone()).unwrap();
+        let kept = serde_json::to_value(&l).unwrap();
+        for k in ["debate", "max_agents", "sources", "accounts"] {
+            assert_eq!(kept["from"][k], old["from"][k], "{k}");
+        }
+        for (i, k) in [(0, "script"), (0, "branches"), (1, "checks"), (2, "branches"), (3, "script")] {
+            let (k2, o) = (&kept["items"][i][k], &old["items"][i][k]);
+            for (a, b) in o.as_array().cloned().unwrap_or(vec![o.clone()]).iter().zip(k2.as_array().cloned().unwrap_or(vec![k2.clone()])) {
+                assert!(a.as_object().unwrap().iter().all(|(f, v)| &b[f] == v), "{k}: {b}");
+            }
+        }
+        // Going when Recursion was updated: its script step says it isn't run any more.
+        let hub = Arc::new(Hub::new());
+        let p = &crate::model::new_id();
+        hub.with_ws(p, |ws| {
+            ws.members.push(member("c"));
+            ws.todo_lists.push(l);
+            let (_, lines) = hand_out(&mut ws.todo_lists[0], &[], &[], &mut vec![], &healthy);
+            let t = &ws.todo_lists[0].items[0];
+            assert_eq!((t.state, t.wait.clone()), (TaskState::Waiting, tr!("auto.wait.oldScript")));
+            assert!(lines.iter().any(|(_, w)| w.contains("look") && w.contains("Debate")), "the chat is told: {lines:?}");
+            let (_, again) = hand_out(&mut ws.todo_lists[0], &[], &[], &mut vec![], &healthy);
+            assert!(!again.iter().any(|(_, w)| w.contains("look")), "once: {again:?}");
+        });
+        // A task with checks, or rules to go by, done by its agent: the human looks it over.
+        for id in ["c", "r"] {
+            hub.with_ws(p, |ws| {
+                let t = ws.todo_lists[0].items.iter_mut().find(|t| t.id == id).unwrap();
+                (t.state, t.worker) = (TaskState::Doing, Some("c".into()));
+            });
+            hub.todo_tool(p, "c", "task_done", &serde_json::json!({ "plan": "Debate", "task": id, "result": "did it" })).unwrap();
+            hub.with_ws(p, |ws| {
+                let t = ws.todo_lists[0].items.iter().find(|t| t.id == id).unwrap();
+                assert_eq!((t.state, t.wait.clone(), t.result.as_str()), (TaskState::Waiting, tr!("auto.wait.gate"), "did it"), "{id}");
+            });
+            hub.plan_gate(p, "l", id, true, "").unwrap();
+            assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().find(|t| t.id == id).unwrap().state), TaskState::Done);
+        }
     }
 
     #[test]
@@ -2847,7 +1998,7 @@ mod tests {
         let mut l = plan((0..4).map(|k| task(&format!("t{k}"), 1, TaskState::Todo)).collect());
         l.auto.as_mut().unwrap().idle_wakes = IDLE_WAKES - 1;
         let members: Vec<Member> = (0..4).map(|k| member(&format!("m{k}"))).collect();
-        let (wakes, _, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &members, &[], &mut vec![], &healthy);
         assert_eq!(wakes.len(), 4);
         assert!(!l.auto.as_ref().unwrap().paused);
     }
@@ -2860,10 +2011,10 @@ mod tests {
         b.outputs = vec!["review.md".into()];
         let mut l = plan(vec![a, b]);
         l.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: "/p/.recursion/runs/p".into(), debate: None, max_agents: None, sources: Default::default(), mode: None, accounts: Default::default() });
-        let (wakes, _, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         let told = &wakes[0].brief;
         assert!(told.contains("folder (put files you make for it here): /p/.recursion/runs/p"), "{told}");
-        assert!(told.contains("Make these (checked when you say it's done): /p/.recursion/runs/p/review.md"), "{told}");
+        assert!(told.contains("Make these: /p/.recursion/runs/p/review.md"), "{told}");
         assert!(told.contains("Files from the step before: /p/.recursion/runs/p/report.md, /tmp/x.csv"), "{told}");
     }
 
@@ -2873,14 +2024,14 @@ mod tests {
         let mut t = task("t", 0, TaskState::Todo);
         t.assign = Assign::Role("rv".into());
         let mut l = plan(vec![t.clone()]);
-        let (wakes, lines, _) = hand_out(&mut l, &[member("m1")], &[reviewer.clone()], &mut vec![], &healthy);
+        let (wakes, lines) = hand_out(&mut l, &[member("m1")], &[reviewer.clone()], &mut vec![], &healthy);
         assert!(wakes.is_empty() && lines[0].1.contains("審查"), "nobody holds it: {lines:?}");
         let mut m2 = member("m2");
         m2.roles = vec!["rv".into()];
         let mut m3 = member("m3");
         (m3.roles, m3.kind) = (vec!["rv".into()], crate::workspace::AgentKind::Codex);
         let mut l = plan(vec![t]);
-        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), m2, m3], &[reviewer], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1"), m2, m3], &[reviewer], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m3", "a holder, the kind the role prefers first");
         assert!(wakes[0].brief.contains("You do it as 審查") && wakes[0].brief.contains("only find problems"));
     }
@@ -2894,11 +2045,11 @@ mod tests {
         let mut c = task("c", 0, TaskState::Todo);
         (c.rel, c.rel_to) = (Rel::Same, Some(0));
         let mut l = plan(vec![a.clone(), b.clone(), c.clone()]);
-        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), member("m2")], &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1"), member("m2")], &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m1", "the one who did step 1, not step 2");
         (c.rel, c.rel_to) = (Rel::Other, Some(0));
         let mut l = plan(vec![a, b, c]);
-        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), member("m2")], &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1"), member("m2")], &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m2");
     }
 
@@ -2911,95 +2062,12 @@ mod tests {
         let mut r = task("r", 0, TaskState::Todo);
         r.rel = Rel::Other;
         let mut l = plan(vec![a, b, r]);
-        let (wakes, _, _) = hand_out(&mut l, &[member("m1"), member("m2"), member("m3")], &[], &mut vec![], &healthy);
+        let (wakes, _) = hand_out(&mut l, &[member("m1"), member("m2"), member("m3")], &[], &mut vec![], &healthy);
         assert_eq!(wakes[0].member, "m3");
     }
 
-    #[test]
-    fn a_script_step_is_run_by_recursion_and_goes_by_what_it_printed() {
-        use crate::workflows::{Branch, Goto};
-        let hub = Arc::new(Hub::new());
-        let p = "p";
-        let mut find = task("find", 0, TaskState::Todo);
-        (find.script, find.var) = (Some(Script::Cmd { cmd: "gh issue list".into() }), "issue".into());
-        find.branches = vec![Branch { when: Cond::Empty, to: Goto::Done, max: None }];
-        let mut fix = task("fix", 0, TaskState::Todo);
-        fix.text = "fix #{issue}".into();
-        // Taken for Recursion to run: nobody is woken for it.
-        let mut l = plan(vec![find.clone(), fix.clone()]);
-        let (wakes, _, scripts) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
-        assert!(wakes.is_empty() && scripts == vec!["find".to_string()] && l.items[0].state == TaskState::Doing);
-        // What it printed goes to its file too, when it has one.
-        let dir = std::env::temp_dir().join(format!("recursiond-test-scriptfile-{}", std::process::id()));
-        let mut lf = plan(vec![Task { file: "found.txt".into(), outputs: vec!["found.txt".into()], ..find.clone() }]);
-        lf.from = Some(PlanFrom { workflow: "w".into(), version: 1, card: None, how: String::new(), dir: dir.to_string_lossy().to_string(), debate: None, max_agents: None, sources: Default::default(), mode: None, accounts: Default::default() });
-        lf.items[0].state = TaskState::Doing;
-        hub.with_ws(p, |ws| ws.todo_lists.push(lf));
-        hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");
-        assert_eq!(std::fs::read_to_string(dir.join("found.txt")).ok().as_deref(), Some("12\n"));
-        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state), TaskState::Done);
-        let _ = std::fs::remove_dir_all(&dir);
-        hub.with_ws(p, |ws| ws.todo_lists.clear());
-        // It printed an issue: kept as {issue}, and the next step is about it.
-        hub.with_ws(p, |ws| ws.todo_lists.push(l.clone()));
-        hub.scripted(p, "p", "find", Ran::Ok("12\n".into()), "/");
-        let l2 = hub.with_ws(p, |ws| ws.todo_lists[0].clone());
-        assert_eq!((l2.items[0].state, l2.vars.get("issue").map(String::as_str), l2.ended.is_none()), (TaskState::Done, Some("12"), true));
-        let mut l3 = l2.clone();
-        let (wakes, _, _) = hand_out(&mut l3, &[member("m1")], &[], &mut vec![], &healthy);
-        assert!(wakes[0].task.contains("fix #12") && wakes[0].brief.contains("fix #12") && wakes[0].brief.contains("issue = 12"));
-        // Nothing printed: the run ends, done, the rest skipped.
-        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
-        hub.scripted(p, "p", "find", Ran::Ok(String::new()), "/");
-        let l4 = hub.with_ws(p, |ws| ws.todo_lists[0].clone());
-        assert!(l4.ended.as_ref().is_some_and(|e| e.ok) && !l4.items[1].skipped.is_empty());
-        // Failed with no way on for that: the human decides; a script that is itself wrong says so.
-        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
-        hub.scripted(p, "p", "find", Ran::Failed("`gh` failed (exit status: 1)".into(), String::new()), "/");
-        let t = hub.with_ws(p, |ws| ws.todo_lists[0].items[0].clone());
-        assert_eq!((t.state, t.wait.as_str()), (TaskState::Waiting, tr!("auto.wait.script").as_str()));
-        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
-        hub.scripted(p, "p", "find", Ran::Broken("`gh` didn't start".into(), String::new()), "/");
-        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items[0].wait.clone()), tr!("auto.wait.badScript"));
-        // `{"vars": …}` printed last sets several; `{"end": …}` ends the run.
-        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
-        hub.scripted(p, "p", "find", Ran::Ok("15\n{\"vars\": {\"title\": \"crash\"}}".into()), "/");
-        let v = hub.with_ws(p, |ws| ws.todo_lists[0].vars.clone());
-        assert_eq!((v.get("issue").map(String::as_str), v.get("title").map(String::as_str)), (Some("15"), Some("crash")));
-        hub.with_ws(p, |ws| ws.todo_lists[0] = l.clone());
-        hub.scripted(p, "p", "find", Ran::Ok("{\"end\": \"all fixed\"}".into()), "/");
-        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| e.why == "all fixed"));
-    }
-
     #[tokio::test]
-    async fn a_rule_that_holds_or_otherwise_takes_the_run_its_way_once_checks_pass() {
-        use crate::workflows::{Branch, Goto};
-        let hub = Arc::new(Hub::new());
-        let p = "p";
-        let mut r = task("r", 0, TaskState::Doing);
-        r.worker = Some("m".into());
-        r.branches = vec![Branch { when: Cond::Rule { code: "True".into() }, to: Goto::Done, max: None }, Branch { when: Cond::Else, to: Goto::Fail, max: None }];
-        let fresh = |r: Task| {
-            let mut l = plan(vec![r, task("next", 0, TaskState::Todo)]);
-            l.id = "x".into();
-            l
-        };
-        // The rule held: done, the run over.
-        hub.with_ws(p, |ws| ws.todo_lists.push(fresh(r.clone())));
-        hub.checked(p, "x", "r", None, "/", Some(0));
-        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| e.ok));
-        // None held: "其他", failed.
-        hub.with_ws(p, |ws| ws.todo_lists[0] = fresh(r.clone()));
-        hub.checked(p, "x", "r", None, "/", None);
-        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone()).is_some_and(|e| !e.ok));
-        // A check that didn't pass goes back to its agent, as always: no branch.
-        hub.with_ws(p, |ws| ws.todo_lists[0] = fresh(r.clone()));
-        hub.checked(p, "x", "r", Some("`x` failed".into()), "/", None);
-        assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.is_none() && ws.todo_lists[0].items[0].state == TaskState::Doing));
-    }
-
-    #[tokio::test]
-    async fn a_turn_that_ends_while_its_task_is_checked_or_sent_back_is_not_reminded() {
+    async fn a_turn_that_ends_with_a_round_on_its_way_is_not_reminded() {
         use super::super::Batch;
         let hub = Arc::new(Hub::new());
         let p = "rm";
@@ -3011,13 +2079,7 @@ mod tests {
             ws.todo_lists.push(plan(vec![t]));
         });
         let last = |hub: &Hub| hub.with_ws(p, |ws| (ws.todo_lists[0].items[0].state, ws.todo_lists[0].items[0].log.last().map(|e| e.what.clone())));
-        // It said done; the checks are to run, then running: no reminder.
-        for what in ["check", "checking"] {
-            hub.with_ws(p, |ws| ws.todo_lists[0].items[0].log = vec![ev(what)]);
-            hub.auto_turn_ended(p, "m", "/");
-            assert_eq!(last(&hub), (TaskState::Doing, Some(what.to_string())), "being checked ({what})");
-        }
-        // The check failed and sent it back: that round is on its way, no reminder on top.
+        // A round is on its way to it: no reminder on top.
         hub.with_ws(p, |ws| ws.todo_lists[0].items[0].log = vec![ev("check_failed")]);
         hub.rt(p, |r| r.queue.push(Batch { to: Some(["m".to_string()].into()), msgs: vec![], open: false, parallel: false, given: Default::default(), hold: None, ask: None }));
         hub.auto_turn_ended(p, "m", "/");
@@ -3070,21 +2132,10 @@ mod tests {
         assert!(hub.with_ws(p, |ws| ws.todo_lists[0].ended.clone().is_some_and(|e| !e.ok) && ws.todo_lists[0].auto.is_none()));
     }
 
-    #[tokio::test]
-    async fn a_script_command_prints_ends_the_run_or_is_wrong() {
-        let vars: std::collections::BTreeMap<String, String> = [("issue".to_string(), "7".to_string())].into();
-        let cmd = |c: &str| Script::Cmd { cmd: c.into() };
-        assert_eq!(run_script("/", "", &cmd("echo fix {issue} $RUN_ISSUE"), &vars, "", 1).await, Ran::Ok("fix 7 7\n".into()));
-        assert_eq!(run_script("/", "", &cmd("echo nothing left; exit 78"), &vars, "", 1).await, Ran::End("nothing left".into(), "nothing left\n".into()));
-        assert!(matches!(run_script("/", "", &cmd("exit 3"), &vars, "", 1).await, Ran::Failed(..)));
-        assert!(matches!(run_script("/", "", &cmd("no-such-command-here"), &vars, "", 1).await, Ran::Broken(..)));
-        assert!(matches!(run_script("/", "", &cmd("echo 1 >> > x"), &vars, "", 1).await, Ran::Broken(..)), "the shell can't read it");
-    }
-
     #[test]
     fn a_finished_plan_stops_running() {
         let mut l = plan(vec![task("a", 0, TaskState::Done)]);
-        let (_, lines, _) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
+        let (_, lines) = hand_out(&mut l, &[member("m1")], &[], &mut vec![], &healthy);
         assert!(l.auto.is_none() && lines.len() == 1);
     }
 
@@ -3164,21 +2215,11 @@ mod tests {
     }
 
     #[test]
-    fn a_runs_agents_take_its_mode_and_account_else_the_chats() {
+    fn a_runs_agents_take_the_chats_mode() {
         use crate::workspace::PermMode;
         assert_eq!(run_mode(&[PermMode::Auto, PermMode::Auto]), PermMode::Auto, "the chat's agents agree");
         assert_eq!(run_mode(&[PermMode::Auto, PermMode::Ask]), PermMode::Edits, "they don't: edits, asks for commands");
         assert_eq!(run_mode(&[]), PermMode::Edits);
-        let w = crate::workflows::Workflow { id: "w".into(), version: 1, steps: vec![vec![crate::workflows::Spec { text: "x".into(), ..Default::default() }]], ..Default::default() };
-        let t = crate::workflows::RunTweak { mode: Some(PermMode::Auto), accounts: [("codex".to_string(), "acct2".to_string())].into(), ..Default::default() };
-        let hub = Hub::new();
-        let p = &crate::model::new_id();
-        let plan = hub.workflow_run(p, &t.apply(&w), None, "", Default::default(), None).unwrap();
-        let from = hub.with_ws(p, |ws| ws.todo_lists.iter().find(|l| l.id == plan).unwrap().from.clone().unwrap());
-        assert_eq!((from.mode, from.accounts.get(kind_key(AgentKind::Codex)).map(String::as_str)), (Some(PermMode::Auto), Some("acct2")), "the run keeps what it was started with");
-        assert_eq!(from.accounts.get(kind_key(AgentKind::Claude)), None, "a kind not said: its usual account");
-        // No project here: its folder was made under the test's own; not left behind.
-        let _ = std::fs::remove_dir_all(run_dir("", &plan));
     }
 }
 

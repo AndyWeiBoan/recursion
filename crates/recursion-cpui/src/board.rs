@@ -11,7 +11,7 @@ use cpui::{Align, App, Color, CursorIcon, Key, Place, Rect, Response, Shortcut, 
 use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 const HANDLE: f32 = 16.0;
 const LEAST: (f32, f32) = (360.0, 240.0);
@@ -158,6 +158,8 @@ pub struct Sheet {
     theirs: Option<(u64, Items)>,
     /// There is a file of what couldn't be kept as a window closed (`unkept`).
     pub draft: bool,
+    /// In a browser: the last of this one's whose draft was written, or tried.
+    written: u64,
     pictures: (Sender<(Want, Option<Vec<u8>>)>, Receiver<(Want, Option<Vec<u8>>)>),
 }
 
@@ -197,6 +199,7 @@ impl Default for Sheet {
             base: vec![],
             theirs: None,
             draft: false,
+            written: 0,
             pictures: channel(),
         }
     }
@@ -756,7 +759,7 @@ impl Sheet {
         if !matches!(want, Want::Box) {
             self.making = true;
         }
-        std::thread::spawn(move || {
+        crate::sys::thread::spawn(move || {
             let png = picture(items, light);
             let _ = to.send((want, png));
             waker.wake();
@@ -828,6 +831,13 @@ fn unkept(at: &std::path::Path, panel: &str) -> std::path::PathBuf {
     at.join(format!("{panel}.json"))
 }
 
+/// Writes down what of a board isn't kept with the daemon yet.
+fn put_by(at: &std::path::Path, panel: &str, s: &Sheet) -> std::io::Result<()> {
+    let to = unkept(at, panel);
+    crate::sys::fs::create_dir_all(to.parent().unwrap())?;
+    crate::view::keep(&to, json!({ "base": scene::write(&s.base), "items": scene::write(&s.items) }).to_string().as_bytes())
+}
+
 /// Kept within the window.
 fn fit([x, y, w, h]: [f32; 4], (tw, th): (f32, f32)) -> [f32; 4] {
     let (w, h) = (w.min(tw - 16.0).max(LEAST.0), h.min(th - 16.0).max(LEAST.1));
@@ -896,7 +906,7 @@ impl Window {
                         ui.toast(e).key("board");
                     }
                     if s.loaded && !begun {
-                        let file = std::fs::read(unkept(&self.boards_at, panel)).ok().filter(|_| !self.boards_at.as_os_str().is_empty());
+                        let file = crate::sys::fs::read(unkept(&self.boards_at, panel)).ok().filter(|_| !self.boards_at.as_os_str().is_empty());
                         let file = file.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
                         if let Some((base, mine)) = file.and_then(|f| Some((scene::read(&f["base"])?, scene::read(&f["items"])?))) {
                             let theirs = std::mem::replace(&mut s.items, mine);
@@ -909,7 +919,7 @@ impl Window {
                     }
                     if s.draft && s.loaded && s.now == s.kept {
                         s.draft = false;
-                        let _ = std::fs::remove_file(unkept(&self.boards_at, panel));
+                        let _ = crate::sys::fs::remove_file(unkept(&self.boards_at, panel));
                     }
                 }
             }
@@ -944,6 +954,20 @@ impl Window {
                     let base = s.base.clone();
                     s.join(&base, rev, theirs);
                     ui.toast(tr!("白板在別處也改過，兩邊的內容已合在一起")).key("board");
+                }
+            }
+            // A page goes without asking: what isn't kept yet is written down as it is drawn.
+            if crate::sys::WEB && s.loaded && s.drag.is_none() && !self.boards_at.as_os_str().is_empty() {
+                if s.now == s.kept {
+                    if std::mem::take(&mut s.draft) {
+                        let _ = crate::sys::fs::remove_file(unkept(&self.boards_at, panel));
+                    }
+                } else if s.written != s.now {
+                    s.written = s.now;
+                    match put_by(&self.boards_at, panel, s) {
+                        Ok(()) => s.draft = true,
+                        Err(e) => drop(ui.toast(tr!("瀏覽器存不下這塊白板的草稿（{e}）。等它顯示已儲存，再關掉或重新整理這一頁。")).key("board")),
+                    }
                 }
             }
             if let Some((_, ask, since)) = &s.ask {
@@ -992,12 +1016,7 @@ impl Window {
         if self.away.is_none() && since.elapsed() < Duration::from_secs(3) && left.iter().all(|(_, s)| !s.error) {
             return false;
         }
-        let put = |panel: &str, s: &Sheet| -> std::io::Result<()> {
-            let to = unkept(&self.boards_at, panel);
-            std::fs::create_dir_all(to.parent().unwrap())?;
-            crate::view::keep(&to, json!({ "base": scene::write(&s.base), "items": scene::write(&s.items) }).to_string().as_bytes())
-        };
-        let bad = left.iter().find_map(|(p, s)| put(p, s).err());
+        let bad = left.iter().find_map(|(p, s)| put_by(&self.boards_at, p, s).err());
         // Kept after all, its file goes.
         self.sheets.values_mut().filter(|s| s.loaded && s.now != s.kept).for_each(|s| s.draft = true);
         // Said once; closed again, it is let go.
@@ -1013,8 +1032,7 @@ impl Window {
 
     /// The boards a window before this one couldn't get kept: they are now.
     pub fn boards_left(&mut self) {
-        for f in std::fs::read_dir(&self.boards_at).into_iter().flatten().flatten() {
-            let f = f.path();
+        for f in crate::sys::files_in(&self.boards_at) {
             if let Some(panel) = f.file_stem().filter(|_| f.extension().is_some_and(|e| e == "json")) {
                 self.sheets.entry(panel.to_string_lossy().into()).or_default().draft = true;
             }
@@ -1544,7 +1562,7 @@ mod tests {
                 if f(self, &h.app) {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                crate::sys::thread::sleep(Duration::from_millis(5));
             }
             panic!("{what}: rev {} {}", self.rev, self.items);
         }
@@ -1822,8 +1840,8 @@ mod tests {
 
     #[test]
     fn a_window_closed_at_once_loses_no_line() {
-        let home = std::env::temp_dir().join(format!("cpui-board-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
+        let home = crate::sys::temp_dir().join(format!("cpui-board-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&home).unwrap();
         let mut kept = Kept::new(3, start());
         let mut h = open(&mut kept);
         let line = |h: &mut Harness<Window>, y: f32| {
@@ -1854,7 +1872,7 @@ mod tests {
         h.app.boards_left();
         kept.until(&mut h, "kept, unopened", &|k, w| k.many() == 4 && w.sheets.is_empty());
         assert!(!unkept(&home, "p").exists());
-        std::fs::remove_dir_all(home).unwrap();
+        crate::sys::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -1960,13 +1978,13 @@ mod tests {
         *FONTS.lock().unwrap() = fonts.clone();
         let theme = crate::look::theme(crate::look::palette("default-dark").unwrap());
         let mut h = Harness::with(Setup::new().size(1100, 700).scale(2.0).fonts(fonts).theme(theme), Window::new(home.clone().into(), true));
-        let kept = || -> Value { std::fs::read_dir(std::path::Path::new(&home).join("canvases")).into_iter().flatten().flatten().find_map(|f| serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()).unwrap_or_default() };
+        let kept = || -> Value { crate::sys::fs::read_dir(std::path::Path::new(&home).join("canvases")).into_iter().flatten().flatten().find_map(|f| serde_json::from_slice(&crate::sys::fs::read(f.path()).ok()?).ok()).unwrap_or_default() };
         fn until(h: &mut Harness<Window>, what: &str, is: &dyn Fn(&Window) -> bool) {
             let since = Instant::now();
             while !is(&h.app) {
                 assert!(since.elapsed() < Duration::from_secs(15), "never: {what}");
                 h.frame();
-                std::thread::sleep(Duration::from_millis(5));
+                crate::sys::thread::sleep(Duration::from_millis(5));
             }
         }
         until(&mut h, "projects", &|w| w.open.is_some());
@@ -1990,7 +2008,7 @@ mod tests {
         h.advance(Duration::from_millis(400));
         look_at(&h, "board-real");
         if let Ok(to) = std::env::var("PNG") {
-            std::fs::write(to, base64::engine::general_purpose::STANDARD.decode(kept()["png"].as_str().unwrap_or_default()).unwrap()).unwrap();
+            crate::sys::fs::write(to, base64::engine::general_purpose::STANDARD.decode(kept()["png"].as_str().unwrap_or_default()).unwrap()).unwrap();
         }
     }
 }

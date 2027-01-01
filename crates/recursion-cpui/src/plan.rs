@@ -182,7 +182,7 @@ impl Plan<'_> {
             });
         }
         if self.live && whole > 0 {
-            ui.request_repaint_after(std::time::Duration::from_millis(1000 - whole % 1000));
+            ui.request_repaint_after(crate::sys::time::Duration::from_millis(1000 - whole % 1000));
         }
     }
 

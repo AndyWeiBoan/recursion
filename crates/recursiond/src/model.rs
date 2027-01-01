@@ -296,7 +296,7 @@ impl AutoLimits {
 
 /// A spell: a prompt the human keeps and casts on a message (the composer's menu, or `/name`),
 /// said to the agents after it. Shared by every chat. One with an `action` does something of its
-/// own instead (Debate starts a debate): only its name, place and whether it shows are the human's.
+/// own instead (Swarm starts a swarm): only its name, place and whether it shows are the human's.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Spell {
     pub id: String,
@@ -315,7 +315,6 @@ pub struct Spell {
 
 const DOC: &str = "Write this as a document with the `doc_write` tool, then keep your chat reply short. A `doc_write` document is kept on this computer, in Recursion, not published online, so a project rule against online docs or artifacts doesn't bar it.";
 const TODO: &str = "Make this a todo list: unless another agent has already laid it out (check the plans first), add its tasks in order with `task_add`, kind \"todo\" (each step one task: they're done one at a time; give each a goal, and how and references where useful), then take them in turn with `task_claim` and finish each with `task_done`.";
-const WORKFLOW: &str = "Make this a workflow to keep: design it, don't do it. Lay the work out in steps (a step's tasks run alongside; give each a goal, and how, checks and references where useful) and save it with the `workflow_write` tool, which makes a draft in this chat's Tasks › Workflow. Don't carry out any of it: no `task_add`, `task_claim`, or doing a step's work yourself. Then say in a few lines what you made; I read it, edit it if needed, publish it and run it with ▶.";
 const IMAGE: &str = "Make me a picture of what I describe and show it in this chat. If you have an image generator, use it; if not, draw it yourself (an SVG, Python with Pillow or matplotlib, or ffmpeg's filters). Save it as a PNG (or JPG, WebP, SVG) inside the project folder, for example `.recursion/media/`, then share it with the `file_share` tool so it shows under your reply; share each picture you want me to see (several show side by side). Don't just give me a path or a link. Afterwards say in a line or two what you made and how.";
 const VIDEO: &str = "Make me a short video of what I describe and show it in this chat. Make the frames yourself (a script drawing each frame, screenshots of a page taken in a loop, or ffmpeg's filters), then put them together with ffmpeg as an H.264 MP4: `-c:v libx264` (or `libopenh264` if libx264 is missing), `-pix_fmt yuv420p -movflags +faststart`, with `-framerate` set to the frames you made per second; add a sound track only if it helps. Keep it short (under a minute, a few MB), and keep logins, keys and private windows out of it. Save it inside the project folder, for example `.recursion/media/`, then share it with the `file_share` tool so it plays under your reply. Don't just give me a path or a link. Afterwards say in a line or two what's in it and how you made it.";
 const REVIEW: &str = "Review the latest change in this chat that someone else made (its commit or its files; ask which if it isn't clear). Read the real diff and the code around it, not its summary. Report each problem as `path:line`, what goes wrong and when, and how sure you are, most serious first. Don't change the code yourself. If you find nothing, say so and what you checked.";
@@ -334,8 +333,8 @@ impl Spell {
         Spell { id: id.into(), name, prompt: prompt.into(), desc: String::new(), action: None, hidden: false }
     }
 
-    /// The composer menu's picks as spells: Pick and Show first (stage 1), then Doc, Todo,
-    /// Workflow and Debate (stage 2), Image, Video, Sound, Review and Explain (stage 3), Swarm (stage 4). Each stage once: one the human deleted stays deleted.
+    /// The composer menu's picks as spells: Pick and Show first (stage 1), then Doc and
+    /// Todo (stage 2), Image, Video, Sound, Review and Explain (stage 3), Swarm (stage 4). Each stage once: one the human deleted stays deleted.
     pub fn seed(st: &mut State) {
         use crate::i18n::tr;
         // Swarm as first seeded, untouched by the human: its words now.
@@ -355,8 +354,6 @@ impl Spell {
         if st.spells_seed < 2 {
             add.push(Spell::new("doc", tr!("spell.seed.doc"), DOC));
             add.push(Spell::new("todo", tr!("spell.seed.todo"), TODO));
-            add.push(Spell::new("workflow", tr!("spell.seed.workflow"), WORKFLOW));
-            add.push(Spell { action: Some("debate".into()), ..Spell::new("debate", tr!("spell.seed.debate"), "") });
         }
         if st.spells_seed < 3 {
             add.push(Spell::new("image", tr!("spell.seed.image"), IMAGE));

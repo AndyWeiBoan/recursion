@@ -22,11 +22,15 @@ die() { echo "pack: $*" >&2; exit 1; }
 
 # --- what goes in it
 bash scripts/vendor-cpui.sh
+# The daemon embeds target/web. Finish this before any parallel native builds.
+case " ${ONLY:-daemon} " in
+  *" daemon "*) if [ ! -f "${PREBUILT:-/nonexistent}/recursiond" ]; then bash scripts/build-web.sh; fi ;;
+esac
 # recursion-web needs the computer's own WebKit, which no package carries or asks for: the window offers
 # to install it where it isn't there. On the Mac the window draws them itself (src/mac.rs).
 web=recursion-web
 [ "$(uname)" != Darwin ] || web=
-want=(recursion-cpui recursion-doc $web recursion-updater recursiond recursion-agent recursion-rules recursion-stt)
+want=(recursion-cpui recursion-doc $web recursion-updater recursiond recursion-agent recursion-stt)
 missing() { [ ! -f "${PREBUILT:-/nonexistent}/$1" ]; }
 built() { for d in "$@"; do [ -f "$d/$p" ] && { echo "$d/$p"; return; }; done; die "$p wasn't built"; }
 # Each has a folder of its own to build in. Most of the time goes to linking (LTO), which takes one
@@ -39,7 +43,6 @@ doc() { one recursion-doc crates; }
 web() { [ -z "$web" ] || one recursion-web crates; }
 small() {
   one recursion-updater crates
-  one recursion-rules tools
   # Its build fetches a library; a download whose library is gone isn't fetched again (seen on the
   # Mac runner: lib/ there, empty): both afresh.
   local lib
@@ -70,7 +73,7 @@ if [ -n "${ONLY:-}" ]; then
       window) ps=recursion-cpui ;;
       doc) ps=recursion-doc ;;
       web) ps=$web ;;
-      small) ps="recursion-updater recursion-rules recursion-stt" ;;
+      small) ps="recursion-updater recursion-stt" ;;
       *) die "nothing is called $g" ;;
     esac
     for p in $ps; do cp "$(built "crates/$p/target/release" "tools/$p/target/release" target/release)" target/prebuilt/; done
@@ -124,7 +127,7 @@ tree() {
   for s in 32x32:32x32 128x128:128x128 256x256@2:128x128@2x 512x512:icon; do
     f=$r/usr/share/icons/hicolor/${s%%:*}/apps
     mkdir -p "$f"
-    install -m 644 "src-tauri/icons/${s##*:}.png" "$f/recursion-app.png"
+    install -m 644 "packaging/icons/${s##*:}.png" "$f/recursion-app.png"
   done
 }
 
@@ -153,7 +156,7 @@ appimage() {
   local r=$W/appimage out=$B/appimage/Recursion_${ver}_$([ "$arch" = x86_64 ] && echo amd64 || echo "$arch").AppImage
   ln -s usr/bin/recursion-cpui "$r/AppRun"
   ln -s usr/share/applications/Recursion.desktop "$r/Recursion.desktop"
-  cp src-tauri/icons/icon.png "$r/recursion-app.png"
+  cp packaging/icons/icon.png "$r/recursion-app.png"
   ln -s recursion-app.png "$r/.DirIcon"
   mkdir -p "$B/appimage"
   mksquashfs "$r" "$W/fs" -root-owned -noappend -quiet -no-progress -comp zstd -Xcompression-level 19
@@ -168,9 +171,9 @@ app() {
   local c=$W/Recursion.app/Contents
   mkdir -p "$c/MacOS" "$c/Resources"
   install -m 755 "$W"/bin/* "$c/MacOS/"
-  cp src-tauri/icons/icon.icns "$c/Resources/"
+  cp packaging/icons/icon.icns "$c/Resources/"
   # The app's own, with what `tauri build` adds.
-  cp src-tauri/Info.plist "$c/Info.plist"
+  cp packaging/Info.plist "$c/Info.plist"
   local k
   for k in CFBundleExecutable=recursion-cpui CFBundleIdentifier=dev.recursion.app CFBundleName=Recursion CFBundleDisplayName=Recursion \
     CFBundlePackageType=APPL CFBundleIconFile=icon.icns CFBundleShortVersionString="$ver" CFBundleVersion="$ver" \
@@ -180,8 +183,8 @@ app() {
   plutil -replace NSHighResolutionCapable -bool true "$c/Info.plist"
   # Ad hoc (no Apple identity yet), the programs before what holds them.
   local id=${APPLE_SIGNING_IDENTITY:--} p
-  for p in "$c"/MacOS/*; do codesign --force --options runtime --entitlements src-tauri/Entitlements.plist -s "$id" "$p"; done
-  codesign --force --options runtime --entitlements src-tauri/Entitlements.plist -s "$id" "$W/Recursion.app"
+  for p in "$c"/MacOS/*; do codesign --force --options runtime --entitlements packaging/Entitlements.plist -s "$id" "$p"; done
+  codesign --force --options runtime --entitlements packaging/Entitlements.plist -s "$id" "$W/Recursion.app"
   codesign --verify --deep --strict "$W/Recursion.app"
 }
 

@@ -75,7 +75,6 @@ impl Perms {
             "read" => self.read,
             "materials" => self.materials,
             "tasks" => self.tasks,
-            "workflows" => self.workflows,
             "browser" => self.browser,
             "manage" => self.manage,
             "talk" => self.talk,
@@ -134,9 +133,8 @@ pub struct Role {
 /// The group a tool of Recursion's is in; None: always there (the ones every agent needs).
 pub fn group(tool: &str) -> Option<&'static str> {
     Some(match tool {
-        "chat_read" | "canvas_read" | "doc_read" | "doc_list" | "knowledge_read" | "knowledge_search" | "workflow_list" | "workflow_read" | "poll_list" | "poll_read" | "spell_list" => "read",
+        "chat_read" | "canvas_read" | "doc_read" | "doc_list" | "knowledge_read" | "knowledge_search" | "poll_list" | "poll_read" | "spell_list" => "read",
         "doc_write" | "canvas_draw" | "diagram_write" | "recap_write" | "file_share" | "knowledge_write" | "knowledge_delete" | "lesson_write" | "spell_write" | "spell_delete" => "materials",
-        "workflow_write" => "workflows",
         t if t.starts_with("task_") || t == "poll_vote" => "tasks",
         // Panels it opens beside the chat for the human to see: its browser, a terminal.
         t if t.starts_with("browse_") || t == "terminal_open" || t == "file_open" => "browser",
@@ -225,7 +223,7 @@ fn diff(a: &Role, b: &Role) -> Vec<String> {
     if a.pick != b.pick {
         out.push(format!("pick:{}", serde_json::to_value(b.pick).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()));
     }
-    for g in ["read", "materials", "tasks", "workflows", "browser", "manage", "talk"] {
+    for g in ["read", "materials", "tasks", "browser", "manage", "talk"] {
         if a.perms.on(g) != b.perms.on(g) {
             out.push(format!("{g}:{}", if b.perms.on(g) { "on" } else { "off" }));
         }
@@ -333,7 +331,7 @@ mod tests {
     fn roles_allow_what_any_of_them_allows_and_log_what_changed() {
         let cwd = std::env::temp_dir().join(format!("recursiond-test-roleproj-{}", std::process::id()));
         let cwd = cwd.to_string_lossy().to_string();
-        let mut rev = save(&cwd, Role { name: "審查".into(), perms: Perms { files: Files::ReadOnly, workflows: false, ..Default::default() }, ..Default::default() }, "project").unwrap();
+        let mut rev = save(&cwd, Role { name: "審查".into(), perms: Perms { files: Files::ReadOnly, tasks: false, ..Default::default() }, ..Default::default() }, "project").unwrap();
         assert_eq!(rev.log[0].what, vec!["created"]);
         assert!(save(&cwd, Role { name: "審查".into(), ..Default::default() }, "project").is_err(), "names are one each");
         rev.perms.browser = false;
@@ -346,9 +344,9 @@ mod tests {
         assert!(told.contains("As 審查") && told.contains("Cite file:line.") && !told.contains("As x"), "{told}");
         assert_eq!(list(&cwd).iter().find(|r| r.name == "審查").map(|r| r.id.clone()), Some(rev.id.clone()));
         let build = Role { name: "實作".into(), perms: Perms { files: Files::ReadWrite, ..Default::default() }, ..Default::default() };
-        assert!(allows(&[], "workflow_write") && allows(&[rev.clone()], "agent_status"));
-        assert!(!allows(&[rev.clone()], "workflow_write") && !allows(&[rev.clone()], "doc_write") && !allows(&[rev.clone()], "browse_open"));
-        assert!(allows(&[rev.clone(), build.clone()], "workflow_write"), "any role allowing it is enough");
+        assert!(allows(&[], "task_add") && allows(&[rev.clone()], "agent_status"));
+        assert!(!allows(&[rev.clone()], "task_add") && !allows(&[rev.clone()], "doc_write") && !allows(&[rev.clone()], "browse_open"));
+        assert!(allows(&[rev.clone(), build.clone()], "task_add"), "any role allowing it is enough");
         assert!(read_only(&[rev.clone()]) && !read_only(&[rev.clone(), build]) && !read_only(&[]));
         remove(&cwd, &rev.id).unwrap();
         assert!(list(&cwd).iter().all(|r| r.id != rev.id));

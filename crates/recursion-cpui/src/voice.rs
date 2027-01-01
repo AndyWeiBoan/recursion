@@ -14,7 +14,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 /// SenseVoice Small, INT8; what it is made of and where it is from are in tools/recursion-stt/src/fetch.rs.
 const MODEL: &str = "sensevoice-int8-2024-07-17";
@@ -75,7 +75,7 @@ fn begin(args: &[&str], waker: Waker) -> std::io::Result<(Child, Receiver<Value>
     let mut child = Command::new(at).args(args).arg("--model").arg(model).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let out = child.stdout.take().expect("piped");
     let (tx, from) = channel();
-    std::thread::Builder::new().name("voice".into()).spawn(move || {
+    crate::sys::thread::Builder::new().name("voice".into()).spawn(move || {
         for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             if serde_json::from_str(&l).is_ok_and(|v: Value| tx.send(v).is_err()) {
                 break;
@@ -90,7 +90,7 @@ fn begin(args: &[&str], waker: Waker) -> std::io::Result<(Child, Receiver<Value>
 
 /// Not left behind as a dead one.
 fn reap(mut child: Child) {
-    let _ = std::thread::Builder::new().name("voice".into()).spawn(move || child.wait());
+    let _ = crate::sys::thread::Builder::new().name("voice".into()).spawn(move || child.wait());
 }
 
 /// `new` between `before` and `after`: a space only between words of Latin letters.
@@ -236,6 +236,10 @@ impl Window {
 
     /// The microphone beside the arrow. `at`: where the caret is.
     pub fn microphone(&mut self, ui: &mut Ui<'_>, panel: &str, at: usize) {
+        // A browser can't run the program that turns speech into words.
+        if crate::sys::WEB {
+            return;
+        }
         let can = self.voice.take.is_none();
         if tool_if(ui, icons::MIC, tr!("語音輸入（在這台電腦上轉成文字）"), false, can).clicked() {
             self.speak(ui, panel, at);
@@ -302,6 +306,9 @@ impl Window {
 
     /// In Settings: the model, got and deleted there.
     pub fn voice_box(&mut self, ui: &mut Ui<'_>, l: Look) {
+        if crate::sys::WEB {
+            return;
+        }
         let (v, there) = (&mut self.voice, there());
         let mb = |n: u64| (n as f64 / 1e6).round();
         // Brought here for it.
@@ -338,7 +345,7 @@ impl Window {
                 v.sure = crate::settings::small(ui, tr!("刪除模型"), v.take.is_none());
             } else if ui.button(tr!("確定刪除？")).danger().small().clicked() {
                 v.sure = false;
-                if let Some(Err(e)) = model().map(std::fs::remove_dir_all) {
+                if let Some(Err(e)) = model().map(crate::sys::fs::remove_dir_all) {
                     v.failed = e.to_string();
                 }
             }
@@ -467,7 +474,7 @@ mod tests {
             while !f(&h.app) {
                 assert!(t.elapsed() < Duration::from_secs(20), "never: {what}");
                 h.frame();
-                std::thread::sleep(Duration::from_millis(15));
+                crate::sys::thread::sleep(Duration::from_millis(15));
             }
             eprintln!("{what}: {} ms", t.elapsed().as_millis());
         };

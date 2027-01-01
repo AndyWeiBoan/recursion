@@ -1,8 +1,7 @@
-// 任務 › 角色: roles (roles.rs), a row each rising into its card like a workflow's. A role says
+// 任務 › 角色: roles (roles.rs), a row each rising into its card. A role says
 // who does a kind of step and what an agent holding it may do; the human writes it and, here or in
 // an agent's settings, puts it on agents. Only the human: no agent widens what it or another may do.
 // Its card: what the role is on the left (brief, tools, files), who uses it and where on the right.
-import { WORKFLOWS } from "./retired";
 import { useState } from "react";
 import { send, useLibrary } from "./client";
 import { useDismiss } from "./dismiss";
@@ -11,20 +10,19 @@ import { t as tr } from "./i18n";
 import { Icon } from "./icons";
 import type { Member } from "./types";
 import { Avatar } from "./WorkspaceView";
-import { PickSelect } from "./Workflows";
-import type { Files, Perms, Role } from "./workflowStore";
+import { PickSelect } from "./WhoPicker";
+import type { Files, Perms, Role } from "./rolesStore";
 
 type Chat = { id: string; name: string; members: Member[] };
 /** A role as the page shows it: the chat to save it from, and the chats it may be held in. */
-export type RoleAt = { r: Role; panel: string; project: string; chats: Chat[]; usedIn?: { id: string; name: string; steps: string[] }[] };
+export type RoleAt = { r: Role; panel: string; project: string; chats: Chat[] };
 export type Place = { panel: string; label: string; shared: boolean };
 
 /** Recursion's tools by group, as the daemon groups them (roles.rs `group`). */
 export const GROUPS: { k: keyof Perms; tools: string[]; later?: boolean }[] = [
-  { k: "read", tools: ["chat_read", "canvas_read", "doc_read", "doc_list", "knowledge_read", "knowledge_search", "workflow_list", "workflow_read", "poll_list", "poll_read"] },
+  { k: "read", tools: ["chat_read", "canvas_read", "doc_read", "doc_list", "knowledge_read", "knowledge_search", "poll_list", "poll_read"] },
   { k: "materials", tools: ["canvas_draw", "doc_write", "diagram_write", "recap_write", "file_share", "knowledge_write", "knowledge_delete"] },
   { k: "tasks", tools: ["task_plans", "task_read", "task_add", "task_write", "task_claim", "task_done", "task_fail", "task_release", "task_ignore", "poll_vote"] },
-  { k: "workflows", tools: ["workflow_write"] },
   { k: "browser", tools: ["browse_open", "browse_click", "browse_fill", "browse_read", "browse_screenshot"] },
   { k: "manage", tools: [], later: true },
   { k: "talk", tools: [], later: true },
@@ -150,7 +148,7 @@ function RoleRow({ x }: { x: RoleAt }) {
 }
 
 /** A role's row and, once picked, its card: written in place. A new one (no id) is a card only. */
-export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: RoleAt; home?: boolean; places?: Place[]; onClose: () => void; onSaved?: () => void; onOpenWorkflow?: (id: string) => void }) {
+export function RoleCard({ x, places, onClose, onSaved }: { x: RoleAt; home?: boolean; places?: Place[]; onClose: () => void; onSaved?: () => void }) {
   const [r, setR] = useState<Role>(() => JSON.parse(JSON.stringify(x.r)));
   const [place, setPlace] = useState(() => (x.r.id ? "" : (places?.find((p) => p.shared)?.panel ?? places?.[0]?.panel ?? x.panel)));
   const [tools, setTools] = useState<string | null>(null);
@@ -191,7 +189,6 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
     if (isNew) onClose();
   };
   const cancel = () => (isNew ? onClose() : (setR(JSON.parse(JSON.stringify(x.r))), setPending({})));
-  const used = (x.usedIn ?? []).map((u) => `${u.name} · ${tr("role.usedSteps", { steps: u.steps.join(tr("common.listSep")) })}`);
   return (
     <>
       {!isNew && <RoleRow x={x} />}
@@ -234,7 +231,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                 <span className="rl-hint"><Icon name="lock" size={12} /> {tr("role.onlyYou")}</span>
               </div>
               <div className="rl-plist">
-                {GROUPS.filter((g) => !g.later && (WORKFLOWS || g.k !== "workflows")).map((g) => {
+                {GROUPS.filter((g) => !g.later).map((g) => {
                   const on = !!r.perms[g.k];
                   const n = g.tools.filter((t) => !off.includes(t)).length;
                   return (
@@ -270,7 +267,6 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                 ))}
               </span>
               <p className="rl-fdesc">{tr(`role.fd.${r.perms.files}`)}</p>
-              {WORKFLOWS && r.perms.files === "read_only" && used.length > 0 && <p className="rl-fwarn"><Icon name="warn" size={12} /> {tr("role.fwarn", { steps: used.join("、") })}</p>}
             </div>
             <div className="rl-sec">
               <div className="rl-lab">{tr("role.handOut")}</div>
@@ -293,7 +289,7 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                 </label>
                 <label>
                   {tr("role.model")}
-                  {/* The model of an agent a workflow run adds for this role's steps. */}
+                  {/* The model of an agent added for this role. */}
                   <PickSelect value={r.model ?? ""} title={tr("role.modelHint")} onChange={(v) => set({ model: v, ...(v ? { prefer: v.startsWith("codex:") ? "codex" : "claude" } : {}) })} />
                 </label>
               </div>
@@ -342,18 +338,6 @@ export function RoleCard({ x, places, onClose, onSaved, onOpenWorkflow }: { x: R
                   )}
                   </div>
                 </div>
-                {WORKFLOWS && (
-                <div className="rl-sec">
-                  <div className="rl-lab">{tr("role.usedIn")}</div>
-                  {(x.usedIn ?? []).map((u) => (
-                    <button key={u.id} type="button" className="rl-used" onClick={() => onOpenWorkflow?.(u.id)}>
-                      <span>{u.name}</span>
-                      <small>{tr("role.usedSteps", { steps: u.steps.join(tr("common.listSep")) })}</small>
-                    </button>
-                  ))}
-                  {!x.usedIn?.length && <p className="dim rl-small">{tr("role.usedNone")}</p>}
-                </div>
-                )}
                 <div className="rl-sec">
                   <div className="rl-lab">{tr("role.log")}</div>
                   <div className="rl-log">

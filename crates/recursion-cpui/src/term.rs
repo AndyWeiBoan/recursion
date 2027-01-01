@@ -15,7 +15,7 @@ use cpui::{Color, Font, FontKind, FontSpec, Key, KeyCode, Rect, Response, Shortc
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 /// The sizes it may be written in (ui/src/appearance.ts).
 pub const SIZES: std::ops::RangeInclusive<u8> = 9..=24;
@@ -95,13 +95,16 @@ pub struct Term {
     /// Shown solid from here, blinking after.
     since: Instant,
     pub focus: bool,
+    /// What a browser's clipboard had, once it says so.
+    #[cfg(target_arch = "wasm32")]
+    pasted: (std::sync::mpsc::Sender<Option<String>>, std::sync::mpsc::Receiver<Option<String>>),
 }
 
 impl Term {
     pub fn new() -> Term {
         let (heard, size) = (Heard::default(), Size { cols: 80, rows: 24 });
         let emu = Emulator::new(Config { scrolling_history: 10_000, ..Config::default() }, &size, heard.clone());
-        Term { emu, parser: Processor::new(), heard, size, px: SIZE as f32, line: line(SIZE as f32), wants: None, attached: false, exited: false, rest: 0.0, told: None, since: Instant::now(), focus: true }
+        Term { emu, parser: Processor::new(), heard, size, px: SIZE as f32, line: line(SIZE as f32), wants: None, attached: false, exited: false, rest: 0.0, told: None, since: Instant::now(), focus: true, #[cfg(target_arch = "wasm32")] pasted: std::sync::mpsc::channel() }
     }
 
     /// The daemon went: attached to again once it is back.
@@ -160,6 +163,31 @@ impl Term {
             // Nothing in it can end the paste early.
             true => format!("\x1b[200~{}\x1b[201~", text.replace('\x1b', "")),
             false => text,
+        }
+    }
+
+    /// What the clipboard has. A browser tells it later: then it is put in by `pasted`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clipboard(&self, ui: &Ui<'_>) -> Option<String> {
+        ui.clipboard_text()
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn clipboard(&self, ui: &Ui<'_>) -> Option<String> {
+        let (to, waker) = (self.pasted.0.clone(), ui.waker());
+        crate::sys::later(async move {
+            let _ = to.send(crate::sys::clipboard().await);
+            waker.wake();
+        });
+        None
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn pasted(&mut self, acts: &mut Vec<Act>, panel: &str) {
+        while let Ok(got) = self.pasted.1.try_recv() {
+            match got {
+                Some(t) => acts.push(input(panel, &self.paste(&t))),
+                None => acts.push(Act::Say(tr!("瀏覽器不讓這一頁讀剪貼簿。請在終端機裡按 Ctrl+V（Mac 是 ⌘V）貼上。").into())),
+            }
         }
     }
 
@@ -511,7 +539,7 @@ impl Term {
     }
 
     /// Drawn in all of its place. What is to be told to the daemon is added to `acts`.
-    pub fn show(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, look: &Screen, px: f32) -> Response {
+    pub fn show(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, look: &Screen, px: f32, files: bool) -> Response {
         (self.px, self.line) = (px, line(px));
         let now = Instant::now();
         // It blinks for a while after a key, then rests: a terminal left alone draws nothing.
@@ -543,11 +571,13 @@ impl Term {
         }
         self.settle(ui, acts, panel, r.rect(), wide);
         self.pointer(ui, acts, panel, &r, wide);
+        #[cfg(target_arch = "wasm32")]
+        self.pasted(acts, panel);
         if r.focused() {
             self.typing(ui, acts, panel);
         }
         let dropped = &ui.input().dropped;
-        if !dropped.is_empty() {
+        if files && !dropped.is_empty() {
             if crate::remote::on() {
                 acts.push(Act::Say(tr!("這是另一台電腦的終端機，它看不到這台的檔案").into()));
             } else {
@@ -672,12 +702,12 @@ impl Term {
                 ui.copy_text(picked.as_deref().unwrap_or_default());
             }
             if ui.menu_item(tr!("貼上")).shortcut(Shortcut::command('v').shift()).clicked() {
-                paste = ui.clipboard_text();
+                paste = self.clipboard(ui);
+                self.focus |= paste.is_some() || crate::sys::WEB;
             }
         });
         if let Some(t) = paste {
             acts.push(input(panel, &self.paste(&t)));
-            self.focus = true;
         }
     }
 
@@ -694,6 +724,8 @@ impl Term {
             match t {
                 Typed::Text(t) => match meta.take() {
                     Some(c) => out.push_str(&format!("\x1b{}", if cfg!(target_os = "macos") { String::from(c) } else { t })),
+                    // A browser's paste comes as if typed; nothing typed has a line's end in it.
+                    None if crate::sys::WEB && t.contains(char::is_control) => out.push_str(&self.paste(&t)),
                     None => out.push_str(&t),
                 },
                 Typed::Key(s) => {
@@ -708,7 +740,7 @@ impl Term {
                             }
                         }
                         k if (edits && k == pastes) || (!mac && m.shift && !m.ctrl && k == KeyCode::Named(Key::Insert)) => {
-                            let t = ui.clipboard_text().unwrap_or_default();
+                            let t = self.clipboard(ui).unwrap_or_default();
                             out.push_str(&self.paste(&t));
                         }
                         // The window's own.
@@ -794,12 +826,13 @@ impl Window {
         let px = self.prefs.term_px.clamp(*SIZES.start(), *SIZES.end()) as f32;
         // Beside others, only the one in use takes the keyboard; a login's is over them all.
         let used = self.open.as_deref() == Some(panel) || self.setup.as_ref().is_some_and(|s| s.0 == panel);
+        let files = self.takes_files(panel);
         let t = self.terms.entry(panel.into()).or_insert_with(|| Term { focus: used, ..Term::new() });
         let acts = &mut self.acts;
         let mut focused = false;
         ui.stack().fill().bg(pal.screen.bg).children(|ui| {
             ui.column().fill().pt(6).pr(4).pb(4).pl(10).children(|ui| {
-                focused = ui.key(panel, |ui| t.show(ui, acts, panel, &pal.screen, px)).focused();
+                focused = ui.key(panel, |ui| t.show(ui, acts, panel, &pal.screen, px, files)).focused();
             });
             if t.exited {
                 ui.column().fill().justify_end().items_center().pb(16).children(|ui| {
@@ -925,7 +958,7 @@ mod tests {
                 if f(&h.app) {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                crate::sys::thread::sleep(Duration::from_millis(5));
             }
             panic!("{what}: {:?} {:?}", h.app.model.error, h.app.terms.values().map(Term::text).collect::<Vec<_>>());
         };
@@ -935,7 +968,7 @@ mod tests {
         until(&mut h, "a terminal", &|w| w.open.as_ref().is_some_and(|o| w.is_terminal(o)));
         let panel = h.app.open.clone().unwrap();
         let has = |w: &Window, what: &str| w.terms.get(&w.open.clone().unwrap()).is_some_and(|t| t.text().contains(what));
-        std::thread::sleep(Duration::from_millis(1200));
+        crate::sys::thread::sleep(Duration::from_millis(1200));
         h.type_text("bash --norc --noprofile");
         h.key(Key::Enter);
         until(&mut h, "bash", &|w| w.model.running.get(w.open.as_ref().unwrap()).is_some_and(|r| r == "bash") || has(w, "bash-5"));
@@ -948,7 +981,7 @@ mod tests {
         h.type_text("sleep 100");
         h.key(Key::Enter);
         until(&mut h, "asleep", &|w| has(w, "$ sleep 100"));
-        std::thread::sleep(Duration::from_millis(200));
+        crate::sys::thread::sleep(Duration::from_millis(200));
         h.shortcut(Shortcut::command('c'));
         // What is typed before its prompt is back, the terminal drops.
         until(&mut h, "stopped", &|w| has(w, "^C\n$"));
@@ -997,7 +1030,7 @@ mod tests {
         h.type_text("exit");
         h.key(Key::Enter);
         until(&mut h, "the first shell again", &|w| w.terms[&panel].text().trim_end().rsplit_once("\nexit\n").is_some_and(|(_, after)| !after.is_empty()));
-        std::thread::sleep(Duration::from_millis(300));
+        crate::sys::thread::sleep(Duration::from_millis(300));
         h.shortcut(Shortcut::new('d').ctrl());
         until(&mut h, "ended", &|w| w.terms[&panel].exited);
         h.settle();
@@ -1016,7 +1049,7 @@ mod tests {
         h.app.model.apply(json!({ "t": "setup_panel", "panel": "setup-login-x", "title": "登入 Claude（工作）" }));
         h.settle();
         until(&mut h, "its shell", &|w| w.terms.get("setup-login-x").is_some_and(|t| !t.text().is_empty()));
-        std::thread::sleep(Duration::from_millis(1000));
+        crate::sys::thread::sleep(Duration::from_millis(1000));
         h.type_text("echo here$((1+1))");
         h.key(Key::Escape);
         h.settle();

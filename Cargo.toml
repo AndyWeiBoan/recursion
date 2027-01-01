@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/recursiond", "crates/recursion-agent", "src-tauri"]
+members = ["crates/recursiond", "crates/recursion-agent"]
 
 [workspace.package]
 version = "2.1.25"

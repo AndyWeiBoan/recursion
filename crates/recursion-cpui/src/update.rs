@@ -9,7 +9,7 @@ use cpui::{Ui, Waker};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 pub const RELEASE: &str = env!("RELEASE");
 const FEED: &str = env!("FEED");
@@ -70,15 +70,18 @@ pub fn whole() -> bool {
 }
 
 fn read(p: PathBuf) -> Option<Value> {
-    serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+    serde_json::from_slice(&crate::sys::fs::read(p).ok()?).ok()
 }
 
 /// Whether process `pid` is a recursiond: after one died its number may be another program's.
 fn is_daemon(pid: i32) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return false;
+    #[cfg(not(target_arch = "wasm32"))]
     let of = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("recursiond"));
     // One that ended, and wasn't asked after yet, has no file.
     #[cfg(target_os = "linux")]
-    return std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| of(&p));
+    return crate::sys::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| of(&p));
     #[cfg(target_os = "macos")]
     {
         let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
@@ -94,6 +97,9 @@ fn runs(home: &Path) -> Option<(String, String)> {
     let v = read(home.join("daemon.json"))?;
     let pid = v["pid"].as_i64().filter(|p| *p > 0)?;
     // SAFETY: signal 0 only asks whether the process is there.
+    #[cfg(target_arch = "wasm32")]
+    return None;
+    #[cfg(not(target_arch = "wasm32"))]
     (unsafe { libc::kill(pid as i32, 0) } == 0 && is_daemon(pid as i32)).then(|| (v["version"].as_str().unwrap_or_default().into(), v["protocol"].as_u64().unwrap_or(0).to_string()))
 }
 
@@ -124,7 +130,7 @@ fn note(home: &Path, going: bool, shut: bool) -> Note {
 
 /// Whether an updater is at work: it holds this for as long as it runs.
 fn at_work(home: &Path) -> bool {
-    std::fs::File::options().write(true).open(home.join("update.lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    crate::sys::fs::File::options().write(true).open(home.join("update.lock")).is_ok_and(|f| matches!(f.try_lock(), Err(crate::sys::fs::TryLockError::WouldBlock)))
 }
 
 /// Run from the data folder: an AppImage's files go when its window closes.
@@ -133,22 +139,22 @@ fn placed(home: &Path, b: &Bundled) -> std::io::Result<PathBuf> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let bin = home.join("bin");
-    std::fs::create_dir_all(&bin)?;
+    crate::sys::fs::create_dir_all(&bin)?;
     let (to, tmp) = (bin.join("recursion-updater"), bin.join("recursion-updater.new"));
-    std::fs::copy(&b.updater, &tmp)?;
-    std::fs::rename(&tmp, &to)?;
+    crate::sys::fs::copy(&b.updater, &tmp)?;
+    crate::sys::fs::rename(&tmp, &to)?;
     Ok(to)
 }
 
 fn begin(home: &Path, b: &Bundled) -> std::io::Result<std::process::Child> {
     let to = placed(home, b)?;
-    let log = std::fs::File::options().create(true).append(true).open(home.join("update.log"))?;
+    let log = crate::sys::fs::File::options().create(true).append(true).open(home.join("update.log"))?;
     std::process::Command::new(to)
         .arg("--home")
         .arg(home)
         .arg("--daemon")
         .arg(&b.daemon)
-        .args(["--version", RELEASE, "--protocol", PROTOCOL, "--spare", &std::process::id().to_string()])
+        .args(["--version", RELEASE, "--protocol", PROTOCOL, "--spare", &crate::sys::id().to_string()])
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
@@ -158,7 +164,7 @@ fn begin(home: &Path, b: &Bundled) -> std::io::Result<std::process::Child> {
 /// Looks after it on a thread of its own, for as long as the window is there.
 pub fn watch(home: PathBuf, tx: Sender<Event>, say: Receiver<Say>, waker: Waker) {
     let Some(b) = bundled() else { return };
-    let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
+    let _ = crate::sys::thread::Builder::new().name("update".into()).spawn(move || {
         let mut child: Option<std::process::Child> = None;
         let mut last = None;
         let mut begun: Option<Instant> = None;
@@ -213,16 +219,16 @@ pub fn watch(home: PathBuf, tx: Sender<Event>, say: Receiver<Say>, waker: Waker)
                 waker.wake();
             }
             match say.recv_timeout(Duration::from_millis(if going { 300 } else { 1500 })) {
-                Ok(Say::Now) => drop(std::fs::write(home.join("update.now"), "")),
-                Ok(Say::Later) => drop(std::fs::write(home.join("update.later"), "")),
+                Ok(Say::Now) => drop(crate::sys::fs::write(home.join("update.now"), "")),
+                Ok(Say::Later) => drop(crate::sys::fs::write(home.join("update.later"), "")),
                 Ok(Say::Seen) => {
                     seen = true;
                     if there.as_ref().is_some_and(|(v, _)| v == RELEASE) {
-                        let _ = std::fs::remove_file(home.join("update.json"));
+                        let _ = crate::sys::fs::remove_file(home.join("update.json"));
                     }
                 }
                 Ok(Say::Again) => {
-                    let _ = std::fs::remove_file(home.join("update.json"));
+                    let _ = crate::sys::fs::remove_file(home.join("update.json"));
                     (tried, begun, seen) = (false, None, false);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -244,7 +250,7 @@ fn installed() -> Option<(&'static str, PathBuf)> {
         return Some(("app", app.into()));
     }
     // Said by the package (scripts/pack-cpui.sh).
-    let kind = std::fs::read_to_string(exe.parent()?.join("../lib/recursion/package")).ok()?;
+    let kind = crate::sys::fs::read_to_string(exe.parent()?.join("../lib/recursion/package")).ok()?;
     ["deb", "rpm"].into_iter().find(|k| *k == kind.trim()).map(|k| (k, exe.into()))
 }
 
@@ -291,9 +297,9 @@ impl Releases {
             return;
         }
         let (me, home, waker) = (self.clone(), home.to_path_buf(), waker.clone());
-        let _ = std::thread::Builder::new().name("releases".into()).spawn(move || loop {
+        let _ = crate::sys::thread::Builder::new().name("releases".into()).spawn(move || loop {
             me.check(&home, &waker, true);
-            std::thread::sleep(EVERY);
+            crate::sys::thread::sleep(EVERY);
         });
     }
 
@@ -320,7 +326,7 @@ impl Releases {
     fn get(&self, home: &Path, version: String, waker: &Waker) {
         let (state, home, waker) = (self.state.clone(), home.to_path_buf(), waker.clone());
         *state.lock().unwrap() = Fresh::Coming { version: version.clone(), got: 0, total: None, placing: false };
-        let _ = std::thread::Builder::new().name("releases".into()).spawn(move || {
+        let _ = crate::sys::thread::Builder::new().name("releases".into()).spawn(move || {
             let mut done = false;
             let r = ask("install", &home, |v| {
                 done |= v["done"].is_string();
@@ -408,7 +414,7 @@ fn begun(args: &[std::ffi::OsString]) -> std::io::Result<()> {
     }
     let mut c = c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     // Not left behind as a dead one when it ends before this window.
-    let _ = std::thread::Builder::new().name("beside".into()).spawn(move || c.wait());
+    let _ = crate::sys::thread::Builder::new().name("beside".into()).spawn(move || c.wait());
     Ok(())
 }
 
@@ -490,7 +496,7 @@ impl Window {
                 _ => {
                     if crate::settings::small(ui, tr!("檢查更新"), now != Fresh::Checking) {
                         let (me, home, waker) = (self.fresh.clone(), self.home.clone(), ui.waker());
-                        let _ = std::thread::Builder::new().name("releases".into()).spawn(move || me.check(&home, &waker, false));
+                        let _ = crate::sys::thread::Builder::new().name("releases".into()).spawn(move || me.check(&home, &waker, false));
                     }
                 }
             }
@@ -577,6 +583,6 @@ mod tests {
     /// After it died, a daemon's number may be another program's (this one's).
     #[test]
     fn another_program_is_no_daemon() {
-        assert!(!super::is_daemon(std::process::id() as i32));
+        assert!(!super::is_daemon(crate::sys::id() as i32));
     }
 }

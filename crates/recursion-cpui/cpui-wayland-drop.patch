@@ -1,0 +1,460 @@
+--- a/src/app/runner.rs
++++ b/src/app/runner.rs
+@@ -475,7 +475,7 @@
+         let window = view.window().cloned();
+         platform::take_text(window.as_deref(), &mut view.ctx.input, self.shared.trace);
+         view.read_touchpad();
+-        #[cfg(any(windows, target_os = "macos"))]
++        #[cfg(any(windows, target_os = "macos", all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+         view.read_drops();
+         self.frame(event_loop, index, app_frame);
+     }
+--- a/src/app/view.rs
++++ b/src/app/view.rs
+@@ -1189,18 +1189,19 @@
+     /// Adds what other programs dragged over the window or dropped on it since the last frame to
+     /// the input, where the window takes drops itself (Windows and macOS). Where the pointer is
+     /// while they are over, and where they dropped, is the pointer's place.
+-    #[cfg(any(windows, target_os = "macos"))]
++    #[cfg(any(windows, target_os = "macos", all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+     pub(super) fn read_drops(&mut self) {
+         let drops = (self.surface.as_ref()).and_then(|s| s.native.take_drops());
+         let Some(drops) = drops else {
+             return;
+         };
++        let zoom = self.ctx.zoom();
+         let input = &mut self.ctx.input;
+         let (hover, was_over) = (drops.hover, input.file_hover || input.text_hover);
+         input.file_hover = hover.is_some_and(|h| h.kinds.files);
+         input.text_hover = hover.is_some_and(|h| h.kinds.text);
+         match hover.map(|h| h.at).or(drops.at) {
+-            Some(at) => input.pointer = Some(at),
++            Some((x, y)) => input.pointer = Some((x / zoom, y / zoom)),
+             // What was over the window has left, and the pointer with it.
+             None if was_over => input.pointer = None,
+             None => {}
+--- a/src/platform/linux/drop.rs
++++ b/src/platform/linux/drop.rs
+@@ -0,0 +1,325 @@
++//! What other programs drag over a Wayland window: files and text, through a data device of our
++//! own, as winit has none under Wayland (under X11 it reports files).
++//!
++//! A thread of each window waits for the display's events, with the event loop's own reading of
++//! them: whichever reads gives each its queue. It ends before the window does.
++
++// Scope: this module. Every `unsafe` block has a `// SAFETY:` comment.
++#![allow(unsafe_code)] // poll
++
++use std::collections::HashMap;
++use std::io::{ErrorKind, PipeReader, PipeWriter, Read};
++use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
++use std::path::PathBuf;
++use std::sync::{Arc, Mutex, PoisonError};
++use std::thread::JoinHandle;
++use std::time::{Duration, Instant};
++
++use wayland_backend::client::ObjectId;
++use wayland_client::globals::{GlobalListContents, registry_queue_init};
++use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
++use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
++use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
++use wayland_client::protocol::wl_registry::WlRegistry;
++use wayland_client::protocol::wl_seat::WlSeat;
++use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
++use wayland_client::backend::WaylandError;
++use winit::window::Window;
++
++use super::file_dialog::uri_path;
++use crate::platform::drops::{DropState, Drops, Hover, Kinds};
++
++const FILES: &str = "text/uri-list";
++const TEXTS: [&str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT"];
++/// A source that gives more than this, or takes longer, is not waited for.
++const MOST: u64 = 16 * 1024 * 1024;
++const LONGEST: Duration = Duration::from_secs(5);
++
++/// A window's drop target. Drop it before the window.
++pub(crate) struct DropTarget {
++    state: Arc<Mutex<DropState>>,
++    /// Closed to end the thread.
++    stop: Option<PipeWriter>,
++    thread: Option<JoinHandle<()>>,
++    /// Let go of last: the display closes with the window, and the thread still uses it.
++    _window: Arc<Window>,
++}
++
++impl DropTarget {
++    /// `None` for an X11 window, or where the compositor has no data devices.
++    pub(crate) fn attach(window: &Arc<Window>) -> Option<DropTarget> {
++        let (connection, surface) = super::wayland::attach(window)?;
++        let (globals, queue) = registry_queue_init::<Target>(&connection).ok()?;
++        let handle = queue.handle();
++        // Version 3 has the actions, without which a source may take the drop for refused.
++        let manager: WlDataDeviceManager = globals.bind(&handle, 3..=3, ()).ok()?;
++        let seats: Vec<WlSeat> = globals.contents().with_list(|all| {
++            (all.iter().filter(|g| g.interface == WlSeat::interface().name))
++                .map(|g| globals.registry().bind(g.name, 1, &handle, ()))
++                .collect()
++        });
++        if seats.is_empty() {
++            return None;
++        }
++        let devices = (seats.iter().map(|s| manager.get_data_device(s, &handle, ()))).collect();
++        let (stopped, stop) = std::io::pipe().ok()?;
++        let state = Arc::new(Mutex::new(DropState::default()));
++        let target = Target {
++            surface: surface.id(),
++            state: Arc::clone(&state),
++            window: Arc::clone(window),
++            offers: HashMap::new(),
++            over: None,
++            passed: None,
++            devices,
++        };
++        let thread = std::thread::Builder::new()
++            .name("drops".into())
++            .spawn(move || target.run(&connection, queue, &stopped))
++            .ok()?;
++        Some(DropTarget { state, stop: Some(stop), thread: Some(thread), _window: Arc::clone(window) })
++    }
++
++    /// What was dragged over the window or dropped on it since the last call.
++    pub(crate) fn take(&self) -> Option<Drops> {
++        self.state.lock().unwrap_or_else(PoisonError::into_inner).take()
++    }
++}
++
++impl Drop for DropTarget {
++    fn drop(&mut self) {
++        self.stop.take();
++        if let Some(thread) = self.thread.take() {
++            let _ = thread.join();
++        }
++    }
++}
++
++/// What is dragged over the window now.
++struct Over {
++    offer: WlDataOffer,
++    /// The type asked for.
++    mime: String,
++    kinds: Kinds,
++    at: (f32, f32),
++}
++
++struct Target {
++    surface: ObjectId,
++    state: Arc<Mutex<DropState>>,
++    window: Arc<Window>,
++    /// The types of each offer, told before what it is for.
++    offers: HashMap<ObjectId, Vec<String>>,
++    over: Option<Over>,
++    /// An offer not taken, kept until it leaves: some compositors (wlroots) end the whole drag
++    /// with an offer that goes before.
++    passed: Option<WlDataOffer>,
++    devices: Vec<WlDataDevice>,
++}
++
++impl Target {
++    fn run(mut self, connection: &Connection, mut queue: EventQueue<Target>, stopped: &PipeReader) {
++        loop {
++            if queue.dispatch_pending(&mut self).is_err() || !flushed(connection) {
++                break;
++            }
++            // None: there are events to dispatch first.
++            let Some(reading) = queue.prepare_read() else { continue };
++            match ready(reading.connection_fd(), Some(stopped.as_fd()), None) {
++                Ready::Yes => drop(reading.read()),
++                Ready::Stop => break,
++                Ready::No => {}
++            }
++        }
++        for device in &self.devices {
++            device.release();
++        }
++        let _ = connection.flush();
++    }
++
++    fn tell(&self, what: impl FnOnce(&DropState)) {
++        what(&self.state.lock().unwrap_or_else(PoisonError::into_inner));
++        self.window.request_redraw();
++    }
++
++    fn hover(&self) {
++        if let Some(over) = &self.over {
++            self.tell(|s| s.over(Hover { kinds: over.kinds, at: over.at }));
++        }
++    }
++
++    fn pass(&mut self) {
++        if let Some(offer) = self.passed.take() {
++            offer.destroy();
++        }
++    }
++
++    fn dropped(&mut self, connection: &Connection) {
++        let Some(over) = self.over.take() else { return };
++        let bytes = receive(&over, connection);
++        if bytes.is_some() {
++            over.offer.finish();
++        }
++        over.offer.destroy();
++        let text = String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned();
++        let (files, text) = if over.kinds.files {
++            (paths(&text), None)
++        } else {
++            (Vec::new(), Some(text).filter(|t| !t.is_empty()))
++        };
++        self.tell(|s| s.dropped(files, text, over.at));
++    }
++}
++
++/// Sends what waits to be sent, and whether the display is still there. One that is busy gets the
++/// rest with the next call, the event loop's too.
++fn flushed(connection: &Connection) -> bool {
++    match connection.flush() {
++        Err(WaylandError::Io(e)) => e.kind() == ErrorKind::WouldBlock,
++        sent => sent.is_ok(),
++    }
++}
++
++/// What `over` carries, read from its source.
++fn receive(over: &Over, connection: &Connection) -> Option<Vec<u8>> {
++    let (mut from, to) = std::io::pipe().ok()?;
++    over.offer.receive(over.mime.clone(), to.as_fd());
++    if !flushed(connection) {
++        return None;
++    }
++    drop(to);
++    let (until, mut all, mut part) = (Instant::now() + LONGEST, Vec::new(), [0; 8192]);
++    loop {
++        if !matches!(ready(from.as_fd(), None, Some(until)), Ready::Yes) {
++            return None;
++        }
++        match from.read(&mut part).ok()? {
++            0 => return Some(all),
++            n => all.extend_from_slice(&part[..n]),
++        }
++        if all.len() as u64 > MOST {
++            return None;
++        }
++    }
++}
++
++/// The files of a `text/uri-list`: a line each, and remarks by `#`.
++fn paths(list: &str) -> Vec<PathBuf> {
++    (list.lines().map(str::trim).filter(|l| !l.starts_with('#'))).filter_map(uri_path).collect()
++}
++
++enum Ready {
++    Yes,
++    Stop,
++    No,
++}
++
++/// Waits until `fd` can be read, `stop` closes, or `until`.
++fn ready(fd: BorrowedFd<'_>, stop: Option<BorrowedFd<'_>>, until: Option<Instant>) -> Ready {
++    let of = |fd: Option<BorrowedFd<'_>>| libc::pollfd {
++        // A negative one is passed over.
++        fd: fd.map_or(-1, |fd| fd.as_raw_fd()),
++        events: libc::POLLIN,
++        revents: 0,
++    };
++    let mut fds = [of(Some(fd)), of(stop)];
++    let wait = until.map_or(-1, |u| u.saturating_duration_since(Instant::now()).as_millis() as i32);
++    // SAFETY: two live entries, of descriptors borrowed for the call.
++    let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) };
++    match n {
++        _ if n > 0 && fds[1].revents != 0 => Ready::Stop,
++        _ if n > 0 => Ready::Yes,
++        _ => Ready::No,
++    }
++}
++
++impl Dispatch<WlDataDevice, ()> for Target {
++    fn event(
++        target: &mut Self,
++        _: &WlDataDevice,
++        event: wl_data_device::Event,
++        _: &(),
++        connection: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {
++            wl_data_device::Event::DataOffer { id } => {
++                target.offers.insert(id.id(), Vec::new());
++            }
++            wl_data_device::Event::Enter { serial, surface, x, y, id: Some(offer) } => {
++                let types = target.offers.remove(&offer.id()).unwrap_or_default();
++                let mime = ([FILES].iter().chain(&TEXTS)).find(|t| types.iter().any(|o| o == *t));
++                // Another window's: its own target takes it.
++                let Some(mime) = mime.filter(|_| surface.id() == target.surface) else {
++                    target.passed = Some(offer);
++                    return;
++                };
++                offer.accept(serial, Some((*mime).into()));
++                offer.set_actions(DndAction::Copy, DndAction::Copy);
++                let files = *mime == FILES;
++                target.over = Some(Over {
++                    offer,
++                    mime: (*mime).into(),
++                    kinds: Kinds { files, text: !files },
++                    at: (x as f32, y as f32),
++                });
++                target.hover();
++            }
++            wl_data_device::Event::Motion { x, y, .. } => {
++                if let Some(over) = &mut target.over {
++                    over.at = (x as f32, y as f32);
++                    target.hover();
++                }
++            }
++            wl_data_device::Event::Leave => {
++                if let Some(over) = target.over.take() {
++                    over.offer.destroy();
++                    target.tell(DropState::left);
++                }
++                target.pass();
++            }
++            wl_data_device::Event::Drop => {
++                target.dropped(connection);
++                target.pass();
++            }
++            // The clipboard, read elsewhere.
++            wl_data_device::Event::Selection { id: Some(offer) } => {
++                target.offers.remove(&offer.id());
++                offer.destroy();
++            }
++            _ => {}
++        }
++    }
++
++    event_created_child!(Target, WlDataDevice, [
++        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
++    ]);
++}
++
++impl Dispatch<WlDataOffer, ()> for Target {
++    fn event(
++        target: &mut Self,
++        offer: &WlDataOffer,
++        event: wl_data_offer::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let wl_data_offer::Event::Offer { mime_type } = event {
++            target.offers.entry(offer.id()).or_default().push(mime_type);
++        }
++    }
++}
++
++macro_rules! silent {
++    ($($of:ty, $with:ty;)*) => {$(
++        impl Dispatch<$of, $with> for Target {
++            fn event(_: &mut Self, _: &$of, _: <$of as Proxy>::Event, _: &$with, _: &Connection, _: &QueueHandle<Self>) {}
++        }
++    )*};
++}
++silent! {
++    WlRegistry, GlobalListContents;
++    WlSeat, ();
++    WlDataDeviceManager, ();
++}
+--- a/src/platform/linux/file_dialog.rs
++++ b/src/platform/linux/file_dialog.rs
+@@ -171,19 +171,20 @@
+         let end = body.array(4)?;
+         while body.before(end) {
+             let uri = body.string()?;
+-            // `file:///path`, or with a host before the path.
+-            let path = uri
+-                .strip_prefix("file://")
+-                .and_then(|rest| rest.find('/').map(|at| &rest[at..]));
+-            if let Some(path) = path {
+-                paths.push(PathBuf::from(OsString::from_vec(dbus::unescape(path))));
+-            }
++            paths.extend(uri_path(uri));
+         }
+         Some(())
+     })?;
+     Some(paths)
+ }
+ 
++/// The file of `file:///path`, or with a host before the path.
++pub(super) fn uri_path(uri: &str) -> Option<PathBuf> {
++    let rest = uri.strip_prefix("file://")?;
++    let path = &rest[rest.find('/')?..];
++    Some(PathBuf::from(OsString::from_vec(dbus::unescape(path))))
++}
++
+ /// Tries `zenity` and `kdialog` in turn. The chosen paths, empty if cancelled (exit code 1); a
+ /// missing or failing program is skipped, and `None` if neither shows the dialog.
+ fn programs(dialog: &FileDialog) -> Option<Vec<PathBuf>> {
+--- a/src/platform/linux/wayland.rs
++++ b/src/platform/linux/wayland.rs
+@@ -37,7 +37,7 @@
+ 
+ /// A connection to the display of the Wayland `window`, and its `wl_surface`; `None` if it is not
+ /// a Wayland window.
+-fn attach(window: &Window) -> Option<(Connection, WlSurface)> {
++pub(super) fn attach(window: &Window) -> Option<(Connection, WlSurface)> {
+     let (Ok(RawWindowHandle::Wayland(surface)), Ok(RawDisplayHandle::Wayland(display))) = (
+         window.window_handle().map(|handle| handle.as_raw()),
+         window.display_handle().map(|handle| handle.as_raw()),
+--- a/src/platform/linux.rs
++++ b/src/platform/linux.rs
+@@ -7,12 +7,14 @@
+ //! served.
+ 
+ mod dbus;
++mod drop;
+ mod file_dialog;
+ pub(crate) mod portal;
+ mod wayland;
+ mod xim;
+ pub(crate) mod xsettings;
+ 
++pub(crate) use drop::DropTarget;
+ pub(crate) use file_dialog::show as show_file_dialog;
+ pub(crate) use wayland::Exported;
+ 
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -6,7 +6,7 @@
+ mod apple;
+ #[cfg(any(windows, test))]
+ mod badge_icon;
+-#[cfg(any(windows, target_os = "macos"))]
++#[cfg(any(windows, target_os = "macos", all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+ pub(crate) mod drops;
+ #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+ mod linux;
+@@ -856,6 +856,9 @@
+     drops: Option<windows::DropTarget>,
+     #[cfg(target_os = "macos")]
+     drops: Option<apple::DropTarget>,
++    /// Under Wayland, where winit reports none; `None` under X11, where it reports files.
++    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
++    drops: Option<linux::DropTarget>,
+     /// Requests a redraw on each display refresh while running. `None` if creation failed.
+     #[cfg(any(target_vendor = "apple", target_os = "android"))]
+     clock: Option<FrameClock>,
+@@ -892,6 +895,8 @@
+             drops: windows::DropTarget::attach(window),
+             #[cfg(target_os = "macos")]
+             drops: apple::DropTarget::attach(window),
++            #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
++            drops: linux::DropTarget::attach(window),
+             #[cfg(target_vendor = "apple")]
+             clock: {
+                 let tick = Arc::clone(window);
+@@ -912,7 +917,7 @@
+ 
+     /// What was dragged over the window or dropped on it since the last call (Windows and macOS;
+     /// elsewhere winit reports files as window events).
+-    #[cfg(any(windows, target_os = "macos"))]
++    #[cfg(any(windows, target_os = "macos", all(unix, not(any(target_vendor = "apple", target_os = "android")))))]
+     pub(crate) fn take_drops(&self) -> Option<drops::Drops> {
+         self.drops.as_ref()?.take()
+     }
