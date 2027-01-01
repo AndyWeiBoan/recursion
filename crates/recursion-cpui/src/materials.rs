@@ -26,6 +26,8 @@ pub enum Tab {
     Know,
     /// Words looked for in the chat (find.rs).
     Find,
+    /// What was said, to go back to (map.rs): with a button and a head of its own.
+    Map,
 }
 
 /// One of the materials, by its id: of a document, that of the document itself.
@@ -112,6 +114,7 @@ pub struct State {
     rewind: Option<(String, usize)>,
     task: String,
     list: String,
+    pub map: crate::map::State,
 }
 
 /// Several chosen, or let go of, in one go: the pointer held and moved over them.
@@ -204,11 +207,13 @@ impl Window {
     /// Whether the chat stands beside the materials, not under them: what is looked for in it is to
     /// be seen, and so is each agent's card.
     fn gives_way(&self, panel: &str, chat: &Chat, room: f32) -> bool {
-        (self.mat.tab == Some(Tab::Find) || self.materials == Some(Tab::Find) || chat.mode.parallel && !self.set.chat.as_ref().is_some_and(|s| s.0 == panel)) && room - 285.0 >= LITTLE
+        let beside = |t: Option<Tab>| matches!(t, Some(Tab::Find | Tab::Map));
+        (beside(self.mat.tab) || beside(self.materials) || chat.mode.parallel && !self.set.chat.as_ref().is_some_and(|s| s.0 == panel)) && room - 285.0 >= LITTLE
     }
 
     /// How much of its room a chat gives them.
     pub fn beside_materials(&self, panel: &str, room: f32) -> f32 {
+        // At once, not as they come: its lines would be broken anew in every frame of that.
         let gives = self.materials.is_some() && self.gives_way(panel, &self.model.chats[panel], room);
         if gives { self.prefs.materials.clamp(280.0, most(room, true).min(720.0)) + 5.0 } else { 0.0 }
     }
@@ -269,6 +274,11 @@ impl Window {
             self.mat.done_picking();
         }
         self.saved(ui);
+        if tab == Tab::Map {
+            let (_, r) = ui.column().fill().children_with_response(|ui| self.map(ui, panel, chat, l));
+            self.mat.area = r.rect();
+            return;
+        }
         // A thread has the panel to itself, under a head of its own.
         if tab == Tab::Threads {
             if let Some((msg, quote)) = self.mat.about.clone() {

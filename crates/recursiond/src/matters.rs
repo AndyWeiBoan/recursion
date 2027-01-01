@@ -136,6 +136,77 @@ fn picks(needs: &str) -> (String, Vec<String>) {
     if text.trim().is_empty() || of.len() < 2 { whole() } else { (text.trim().to_string(), of) }
 }
 
+/// What the human said and what came of it, for the map of a chat: where one goes back to it by.
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
+struct Point {
+    id: String,
+    seq: u64,
+    ts: u64,
+    text: String,
+    topic: String,
+    /// What the last answer to it came to.
+    summary: String,
+}
+
+/// The map of what is still in a chat, in the order it was said. A word or two ("go on") is of what
+/// it was answered on: its answer is that one's. What was said before the replies told their topics
+/// isn't on it.
+pub fn map(all: &[Message]) -> Value {
+    let rounds = rounds(all, None);
+    let mut on: HashMap<u64, Vec<&Round>> = HashMap::new();
+    for r in &rounds {
+        if let Some(a) = &r.asked {
+            on.entry(a.seq).or_default().push(r);
+        }
+    }
+    let mut out: Vec<Point> = vec![];
+    // Of each: what its answers were on, where the last of them was closed, and whether it has any.
+    let mut topics: Vec<Vec<&str>> = vec![];
+    let mut closed: Vec<(u64, bool)> = vec![];
+    let same = |a: &[&str], b: &[&str]| a.iter().any(|a| b.iter().any(|b| key(a) == key(b)));
+    for m in all.iter().filter(|m| m.from == "you" && m.run.is_none() && m.from_thread.is_none() && matches!(m.body, Body::Text { .. })) {
+        let answers = on.get(&m.seq).map_or(&[][..], |r| r);
+        let names: Vec<&str> = answers.iter().map(|r| r.topic.as_str()).filter(|t| !t.is_empty()).collect();
+        let said = own_words(words(m));
+        let of = match topics.last() {
+            Some(last) if said.is_none() && (names.is_empty() || last.is_empty() || same(last, &names)) => Some(topics.len() - 1),
+            Some(_) if said.is_none() => topics.iter().rposition(|t| same(t, &names)),
+            _ => None,
+        };
+        let at = of.unwrap_or_else(|| {
+            let text = said.unwrap_or_else(|| words(m).split_whitespace().collect::<Vec<_>>().join(" "));
+            out.push(Point { id: m.id.clone(), seq: m.seq, ts: m.ts, text, ..Default::default() });
+            topics.push(vec![]);
+            closed.push((0, false));
+            out.len() - 1
+        });
+        if topics[at].is_empty() {
+            topics[at] = names;
+        }
+        closed[at].1 |= !answers.is_empty();
+        // The one through last is what it came to, whoever began first.
+        for r in answers.iter().filter(|r| !r.summary.is_empty()) {
+            if r.closed >= closed[at].0 {
+                (out[at].summary, closed[at].0) = (r.summary.clone(), r.closed);
+            }
+        }
+    }
+    // Several call one thing by several names: the one it had goes on. One not answered by itself is
+    // of what was answered next, or else of what was before.
+    let mut was = String::new();
+    for i in 0..out.len() {
+        let names = topics[i..].iter().find(|t| !t.is_empty());
+        if let Some(names) = names.filter(|n| !n.iter().any(|t| key(t) == key(&was))) {
+            was = names[0].to_string();
+        }
+        out[i].topic = was.clone();
+    }
+    let first = topics.iter().position(|t| !t.is_empty()).unwrap_or(out.len());
+    let unanswered = if first < out.len() { closed[..first].iter().rev().take_while(|c| !c.1).count() } else { 0 };
+    out.drain(..first - unanswered);
+    json!(out)
+}
+
 struct Matter {
     key: String,
     topic: String,
@@ -315,6 +386,61 @@ mod tests {
     }
     fn of<'a>(all: &'a [Value], topic: &str) -> &'a Value {
         all.iter().find(|m| m["topic"] == topic).unwrap_or_else(|| panic!("{topic}: {all:?}"))
+    }
+
+    #[test]
+    fn the_map_has_what_the_human_said_with_what_came_of_it() {
+        let about = |t: &str, s: &str| json!({ "topic": t, "summary": s });
+        let at = |ws: &Workspace| map(&ws.messages).as_array().unwrap().iter().map(|p| format!("{} {} [{}] {}", p["seq"], p["text"].as_str().unwrap(), p["topic"].as_str().unwrap(), p["summary"].as_str().unwrap())).collect::<Vec<_>>();
+        let ws = chat("idle", json!([
+            you(1, "嗨"),
+            reply(2, "a", "嗨", Value::Null),
+            you(3, "> ↩#2\n\n@claude 把任務頁重新畫一次"),
+            reply(4, "a", "畫好了", about("任務頁", "清單畫好")),
+            reply(5, "b", "看過了", about("任務 頁", "沒有問題")),
+            you(6, "好了沒？"),
+            reply(7, "a", "好了", about("任務頁", "可以試了")),
+            // Said one after the other, answered at once.
+            you(8, "順便修登入的問題"),
+            you(9, "還有登出的問題也是"),
+            reply(10, "a", "修好了", about("登入", "都修好了")),
+            // Its first name, or the one it had.
+            you(11, "登入再測一次看看"),
+            reply(12, "b", "過了", about("測試", "過了")),
+            reply(13, "a", "過了", about("登入", "兩邊都過")),
+            you(14, "再來要做什麼好？"),
+        ]));
+        assert_eq!(at(&ws), [
+            "3 把任務頁重新畫一次 [任務頁] 可以試了", "8 順便修登入的問題 [登入] ",
+            "9 還有登出的問題也是 [登入] 都修好了", "11 登入再測一次看看 [登入] 兩邊都過", "14 再來要做什麼好？ [登入] ",
+        ]);
+        assert!(at(&Workspace::default()).is_empty());
+        // A word or two: of what it was answered on, or a thing of its own.
+        let ws = chat("idle", json!([
+            you(1, "把任務頁重新畫一次"), reply(2, "a", "畫好了", about("任務頁", "畫到一半")),
+            you(3, "安裝包怎麼變大了"), reply(4, "a", "字型", about("安裝包", "多了字型")),
+            you(5, "先弄"), reply(6, "a", "好了", about("任務頁", "畫好了")),
+            you(7, "發"), reply(8, "a", "發了", about("發版", "2.1 發了")),
+        ]));
+        assert_eq!(at(&ws), ["1 把任務頁重新畫一次 [任務頁] 畫好了", "3 安裝包怎麼變大了 [安裝包] 多了字型", "7 發 [發版] 2.1 發了"]);
+        // Nothing of a chat whose replies told no topic, nor of that part of one.
+        let old = [you(1, "很久以前說的事"), reply(2, "a", "好", Value::Null), you(3, "很久以前的另一件")];
+        assert!(at(&chat("idle", json!(old))).is_empty());
+        let new = [you(4, "現在說的這件事"), reply(5, "a", "好", about("新的", "好了"))];
+        assert_eq!(at(&chat("idle", json!([&old[..], &new].concat()))), ["3 很久以前的另一件 [新的] ", "4 現在說的這件事 [新的] 好了"]);
+    }
+
+    /// `MAP_IN=<a copy of a chat's file>`: what its map is.
+    #[test]
+    #[ignore = "shows a chat given to it"]
+    fn the_map_of_a_chat() {
+        let ws: Workspace = serde_json::from_slice(&std::fs::read(std::env::var("MAP_IN").unwrap()).unwrap()).unwrap();
+        let t = std::time::Instant::now();
+        let all = map(&ws.messages);
+        println!("{} of {}, {:?}", all.as_array().unwrap().len(), ws.messages.len(), t.elapsed());
+        for p in all.as_array().unwrap() {
+            println!("{} [{}] {} → {}", p["seq"], p["topic"].as_str().unwrap(), p["text"].as_str().unwrap(), p["summary"].as_str().unwrap());
+        }
     }
 
     #[test]

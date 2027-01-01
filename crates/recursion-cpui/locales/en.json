@@ -1178,7 +1178,12 @@
  "聊幾輪之後，每天和每個專案的用量、花費會出現在這裡。": "After a few chats, the usage and cost per day and per project show here.",
  "背景 {}": "Background {}",
  "背景、限制、希望大家考慮什麼…": "Background, limits, what to weigh…",
- "背景工作中…": "Working in the background…",
+  "背景：{what}": "In the background: {what}",
+  "背景程式還是舊版，更新後就看得到地圖": "The background service is an older version: update it to see the map",
+  "在背景工作": "Working in the background",
+  "{s} 秒": "{s}s",
+  "{} 分 {} 秒": "{}m {}s",
+  "{} 小時 {} 分": "{}h {}m",
  "背景服務": "Background",
  "背景程式已經更新，請關掉這個視窗，再重新打開 Recursion。": "The background program was updated. Close this window and open Recursion again.",
  "自動": "Automatic",
@@ -1600,5 +1605,9 @@
   "「{name}」太大了，一個檔案最多 200 MB": "“{name}” is too large: 200 MB a file at most",
   "「{name}」傳不上去：{why}": "“{name}” couldn't be sent: {why}",
   "開始下載 {n} 個檔案": "Downloading {n} files",
-  "瀏覽器不讓這個網頁複製圖片：用另存新檔": "The browser doesn't let this page copy pictures: save it instead"
+  "瀏覽器不讓這個網頁複製圖片：用另存新檔": "The browser doesn't let this page copy pictures: save it instead",
+  "地圖：說過的事，點了回到那裡": "Map: what was said, click to go back to it",
+  "地圖": "Map",
+  "關閉地圖": "Close map",
+  "這段聊天還沒有主題可以列。agent 回覆後，說過的事會出現在這裡。": "No topics in this chat yet. What you say shows here once an agent has answered."
 }

@@ -282,6 +282,8 @@ enum In {
     WsMessages { panel: String, #[serde(default)] before: u64, #[serde(default)] from: Option<u64>, #[serde(default)] around: Option<String>, #[serde(default)] limit: Option<usize> },
     /// Where words are in a chat (agents/find.rs): `who` said them (all if none), tool calls too.
     WsFind { panel: String, query: String, #[serde(default)] who: Option<String>, #[serde(default)] tools: bool },
+    /// What the human said in a chat and what came of it (`matters::map`).
+    WsMap { panel: String },
     WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode },
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
     /// The roles an agent holds in its chat (roles.rs ids).
@@ -1617,6 +1619,10 @@ impl App {
             WsFind { panel, query, who, tools } => {
                 let hub = self.hub.clone();
                 reply = Some(tokio::task::spawn_blocking(move || hub.find(&panel, &query, who, tools).to_string()).await.map_err(|e| e.to_string())?);
+                changed = false;
+            }
+            WsMap { panel } => {
+                reply = Some(self.hub.map(&panel).to_string());
                 changed = false;
             }
             WsTranslate { panel, msg, quote } => {

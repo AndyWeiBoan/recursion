@@ -1238,7 +1238,13 @@ impl Window {
                 self.coming = Some((s, self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
                 self.act(ui, Act::Send(json!({ "t": "panel_split", "panel": panel, "dir": if row { "row" } else { "column" }, "kind": kind })));
             }
-            Act::Drawer(tab) => self.materials = tab,
+            Act::Drawer(tab) => {
+                if tab == Some(Tab::Map) {
+                    self.mat.clear();
+                    self.mat.map = Default::default();
+                }
+                self.materials = tab;
+            }
             Act::Off(p) => {
                 let Some(next) = self.loosen(&p, false) else { return };
                 if self.open.as_ref().is_some_and(|o| self.base(o) == p) {
@@ -1413,12 +1419,12 @@ impl Window {
                     return self.act(ui, Act::DocOutside { panel, id });
                 }
                 if self.open.as_ref() == Some(&panel) {
-                    self.materials.get_or_insert(Tab::Docs);
+                    self.materials = self.materials.filter(|t| *t != Tab::Map).or(Some(Tab::Docs));
                     self.mat.show(Thing::Doc(id));
                 }
             }
             Act::Picture { panel, path } => if self.open.as_ref() == Some(&panel) {
-                self.materials.get_or_insert(Tab::Docs);
+                self.materials = self.materials.filter(|t| *t != Tab::Map).or(Some(Tab::Docs));
                 self.mat.show(Thing::Sent(path));
             }
             Act::DocWindow { panel, id } => {
@@ -2562,6 +2568,28 @@ pub mod tests {
         h.app.got(state(json!([]), "idle", false));
         h.settle();
         h.get(Role::Button, "發版 1 / 2 · 已停止");
+    }
+
+    #[test]
+    fn what_runs_in_the_background_is_told_with_how_long_it_has() {
+        let now = crate::look::now();
+        let task = |id: &str, what: &str, since: u64| json!({ "id": id, "kind": "local_bash", "description": what, "since": since });
+        let state = |status: &str, bg: Value| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "kind": "claude", "status": status, "bg_tasks": bg }], "messages": [msg("1", 1, "you", "text", "跑測試")] } });
+        let mut h = window(vec![msg("1", 1, "you", "text", "跑測試")]);
+        h.app.got(state("idle", json!([task("t", "跑視窗測試", now - 192_000), task("u", "", 0)])));
+        h.settle();
+        assert!(shows(&h, "@claude 背景：跑視窗測試") && shows(&h, "@claude 在背景工作"));
+        assert!(h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.starts_with("· 3 分 1"))));
+        picture(&mut h, "background");
+        // At work again while it runs: both. A long name leaves room for the time.
+        h.app.got(state("thinking", json!([task("t", &"跑視窗測試".repeat(40), now - 3_700_000), task("u", "二", now), task("v", "三", now), task("w", "四", now)])));
+        h.settle();
+        assert!(shows(&h, "@claude 思考中…") && shows(&h, "還有 1 個"));
+        let r = h.all(Role::Label).iter().find(|e| e.name() == Some("· 1 小時 1 分")).unwrap().rect();
+        assert!(r.h < 25.0 && r.right() < 1100.0, "on one line: {r:?}");
+        h.app.got(state("idle", json!([])));
+        h.settle();
+        assert!(!h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.contains("背景"))));
     }
 
     #[test]
@@ -6305,13 +6333,118 @@ pub mod tests {
     }
 
     #[test]
+    fn the_map_goes_back_to_what_was_said_and_shows_what_is_read() {
+        let (up, down) = ("地圖：說過的事，點了回到那裡", "素材：討論串、文件、任務、投票");
+        let point = |seq: u64, topic: &str, text: &str, summary: &str| json!({ "id": seq.to_string(), "seq": seq, "ts": 1_790_000_000_000u64 + seq * 60_000, "topic": topic, "text": text, "summary": summary });
+        let say = |i: u64| msg(&i.to_string(), i, if i % 10 == 0 { "you" } else { "a" }, "text", &if i % 10 == 0 { format!("第 {i} 件事") } else { "做好了。\n\n".repeat(6) });
+        let mut h = window((100..200).map(say).collect());
+        h.app.model.chats.get_mut("p").unwrap().older = 99;
+        h.settle();
+        let side = h.find(Role::Button, down).unwrap().rect();
+        assert!(h.find(Role::Button, up).unwrap().rect().x > side.x, "at the far right");
+        h.click(Role::Button, up);
+        h.settle();
+        assert_eq!((h.app.materials, sent(&h, "ws_map").len()), (Some(Tab::Map), 1));
+        let all: Vec<Value> = (2..20).map(|i| point(i * 10, ["拖檔案", "瀏覽器版", "發版"][i as usize / 7], &format!("第 {} 件事，說得長一點看它怎麼被截斷，一行放不下的時候", i * 10), if i == 19 { "" } else { "做好了，在 dev 試過" })).collect();
+        h.app.model.apply(json!({ "t": "ws_map", "panel": "p", "points": all }));
+        h.settle();
+        assert_eq!(sent(&h, "ws_map").len(), 1, "asked once");
+        assert!(shows(&h, "發版") && h.app.mat.map.line(&h.app.model.maps["p"]) == Some(190), "at the end, the last");
+        picture(&mut h, "map");
+        // To one that is there; the list stays open.
+        let press = |h: &mut Harness<Window>, n: u64| {
+            let r = h.all(Role::Label).iter().find(|e| e.name().is_some_and(|t| t.starts_with(&format!("第 {n} 件事，"))) && e.rect().x > 600.0).map(|e| e.rect()).unwrap();
+            h.click_at((r.x + 20.0, r.y + 5.0));
+            h.settle();
+        };
+        let seen = |h: &Harness<Window>, n: u64| h.all(Role::Label).iter().any(|e| e.name() == Some(&format!("第 {n} 件事")) && (40.0..600.0).contains(&e.rect().y));
+        press(&mut h, 150);
+        assert!(seen(&h, 150) && h.app.find.jump.is_none() && h.app.materials == Some(Tab::Map));
+        assert_eq!(h.app.mat.map.line(&h.app.model.maps["p"]), Some(150));
+        picture(&mut h, "map_gone");
+        // One that has to be fetched.
+        h.app.model.maps.get_mut("p").unwrap().truncate(9);
+        h.settle();
+        press(&mut h, 20);
+        let ask = sent(&h, "ws_messages").pop().unwrap();
+        assert_eq!(ask["from"], 20);
+        h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": (1..100).map(say).collect::<Vec<_>>(), "older": 0 }));
+        h.settle();
+        assert!(seen(&h, 20) && h.app.mat.map.line(&h.app.model.maps["p"]) == Some(20));
+        // Said more: another map.
+        let n = sent(&h, "ws_map").len();
+        h.app.got(json!({ "t": "ws_msg", "panel": "p", "msg": msg("200", 200, "you", "text", "再來") }));
+        h.settle();
+        assert_eq!(sent(&h, "ws_map").len(), n + 1);
+        // An agent was through, as another began: what came of it may be new.
+        h.app.model.apply(json!({ "t": "ws_map", "panel": "p", "points": [] }));
+        h.settle();
+        h.app.model.chats.get_mut("p").unwrap().members[0].status_at += 5;
+        h.settle();
+        assert_eq!(sent(&h, "ws_map").len(), n + 2);
+        // A daemon of before there was a map: said, not asked again.
+        h.app.model.maps.clear();
+        h.app.model.apply(json!({ "t": "error", "msg": "bad message: unknown variant `ws_map`, expected one of `x`" }));
+        h.app.model.chats.get_mut("p").unwrap().members[0].status_at += 5;
+        h.settle();
+        assert!(h.app.model.error.is_none() && shows(&h, "背景程式還是舊版，更新後就看得到地圖") && sent(&h, "ws_map").len() == n + 2);
+        h.app.model.no_maps = false;
+        // One at a time, in one place.
+        h.click(Role::Button, down);
+        h.settle();
+        assert_eq!(h.app.materials, Some(Tab::All));
+        h.click(Role::Button, up);
+        h.settle();
+        assert_eq!(h.app.materials, Some(Tab::Map));
+        h.click(Role::Button, "關閉地圖");
+        h.advance(Duration::from_secs(1));
+        h.settle();
+        assert!(h.app.materials.is_none() && h.app.beside_materials("p", 1000.0) == 0.0);
+    }
+
+    #[test]
+    fn nothing_shakes_as_the_map_opens_and_goes_somewhere() {
+        let long = |i: u64| format!("第 {i} 句 {}", "很長的一段話，寬度一變就要重新換行。".repeat((i % 7 * 4) as usize));
+        let all = (1..200).map(|i| { let mut m = msg(&i.to_string(), i, if i % 5 == 0 { "you" } else { "a" }, "text", &long(i)); m["turn"] = json!(i % 5 == 1); m }).collect();
+        let mut h = window(all);
+        let words = |h: &Harness<Window>, i: u64| h.all(Role::Label).iter().find(|e| e.name().is_some_and(|n| n.starts_with(&format!("第 {i} 句")) && !n.ends_with("止")) && e.rect().x < 690.0).map(|e| e.rect());
+        // Every frame after the first change: where a line is, each place once.
+        let places = |h: &mut Harness<Window>, i: u64| {
+            let mut at: Vec<(i32, i32, i32)> = vec![];
+            for _ in 0..40 {
+                h.advance(Duration::from_millis(8));
+                h.frame();
+                let now = words(h, i).map_or((-1, -1, -1), |r| (r.x as i32, r.y as i32, r.w as i32));
+                if at.last() != Some(&now) {
+                    at.push(now);
+                }
+            }
+            at
+        };
+        h.click(Role::Button, "地圖：說過的事，點了回到那裡");
+        let opened = places(&mut h, 196);
+        assert!(opened.len() <= 2, "its lines are broken once: {opened:?}");
+        h.app.model.apply(json!({ "t": "ws_map", "panel": "p", "points": (1..40).map(|i| json!({ "id": (i * 5).to_string(), "seq": i * 5, "ts": 1, "topic": "事", "text": format!("到 {}", i * 5) })).collect::<Vec<_>>() }));
+        h.settle();
+        for i in [165u64, 155, 145, 190] {
+            let to = h.find(Role::Label, &format!("到 {i}")).map(|e| e.rect());
+            let Some(r) = to.filter(|r| (80.0..690.0).contains(&r.y)) else { panic!("{i}: {to:?}") };
+            h.click_at((r.x + 4.0, r.y + 4.0));
+            let went: Vec<_> = places(&mut h, i).into_iter().filter(|p| p.0 >= 0 && (-50..700).contains(&p.1)).collect();
+            assert!(went.len() == 1, "{i} is put where it stays: {went:?}");
+            assert!(h.app.find.jump.is_none() && h.app.mat.map.line(&h.app.model.maps["p"]) == Some(i));
+            h.settle();
+        }
+    }
+
+    #[test]
     fn what_was_fetched_to_be_gone_to_is_let_go_of() {
         let all = |r: std::ops::Range<u64>| r.map(|i| msg(&i.to_string(), i, "you", "text", "話")).collect::<Vec<_>>();
         let mut h = window(all(801..1001));
         h.app.model.chats.get_mut("p").unwrap().older = 800;
         h.app.materials = Some(Tab::Find);
         h.settle();
-        h.app.find.jump = Some(crate::find::Jump { panel: "p".into(), id: "5".into(), seq: 5, drawn: None });
+        h.app.find.jump = Some(crate::find::Jump { panel: "p".into(), id: "5".into(), seq: 5, top: false, drawn: None });
         h.settle();
         h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": all(1..801), "older": 0 }));
         h.settle();

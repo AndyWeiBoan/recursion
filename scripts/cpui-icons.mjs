@@ -25,6 +25,7 @@ async function nodes(name) {
 const names = [...src.match(/const ICONS = \{([\s\S]*?)\n\}/)[1].matchAll(/^ {2}(\w+): (\w+),/gm)].map((m) => [m[1], m[2]]);
 names.push(["board", "Presentation"]); // the whiteboard's, named by itself in the app
 names.push(["forward", "ArrowRight"]); // a browser's
+names.push(["map", "Map"]); // of what was said in a chat
 // Who draws a page: WebKit, Blitz; and how wide it is drawn.
 for (const [n, from] of [["compass", "Compass"], ["zap", "Zap"], ["phone", "Smartphone"], ["tablet", "Tablet"], ["monitor", "Monitor"]]) names.push([n, from]);
 // Those of the whiteboard's own page (ui/src/canvasEditor.html).

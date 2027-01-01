@@ -159,7 +159,7 @@ impl Window {
             let chat = self.is_chat(&panel);
             let looked = if panel == part.leaf { self.shown_at(&panel) } else { part.leaf.clone() };
             let set = self.set.chat.as_ref().is_some_and(|(of, _)| *of == panel) && looked == panel;
-            all -= 72.0 + if lead { 36.0 } else { 0.0 } + if chat { 36.0 } else { 0.0 } + if lead && self.away.is_some() { 76.0 } else { 0.0 };
+            all -= 72.0 + if lead { 36.0 } else { 0.0 } + if chat { 72.0 } else { 0.0 } + if lead && self.away.is_some() { 76.0 } else { 0.0 };
             if chat && self.model.books.making.contains_key(&panel) {
                 all -= (all * 0.4).min(260.0);
             }
@@ -179,12 +179,15 @@ impl Window {
             }
             self.split_tools(ui, &panel, 17.0);
             if chat {
-                let open = looked == panel && self.drawer(&panel).is_some();
-                if tool(ui, icons::OUTPUTS.bold(17.0), tr!("素材：討論串、文件、任務、投票"), open).clicked() {
-                    if looked != panel || self.open.as_deref() != Some(&panel) {
-                        self.acts.push(Act::Open(panel.clone()));
+                let there = self.drawer(&panel).filter(|_| looked == panel);
+                let map = there == Some(Tab::Map);
+                for (icon, name, tab, open) in [(icons::OUTPUTS, tr!("素材：討論串、文件、任務、投票"), Tab::All, there.is_some() && !map), (icons::MAP, tr!("地圖：說過的事，點了回到那裡"), Tab::Map, map)] {
+                    if tool(ui, icon.bold(17.0), name, open).clicked() {
+                        if looked != panel || self.open.as_deref() != Some(&panel) {
+                            self.acts.push(Act::Open(panel.clone()));
+                        }
+                        self.acts.push(Act::Drawer((!open).then_some(tab)));
                     }
-                    self.acts.push(Act::Drawer((!open).then_some(Tab::All)));
                 }
             }
         });

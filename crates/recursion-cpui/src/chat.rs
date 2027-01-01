@@ -496,6 +496,10 @@ impl Window {
             let (words, _) = sought.as_ref().filter(|s| s.1.as_ref().is_none_or(|w| *w == m.from))?;
             Some((words.as_slice(), crate::find::ink(l, bg, fg, gone_to.is_some_and(|h| h.id == m.id))))
         };
+        // Of the map, the one gone to, till one reads on.
+        let mapped = self.materials == Some(crate::materials::Tab::Map);
+        let gone_by = self.mat.map.gone.as_ref().filter(|_| mapped).map(|g| g.id.as_str());
+        let ringed = gone_by.and_then(|id| row_of(lines, &chat.messages, id));
         let lit = gone_to.and_then(|h| row_of(lines, &chat.messages, &h.id));
         let jump = self.find.jump.clone().filter(|j| j.panel == panel);
         let to = jump.as_ref().and_then(|j| row_of(lines, &chat.messages, &j.id));
@@ -511,6 +515,8 @@ impl Window {
             let over = ui.local("turn", || None::<usize>);
             let mut on = None;
             let at = ui.pointer();
+            // Where each line begins, for the map.
+            let (mut begins, mut gone_in_sight) = (vec![], None);
             let log = ui.list(lines.len()).fill().estimated_row_height(90);
             let log = if held { log } else { log.stick_to_end() };
             let log = log.row_key(|i| {
@@ -539,7 +545,7 @@ impl Window {
                             // Said in several goes, or under a thought: the number over the turn isn't this one's.
                             let numbered = m.from != "you" && (!head || matches!(lines.get(i + 1), Some(Row::Text { head: false, .. })));
                             let mut say = Say { chat, m, read, acts, panel, card, media: shown, root: &root, cards, over: over == Some(*at), logins, numbered, marks: marks(m) };
-                            let (clicked, r) = if m.from == "you" { say.mine(ui) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name)) };
+                            let (clicked, r) = if m.from == "you" { say.mine(ui, ringed == Some(i)) } else { say.theirs(ui, *head, newest.get(m.from.as_str()) == Some(at), turns_on(*at, Turning::Name)) };
                             link = link.take().or(clicked);
                             places.push((*at, r.rect()));
                             let quote = picked.as_ref().filter(|p| p.0 == m.id).map_or("", |p| &p.1);
@@ -661,6 +667,12 @@ impl Window {
                 });
                 });
                 let r = row.rect();
+                if mapped && r.h > 0.0 {
+                    begins.push((i, r.y));
+                    if ringed == Some(i) {
+                        gone_in_sight = Some(r);
+                    }
+                }
                 if to == Some(i) {
                     landed = Some(r);
                 }
@@ -680,7 +692,16 @@ impl Window {
             }
             if let Some((j, row)) = jump.as_ref().zip(to) {
                 self.kept = Some((panel.into(), 0));
+                let there = landed.is_some_and(|at| (at.y - r.y).abs() < 1.0);
                 match (j.drawn, landed.filter(|r| r.h > 0.0), ui.scroll_metrics(&log)) {
+                    // By its row alone, which holds whatever the lines over it come to measure: nothing
+                    // is seen to move. At the end of the chat it stays lower.
+                    (n, ..) if j.top => {
+                        ui.set_top_row(&log, row, 0);
+                        let n = n.map_or(0, |n| n + 1);
+                        let over = n > 2 && (there || ui.is_scrolled_to_end(&log)) || n > 30;
+                        self.find.jump = (!over).then(|| crate::find::Jump { drawn: Some(n), ..j.clone() });
+                    }
                     (Some(2..), Some(at), Some(m)) => {
                         // Its words a third down: in a long one they may be far below its beginning.
                         let part = sought.as_ref().zip(chat.messages.iter().find(|x| x.id == j.id)).map_or(0.0, |(s, x)| {
@@ -711,6 +732,23 @@ impl Window {
                 ui.scroll_to_row(&log, i);
             }
             let away = !ui.is_scrolled_to_end(&log);
+            // In Parallel, the card of the one gone to tells it; else, or while it is nowhere, the one in use.
+            let gone = self.mat.map.gone.as_ref();
+            let tells = match gone.map(|g| g.card.as_deref()) {
+                Some(Some(k)) if card => k == panel,
+                Some(None) if card && self.find.jump.is_some() => false,
+                _ => !card || used,
+            };
+            if mapped && tells {
+                // What is read: where one gone to is put, or a little under it; at the end, the last.
+                let line = r.y + r.h * 0.4;
+                let i = if away { begins.iter().rfind(|b| b.1 <= line).or(begins.first()).map(|b| b.0) } else { lines.len().checked_sub(1) };
+                let seq = i.and_then(|i| chat.messages.get(lines[i].at().0)).map(|m| m.seq);
+                let there = gone_in_sight.is_some_and(|g| g.y < r.bottom() && g.bottom() > r.y);
+                if self.mat.map.reads(seq, there || self.find.jump.is_some()) {
+                    ui.request_repaint();
+                }
+            }
             // Over the log, taking none of its room.
             if away {
                 let row = ui.row().w_fill().absolute().left(0).bottom(10).justify_center();
@@ -1005,7 +1043,7 @@ impl Say<'_> {
     }
 
     /// The human's: a bubble on the right.
-    fn mine(&mut self, ui: &mut Ui<'_>) -> (Option<String>, Response) {
+    fn mine(&mut self, ui: &mut Ui<'_>, gone_to: bool) -> (Option<String>, Response) {
         let l = look(ui);
         let most = ui.available_width() * 0.78;
         let said = if self.card { (&self.m.text).into() } else { self.chat.said(self.m) };
@@ -1015,7 +1053,7 @@ impl Say<'_> {
             let wide = Some(&said).filter(|t| t.contains('|') || t.contains("```") || t.contains("~~~") || t.contains("    ")).and_then(|t| crate::markdown::full_width(&crate::markdown::parse(t), 13.5));
             let bubble = ui.column().max_w(most);
             let bubble = if let Some(w) = wide { bubble.w((w + 31.0).min(most)) } else { bubble };
-            let link = bubble.px(15).py(11).gap(6).rounded(16).bg(if self.card { l.lit(0.65) } else { l.bubble }).children(|ui| self.words(ui, 13.5));
+            let link = bubble.px(15).py(11).gap(6).rounded(16).when(gone_to, |b| b.border(1.5, l.accent)).bg(if self.card { l.lit(0.65) } else { l.bubble }).children(|ui| self.words(ui, 13.5));
             let (_, r) = ui.row().h(if self.card { 24 } else { 28 }).gap(4).items_center().opacity(if over { 1.0 } else { 0.0 }).children_with_response(|ui| {
                 ui.text(format_args!("#{} · {}", self.m.seq, clock(self.m.ts))).text_size(11.5).text_color(l.dim);
                 if tool(ui, icons::COPY.at(15.0), tr!("複製文字"), false).clicked() {

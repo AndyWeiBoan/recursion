@@ -182,6 +182,9 @@ pub struct BgTask {
     pub kind: String,
     #[serde(default)]
     pub description: String,
+    /// When it was first told of.
+    #[serde(default)]
+    pub since: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
