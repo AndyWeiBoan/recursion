@@ -150,7 +150,7 @@ fn part_of(m: &Making, count: u64) -> f32 {
 }
 
 /// The first number and how many messages a chat put away up to `to` gives a recap.
-fn stretch(chat: &Chat, upto: Option<u64>) -> Option<(u64, u64, usize)> {
+pub fn stretch(chat: &Chat, upto: Option<u64>) -> Option<(u64, u64, usize)> {
     let to = upto.or_else(|| chat.messages.iter().rev().find(|m| !m.streaming).map(|m| m.seq))?;
     let from = chat.first.or(chat.messages.first().map(|m| m.seq))?;
     (to >= from).then(|| (from, to, chat.older + chat.messages.iter().filter(|m| m.seq >= from && m.seq <= to).count()))

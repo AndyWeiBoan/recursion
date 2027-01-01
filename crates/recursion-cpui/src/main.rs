@@ -17,6 +17,7 @@ mod dash;
 mod extras;
 mod file_icons;
 mod find;
+mod gear;
 mod home;
 mod hosts;
 mod i18n;

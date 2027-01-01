@@ -4,7 +4,8 @@
 use crate::cards::real;
 use crate::daemon::{Daemon, Event};
 use crate::icons;
-use crate::settings::{step, Of, Page};
+use crate::gear::Spot;
+use crate::settings::{step, Page};
 use crate::look::{look, tool};
 use crate::markdown::Block;
 use crate::materials::{Tab, Thing};
@@ -57,10 +58,13 @@ pub enum Act {
     Read(crate::extras::Reading),
     /// What an agent's turn changed, to look over.
     Changes { panel: String, id: String },
-    ChatSettings(String, Of),
+    ChatSettings(String),
+    /// A project's, by its id: a page of its own.
+    ProjectSettings(String),
     /// One agent's own, or the form that adds one.
     AgentSettings(String, Option<String>),
     Rename { panel: bool, id: String, name: String },
+    RenameAgent { panel: String, id: String, name: String },
     /// What to ask first, and what is sent on a yes: one thing, or a list of them.
     Sure { title: String, text: String, yes: String, then: Value },
     /// Words of a message into the box to write in, or a line that says which one; `doubt`: what is
@@ -319,6 +323,8 @@ pub struct PollForm {
 #[derive(Default)]
 pub struct Renaming {
     pub panel: bool,
+    /// An agent's: the chat it is in.
+    pub chat: Option<String>,
     pub id: String,
     pub name: String,
 }
@@ -400,6 +406,7 @@ pub struct Window {
     pub on_way: Vec<OnWay>,
     /// Files each chat is still to be told are let in, in the order asked: how many each time.
     pub letting: HashMap<String, std::collections::VecDeque<usize>>,
+    saving: crate::settings::Saving,
     /// Each time by itself, in the order asked, of a chat and the cards of it: the daemon answers to the chat.
     pub letters: HashMap<String, std::collections::VecDeque<Letter>>,
     /// Asked to close, and since when: it does once boards are kept (board.rs), or once `warned`.
@@ -456,6 +463,8 @@ pub struct Window {
     pub token: Option<crate::token::Entry>,
     /// The project a window was asked for in, and those there before it.
     coming: Option<(String, Vec<String>)>,
+    /// It is to be a chat, to be set up before the first words.
+    making: bool,
     /// What has the tab of the window on screen: where closing a sub-window goes.
     over: Option<String>,
     /// The project last on screen: what is closed there gives way to a tab of it first.
@@ -530,6 +539,7 @@ impl Window {
             held: None,
             on_way: vec![],
             letting: HashMap::new(),
+            saving: Default::default(),
             letters: HashMap::new(),
             leaving: None,
             closing: false,
@@ -570,6 +580,7 @@ impl Window {
             board_held: None,
             setup: None,
             coming: None,
+            making: false,
             over: None,
             place: None,
             typing: false,
@@ -599,7 +610,7 @@ impl Window {
         let keeps = self.open.as_ref().is_some_and(|o| self.together(o, panel) || of(self, o) == of(self, panel));
         self.turn_to(panel);
         self.selected = None;
-        self.set.chat = None;
+        self.set.project = None;
         if !keeps {
             self.mat = Default::default();
         }
@@ -621,6 +632,11 @@ impl Window {
             }
             return;
         }
+        if self.materials == Some(Tab::Set) {
+            // The settings stay out, now of this one: what its project has may not be known yet.
+            let here = self.place.clone();
+            self.ask_extras(here.as_deref());
+        }
         self.recent.retain(|p| p != panel);
         self.recent.push(panel.into());
         let shown = self.beside(panel);
@@ -637,7 +653,7 @@ impl Window {
     pub fn open(&mut self, panel: &str) {
         if self.open.as_deref() == Some(panel) {
             // Its tab, pressed over its settings, goes back to it.
-            self.set.chat = None;
+            self.set.project = None;
             return;
         }
         if self.open.as_ref().is_some_and(|o| self.together(o, panel)) {
@@ -652,7 +668,7 @@ impl Window {
     }
 
     pub fn can_go(&self) -> (bool, bool) {
-        (!self.been.is_empty() || self.set.chat.is_some(), !self.ahead.is_empty())
+        (!self.been.is_empty() || self.set.project.is_some(), !self.ahead.is_empty())
     }
 
     /// The project a chat is of.
@@ -724,6 +740,24 @@ impl Window {
         self.entry(panel).map_or("", |c| c.title.as_str())
     }
 
+    /// Something the daemon refused; what is to be said of it, unless it is said where it was asked for.
+    fn told_off(&mut self) -> Option<String> {
+        if let Some(e) = self.model.error.take() {
+            self.set.fields.refused();
+            self.saving.clear();
+            self.know.unlock();
+            self.ask.sending = false;
+            // It doesn't say which was refused.
+            self.refused();
+            // The form of an agent that couldn't be added says so itself.
+            let told = self.mat.set.refused(&e) | self.panes.values_mut().fold(false, |t, p| p.mat.set.refused(&e) | t);
+            if !told {
+                return Some(e);
+            }
+        }
+        None
+    }
+
     fn take_in(&mut self, ui: &mut Ui<'_>) {
         let Some(d) = self.daemon.take() else { return };
         while let Ok(e) = d.events.try_recv() {
@@ -748,6 +782,10 @@ impl Window {
                 }
                 Event::Dropped(why) => {
                     self.away = Some(why);
+                    self.saving.clear();
+                    // Whether it was let in isn't known: its form can be sent again, or is shut when it is there.
+                    self.mat.set.refused(tr!("連線斷了"));
+                    self.panes.values_mut().for_each(|p| drop(p.mat.set.refused(tr!("連線斷了"))));
                     self.model.dropped();
                     self.on_way.iter_mut().for_each(|s| s.lost = true);
                     self.letting.clear();
@@ -771,12 +809,7 @@ impl Window {
         self.daemon = Some(d);
         self.term_news(ui);
         self.follow();
-        if let Some(e) = self.model.error.take() {
-            self.set.fields.refused();
-            self.know.unlock();
-            self.ask.sending = false;
-            // It doesn't say which was refused.
-            self.refused();
+        if let Some(e) = self.told_off() {
             ui.toast(e).key("error");
         }
         for s in std::mem::take(&mut self.model.said) {
@@ -804,6 +837,9 @@ impl Window {
         }
         let whole = (m["t"] == "ws_state").then(|| m["panel"].as_str().unwrap_or_default().to_string());
         self.model.apply(m);
+        if !self.saving.is_empty() {
+            crate::settings::known(&self.model, &mut self.saving);
+        }
         // An error doesn't say what it is of: with changes waited for it is taken for theirs, and
         // they are shown all the same if they come.
         if let (Some(e), Some(v)) = (&self.model.error, &mut self.changes) {
@@ -1121,7 +1157,11 @@ impl Window {
             if let Some(url) = self.web.bound.take() {
                 self.acts.push(Act::Quiet(json!({ "t": "panel_url", "panel": p, "url": url })));
             }
-            return self.open(&p);
+            self.open(&p);
+            if std::mem::take(&mut self.making) && self.is_chat(&p) {
+                self.open_gear(&p, None);
+            }
+            return;
         }
         if self.open.as_ref().is_none_or(|o| !is(o)) {
             // A sub-window closed leaves its chat.
@@ -1204,6 +1244,7 @@ impl Window {
                         self.letting.entry(panel.into()).or_default().push_back(n);
                         self.letters.entry(real(panel).into()).or_default().push_back(Letter { to: panel.into(), id: 0, came: None });
                     }
+                    let v = crate::settings::settled(&self.model, &mut self.saving, v);
                     self.send(v);
                 }
             },
@@ -1218,6 +1259,7 @@ impl Window {
                 }
             }
             Act::Create(session, kind, from) => {
+                self.making = kind == "workspace";
                 self.coming = Some((session.clone(), self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
                 self.act(ui, Act::Send(json!({ "t": "window_create", "session": session, "kind": kind, "from": from })));
             }
@@ -1235,10 +1277,16 @@ impl Window {
             }
             Act::Split { panel, row, kind } => {
                 let Some(s) = self.project_of(&panel).map(|p| p.id.clone()) else { return };
+                self.making = kind == "workspace";
                 self.coming = Some((s, self.model.projects.iter().flat_map(|p| &p.chats).map(|c| c.panel.clone()).collect()));
                 self.act(ui, Act::Send(json!({ "t": "panel_split", "panel": panel, "dir": if row { "row" } else { "column" }, "kind": kind })));
             }
             Act::Drawer(tab) => {
+                if tab == Some(Tab::Set) {
+                    if let Some(p) = self.open.clone() {
+                        return self.open_gear(&p, None);
+                    }
+                }
                 if tab == Some(Tab::Map) {
                     self.mat.clear();
                     self.mat.map = Default::default();
@@ -1286,7 +1334,7 @@ impl Window {
                     }
                 }
             }
-            Act::Back if self.set.chat.is_some() => self.set.chat = None,
+            Act::Back if self.set.project.is_some() => self.set.project = None,
             Act::Back => {
                 if let Some(p) = self.been.pop() {
                     self.ahead.extend(self.open.clone());
@@ -1333,15 +1381,16 @@ impl Window {
                 ui.request_repaint();
             }
             Act::AgentSettings(panel, member) => {
-                self.open_chat_settings(&panel, Of::Agents);
-                if member.is_none() {
-                    self.begin_join(&panel);
-                }
-                self.set.member = member;
+                self.open_gear(&panel, Some(member.map_or(Spot::Add, Spot::Agent)));
             }
-            Act::ChatSettings(panel, of) => self.open_chat_settings(&panel, of),
+            Act::ChatSettings(panel) => self.open_gear(&panel, None),
+            Act::ProjectSettings(id) => self.open_project(id),
             Act::Rename { panel, id, name } => {
-                self.renaming = Renaming { panel, id, name };
+                self.renaming = Renaming { panel, chat: None, id, name };
+                ui.open_dialog("rename");
+            }
+            Act::RenameAgent { panel, id, name } => {
+                self.renaming = Renaming { panel: false, chat: Some(panel), id, name };
                 ui.open_dialog("rename");
             }
             Act::Sure { title, text, yes, then } => {
@@ -1419,12 +1468,12 @@ impl Window {
                     return self.act(ui, Act::DocOutside { panel, id });
                 }
                 if self.open.as_ref() == Some(&panel) {
-                    self.materials = self.materials.filter(|t| *t != Tab::Map).or(Some(Tab::Docs));
+                    self.materials = self.materials.filter(|t| !matches!(t, Tab::Map | Tab::Set)).or(Some(Tab::Docs));
                     self.mat.show(Thing::Doc(id));
                 }
             }
             Act::Picture { panel, path } => if self.open.as_ref() == Some(&panel) {
-                self.materials = self.materials.filter(|t| *t != Tab::Map).or(Some(Tab::Docs));
+                self.materials = self.materials.filter(|t| !matches!(t, Tab::Map | Tab::Set)).or(Some(Tab::Docs));
                 self.mat.show(Thing::Sent(path));
             }
             Act::DocWindow { panel, id } => {
@@ -1567,9 +1616,10 @@ impl Window {
                 let name = self.renaming.name.trim().to_string();
                 if (ui.button(tr!("改名")).primary().disabled(name.is_empty()).clicked() || enter) && !name.is_empty() {
                     let id = &self.renaming.id;
-                    self.acts.push(Act::Send(match self.renaming.panel {
-                        true => json!({ "t": "panel_rename", "panel": id, "name": name }),
-                        false => json!({ "t": "session_rename", "session": id, "name": name }),
+                    self.acts.push(Act::Send(match (&self.renaming.chat, self.renaming.panel) {
+                        (Some(chat), _) => json!({ "t": "ws_rename_agent", "panel": chat, "member": id, "alias": name }),
+                        (None, true) => json!({ "t": "panel_rename", "panel": id, "name": name }),
+                        (None, false) => json!({ "t": "session_rename", "session": id, "name": name }),
                     }));
                     ui.close_dialog("rename");
                 }
@@ -1646,6 +1696,11 @@ impl Window {
 
     fn main(&mut self, ui: &mut Ui<'_>) {
         ui.column().fill().overflow_hidden().children(|ui| {
+            // Over whatever is open, a page of Home's too.
+            if let Some(id) = self.set.project.clone() {
+                self.bar(ui, None);
+                return self.project_page(ui, &id);
+            }
             // Home's pages have no tabs.
             if let Some(page) = self.open.clone().filter(|o| is_page(o)) {
                 self.bar(ui, None);
@@ -1672,11 +1727,11 @@ impl Window {
                 // wide in the chat pushes the materials, and the buttons over it, out of the window.
                 ui.row().fill().overflow_hidden().items_stretch().children(|ui| ui.stack().w(room).h_fill().children(|ui| {
                     ui.column().fill().pr(beside).children(|ui| {
-                        if let Some((_, of)) = self.set.chat.clone().filter(|(of, _)| *of == p) {
-                            return self.chat_settings(ui, &p, of);
-                        }
                         if self.model.chats[&p].mode.parallel && self.model.chats[&p].members.iter().any(|m| !m.passing()) {
                             self.deck(ui, &p);
+                        } else if !self.model.chats[&p].begun() {
+                            let l = look(ui);
+                            self.not_begun(ui, &p, l);
                         } else {
                             self.log(ui, &p);
                         }
@@ -1830,6 +1885,16 @@ impl App for Window {
         if ui.shortcut_pressed(Shortcut::command(',')) && !ui.is_dialog_open("settings") {
             self.acts.push(Act::Settings(Page::General));
         }
+        // A browser tells the sign that Shift makes of it.
+        if ui.shortcut_pressed(Shortcut::command(',').shift()) || crate::sys::WEB && ui.shortcut_pressed(Shortcut::command('<').shift()) {
+            if let Some(p) = self.open.clone().map(|o| self.base(&o).to_string()).filter(|p| self.is_chat(p) && !is_page(p)) {
+                if self.materials == Some(Tab::Set) && self.set.project.is_none() {
+                    self.materials = None;
+                } else {
+                    self.open_gear(&p, None);
+                }
+            }
+        }
         if ui.shortcut_pressed(Shortcut::command('b').shift()) {
             self.prefs.side_open = !self.prefs.side_open;
         }
@@ -1906,6 +1971,35 @@ pub mod tests {
         if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
             h.assert_snapshot(name);
         }
+    }
+
+    #[test]
+    fn a_chat_says_its_newest_number_and_how_many_wait_to_be_archived() {
+        let mut h = window((35001..35011).map(|i| msg(&i.to_string(), i, if i % 2 == 0 { "a" } else { "you" }, "text", "hi")).collect());
+        let c = h.app.model.chats.get_mut("p").unwrap();
+        (c.first, c.older) = (Some(31001), 4000);
+        h.settle();
+        h.app.open_gear("p", None);
+        h.settle();
+        picture(&mut h, "gear-come-to");
+        assert!(h.find(Role::Label, "最新 #35010 · 4,010 則未封存").is_some());
+        // Nothing said since the last was put away.
+        h.app.model.chats.get_mut("p").unwrap().first = Some(35011);
+        h.settle();
+        assert!(h.find(Role::Label, "都封存了").is_some());
+    }
+
+    #[test]
+    fn an_agent_is_given_another_name_from_its_menu() {
+        let mut h = window(vec![msg("1", 1, "a", "text", "hi")]);
+        h.app.acts.push(Act::RenameAgent { panel: "p".into(), id: "a".into(), name: "claude".into() });
+        h.settle();
+        h.type_text("審查員");
+        h.settle();
+        h.click(Role::Button, "改名");
+        h.settle();
+        let m = &sent(&h, "ws_rename_agent")[0];
+        assert!(m["panel"] == "p" && m["member"] == "a" && m["alias"].as_str().unwrap().contains("審查員"), "{m}");
     }
 
     #[test]
@@ -3575,7 +3669,7 @@ pub mod tests {
         crate::look::LOW.store(true, std::sync::atomic::Ordering::Relaxed);
         let setup = |id: &str| Setup::new().size(1280, 820).scale(2.0).fonts(fonts.clone()).theme(crate::look::theme(crate::look::palette(id).unwrap()));
         let mut h = Harness::with(setup("claude-dark"), sample().app);
-        h.app.model.closed = (0..58).map(|i| crate::model::Closed { id: i.to_string(), what: "x".into() }).collect();
+        h.app.model.closed = (0..58).map(|i| crate::model::Closed { id: i.to_string(), what: "x".into(), ..Default::default() }).collect();
         h.settle();
         h.assert_snapshot("chat");
         h.app.prefs.theme = "default-dark".into();
@@ -3610,22 +3704,16 @@ pub mod tests {
         h.assert_snapshot("mention");
         h.key(Key::Backspace);
         with_settings(&mut h);
-        for (of, name) in [(Of::Chat, "set-chat"), (Of::Agents, "set-agents"), (Of::Project, "set-project")] {
-            h.app.open_chat_settings("p", of);
-            h.app.set.member = Some("a".into());
+        for (to, name) in [(None, "set-chat"), (Some(Spot::Agent("a".into())), "set-agents"), (Some(Spot::Extra(None, crate::extras::Kind::Skills)), "set-extras"), (Some(Spot::Add), "set-join")] {
+            h.app.open_gear("p", to);
             h.settle();
             h.assert_snapshot(name);
         }
-        h.app.open_chat_settings("p", Of::Extras);
-        h.app.set.extras.open = Some(crate::extras::Kind::Skills);
+        h.app.open_project("s".into());
         h.settle();
-        h.assert_snapshot("set-extras");
-        h.app.open_chat_settings("p", Of::Agents);
-        h.settle();
-        h.click(Role::Label, "加入 agent");
-        h.settle();
-        h.assert_snapshot("set-join");
-        h.app.set.chat = None;
+        h.assert_snapshot("set-project");
+        h.app.set.project = None;
+        h.app.materials = None;
         with_reports(&mut h);
         h.app.model.apply(with_home());
         h.app.open(WELCOME);
@@ -5122,6 +5210,7 @@ pub mod tests {
     fn who_is_here_is_told_seen_to_and_added_to() {
         let mut h = sample();
         with_settings(&mut h);
+        h.app.model.accounts.as_mut().unwrap()[1].logged_in = true;
         {
             let c = h.app.model.chats.get_mut("p").unwrap();
             for (m, (status, used)) in c.members.iter_mut().zip([("thinking", 5), ("idle", 37)]) {
@@ -5144,9 +5233,10 @@ pub mod tests {
         h.click(Role::Label, "Context 37%");
         h.advance(Duration::from_millis(600));
         assert_eq!(h.app.sent.borrow()[0]["t"], "ws_stop_agent");
-        assert_eq!(h.app.set.member.as_ref(), Some(&h.app.model.chats["p"].members[1].id), "its settings");
+        assert_eq!(h.app.mat.set.path, [Spot::Agent(h.app.model.chats["p"].members[1].id.clone())], "its settings");
         let mut h = sample();
         with_settings(&mut h);
+        h.app.model.accounts.as_mut().unwrap()[1].logged_in = true;
         open(&mut h);
         h.click(Role::Label, "Agent");
         h.advance(Duration::from_millis(600));
@@ -5159,71 +5249,88 @@ pub mod tests {
         open(&mut h);
         h.click(Role::Label, "Agent");
         h.advance(Duration::from_millis(600));
-        h.click(Role::Label, "更多選項…");
+        h.click(Role::Label, "自己選帳號、模型、權限…");
         h.advance(Duration::from_millis(600));
-        assert!(h.app.set.join.is_some());
+        assert!(h.app.mat.set.join.is_some() && h.app.mat.set.path == [Spot::Add]);
     }
 
     #[test]
     fn an_agent_is_added_from_a_form_in_the_settings() {
         let mut h = sample();
         with_settings(&mut h);
-        h.app.open_chat_settings("p", Of::Agents);
+        h.app.model.accounts.as_mut().unwrap()[1].logged_in = true;
+        h.click(Role::Button, "聊天設定（Ctrl+Shift+,）");
         h.settle();
-        h.click(Role::Label, "加入 agent");
+        assert!(h.find(Role::Label, "切換聊天時，未送出的文字要怎麼處理？").is_some(), "the chat is still there beside it");
+        picture(&mut h, "gear");
+        h.app.open_gear("p", Some(Spot::Add));
         h.settle();
         assert!(h.find(Role::Button, "加入 @claude2").is_some(), "a name no one has");
-        h.click(Role::Label, "Codex");
+        h.click(Role::Label, "種類");
         h.settle();
-        assert!(h.find(Role::Button, "加入 @codex2").is_some());
-        // No local server: that kind can't be picked.
-        h.click(Role::Label, "本機模型");
+        assert!(h.find(Role::MenuItemCheckBox, "本機模型").is_none(), "no local server: that kind can't be picked");
+        h.click(Role::MenuItemCheckBox, "Codex");
         h.settle();
-        h.click(Role::Label, "權限");
+        picture(&mut h, "gear-add");
+        h.click(Role::Label, "每次都問");
         h.settle();
-        h.click(Role::MenuItemCheckBox, "每次都問");
-        h.settle();
-        assert!(h.all(Role::MenuItemCheckBox).is_empty(), "one pick closes the menu");
         h.app.sent.borrow_mut().clear();
         h.click(Role::Button, "加入 @codex2");
         h.settle();
-        assert_eq!(*h.app.sent.borrow(), [json!({ "t": "ws_add_agent", "panel": "p", "kind": "codex", "alias": "codex2", "model": null, "account": "y", "mode": "ask" })]);
-        assert!(h.app.set.join.is_none());
-        h.click(Role::Label, "加入 agent");
+        assert_eq!(*h.app.sent.borrow(), [json!({ "t": "ws_add_agent", "panel": "p", "kind": "codex", "alias": "codex2", "model": null, "account": "y", "mode": "ask", "effort": null, "prompt": "" })]);
+        // It couldn't be: said there, the form as it was filled in.
+        h.app.model.error = Some("找不到 codex 程式。".into());
+        h.app.told_off();
         h.settle();
-        assert!(h.find(Role::Button, "加入 @codex2").is_some(), "starts from the last one");
+        assert!(h.find(Role::Label, "沒有加成功：找不到 codex 程式。你選的都還在，可以再按一次。").is_some());
+        h.click(Role::Button, "加入 @codex2");
+        h.settle();
+        h.app.model.apply(json!({ "t": "ws_member", "panel": "p", "member": { "id": "c", "alias": "codex2", "kind": "codex", "status": "idle", "mode": "ask" } }));
+        h.settle();
+        assert!(h.app.mat.set.join.is_none() && h.app.mat.set.path.is_empty() && h.find(Role::Label, "@codex2").is_some(), "back to the list, where it is");
+        h.app.open_gear("p", Some(Spot::Add));
+        h.settle();
+        assert!(h.find(Role::Button, "加入 @codex3").is_some(), "starts from the last one");
     }
 
     #[test]
     fn a_chat_and_an_agent_have_their_say_on_the_extras() {
+        use crate::extras::Kind;
         let mut h = sample();
         with_settings(&mut h);
-        h.app.open_chat_settings("p", Of::Extras);
+        h.app.open_gear("p", None);
         h.settle();
         assert_eq!(h.all(Role::Label).iter().filter(|x| x.name() == Some("開了 1 個")).count(), 2, "the project's server and file");
-        h.click(Role::Label, "MCP");
+        h.app.open_gear("p", Some(Spot::Extra(None, Kind::Mcp)));
         h.settle();
         h.app.sent.borrow_mut().clear();
         h.click(Role::Switch, "m");
         h.click(Role::Switch, "gh");
         h.settle();
         assert_eq!(h.app.sent.borrow()[0]["settings"]["mcp"], json!({ "m": false }));
-        assert_eq!(h.app.sent.borrow()[1]["settings"]["mcp"], json!({ "gh": true }));
+        assert_eq!(h.app.sent.borrow()[1]["settings"]["mcp"], json!({ "m": false, "gh": true }), "the one before it stays");
+        assert!(h.find(Role::Label, "已存，下一則開始生效").is_some());
         h.app.model.apply(json!({ "t": "ws_settings", "panel": "p", "settings": { "name": "dev", "rules": "", "mcp": { "m": false } } }));
         // Its agent follows it, and says otherwise for itself.
-        h.app.open_chat_settings("p", Of::Agents);
-        h.app.set.member = Some("a".into());
+        h.app.open_gear("p", Some(Spot::Extra(Some("a".into()), Kind::Mcp)));
         h.settle();
-        h.click(Role::Label, "MCP");
-        h.settle();
-        assert!(h.find(Role::Label, "群聊").is_some());
         h.app.sent.borrow_mut().clear();
         h.click(Role::Switch, "m");
         h.settle();
         assert_eq!((&h.app.sent.borrow()[0]["t"], &h.app.sent.borrow()[0]["mcp"]), (&json!("ws_agent_settings"), &json!({ "m": true })));
+        picture(&mut h, "gear-extra");
+        // One with something in the background is asked about first: its program is begun anew for it.
+        h.app.model.chats.get_mut("p").unwrap().members[0].bg_tasks = vec![json!({ "id": "1" })];
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Switch, "m");
+        h.settle();
+        assert!(h.app.sent.borrow().is_empty());
+        h.click(Role::Button, "現在改");
+        h.settle();
+        assert_eq!(h.app.sent.borrow()[0]["t"], "ws_agent_settings");
         // A file is read over it all.
         h.app.model.apply(json!({ "t": "guide", "session": "s", "path": "CLAUDE.md", "text": "old" }));
-        h.click(Role::Label, "指示");
+        h.app.open_gear("p", Some(Spot::Extra(Some("a".into()), Kind::Guides)));
         h.settle();
         h.click(Role::Button, "預覽 CLAUDE.md");
         for _ in 0..20 {
@@ -5232,6 +5339,87 @@ pub mod tests {
         h.app.model.apply(json!({ "t": "guide", "session": "s", "path": "CLAUDE.md", "text": "用中文回答" }));
         h.settle();
         assert!(h.find(Role::Label, "用中文回答").is_some());
+    }
+
+    #[test]
+    fn a_project_is_set_up_on_a_page_of_its_own() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.app.open_project("s".into());
+        h.settle();
+        picture(&mut h, "gear-project");
+        assert!(h.find(Role::Label, "切換聊天時，未送出的文字要怎麼處理？").is_none());
+        h.click(Role::Label, "MCP");
+        h.settle();
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Switch, "gh");
+        h.settle();
+        assert_eq!((&h.app.sent.borrow()[0]["t"], &h.app.sent.borrow()[0]["mcp"], &h.app.sent.borrow()[0]["prompt"]), (&json!("session_settings"), &json!(["gh", "m"]), &json!("Rust")));
+        h.click(Role::Button, "返回");
+        h.settle();
+        h.click(Role::Button, "返回");
+        h.settle();
+        assert!(h.app.set.project.is_none() && h.find(Role::Label, "切換聊天時，未送出的文字要怎麼處理？").is_some());
+    }
+
+    #[test]
+    fn a_new_chat_opens_its_settings_and_nothing_is_sent_without_an_agent() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.app.open("p");
+        h.app.model.roster.insert("p".into(), h.app.model.chats["p"].members.clone());
+        h.app.acts.push(Act::Create("s".into(), "workspace", None));
+        h.settle();
+        h.app.model.apply(json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" }, "n": { "kind": "workspace", "title": "新的" } },
+            "closed": [{ "id": "k", "kind": "agents", "panel": "n", "chat_name": "新的", "members": [{ "alias": "claude", "kind": "claude" }] }],
+            "sessions": [{ "id": "s", "name": "Recursion", "cwd": "/src/recursion", "windows": [{ "id": "w", "root": { "panel": "p" } }, { "id": "w2", "root": { "panel": "n" } }] }] } }));
+        h.app.follow();
+        h.app.model.apply(json!({ "t": "ws_state", "panel": "n", "ws": { "messages": [], "members": [] } }));
+        h.settle();
+        assert_eq!((h.app.open.as_deref(), h.app.materials), (Some("n"), Some(Tab::Set)));
+        // None joins by itself; those of the one before are there for a click.
+        assert!(!h.app.sent.borrow().iter().any(|m| m["t"] == "ws_like"));
+        h.click(Role::Label, "用上次那組");
+        h.settle();
+        assert!(h.app.sent.borrow().contains(&json!({ "t": "ws_like", "panel": "n", "from": "p" })));
+        assert!(h.find(Role::Label, "要先加入 agent 才能聊天。").is_some());
+        picture(&mut h, "gear-new");
+        h.app.materials = None;
+        h.settle();
+        h.app.mention.focus = true;
+        h.settle();
+        h.type_text("嗨");
+        h.app.sent.borrow_mut().clear();
+        h.key(Key::Enter);
+        h.settle();
+        assert!(!h.app.sent.borrow().iter().any(|m| m["t"] == "ws_send"));
+        assert_eq!((h.app.drafts["n"].text.as_str(), h.app.materials), ("嗨", Some(Tab::Set)), "the words stay, and there is where to add one");
+        let joined = json!({ "id": "j", "seq": 1, "ts": 1, "from": "m", "kind": "system", "text": "@claude 加入了群聊" });
+        h.app.model.apply(json!({ "t": "ws_member", "panel": "n", "member": { "id": "m", "alias": "claude", "kind": "claude", "status": "idle" } }));
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "n", "msg": joined }));
+        h.settle();
+        assert!(h.find(Role::Label, "直接打字送出就會開始。").is_some());
+        picture(&mut h, "gear-ready");
+        h.app.mention.focus = true;
+        h.settle();
+        h.key(Key::Enter);
+        h.settle();
+        assert!(h.app.sent.borrow().iter().any(|m| m["t"] == "ws_send" && m["text"] == "嗨"));
+        assert_eq!(h.app.materials, None, "set up and begun");
+        // All its agents gone: said, and nothing goes out.
+        h.app.model.apply(json!({ "t": "ws_msg", "panel": "n", "msg": { "id": "x", "seq": 2, "ts": 2, "from": "you", "kind": "text", "text": "嗨" } }));
+        h.app.model.apply(json!({ "t": "ws_member_removed", "panel": "n", "member": "m" }));
+        h.settle();
+        assert!(h.find(Role::Label, "現在沒有 agent，要加入 agent 才能送出。").is_some());
+        h.app.open_gear("n", None);
+        h.settle();
+        picture(&mut h, "gear-none");
+        h.click(Role::Button, "最近移出的 1 個");
+        h.settle();
+        h.app.sent.borrow_mut().clear();
+        h.click(Role::Button, "放回來");
+        h.settle();
+        assert_eq!(*h.app.sent.borrow(), [json!({ "t": "closed_reopen", "id": "k" })]);
     }
 
     #[test]
@@ -5256,15 +5444,14 @@ pub mod tests {
     }
 
     #[test]
-    fn a_chat_is_named_and_an_agent_set_where_its_messages_were() {
+    fn a_chat_is_named_and_an_agent_set_beside_it() {
         let mut h = sample();
         with_settings(&mut h);
         h.app.model.apply(json!({ "t": "ws_settings", "panel": "p", "settings": { "name": "dev", "rules": "r", "mcp": { "m": true } } }));
-        h.app.open_chat_settings("p", Of::Chat);
+        h.app.open_gear("p", None);
         h.settle();
-        assert!(h.find(Role::Label, "切換聊天時，未送出的文字要怎麼處理？").is_none(), "the messages give way");
         h.app.sent.borrow_mut().clear();
-        let field = h.all(Role::TextInput).into_iter().next().expect("the name");
+        let field = h.all(Role::TextInput).into_iter().find(|f| f.node.value().is_some_and(|v| v == "dev")).expect("the name");
         let (x, y) = field.center();
         h.click_at((x, y));
         h.shortcut(Shortcut::command('a'));
@@ -5279,17 +5466,100 @@ pub mod tests {
         h.app.model.apply(json!({ "t": "ws_settings", "panel": "p", "settings": { "name": "新名字", "rules": "r" } }));
         h.shortcut(Shortcut::command('a'));
         h.type_text("再一個");
-        h.app.set.chat = None;
+        h.app.materials = None;
         h.settle();
         assert_eq!(h.app.sent.borrow().len(), 1);
         assert_eq!(h.app.sent.borrow()[0]["settings"]["name"], "再一個");
+        // What is done to an agent most is in its line, and leaves its page closed.
         h.app.sent.borrow_mut().clear();
-        h.app.open_chat_settings("p", Of::Agents);
-        h.app.set.member = Some("a".into());
+        h.app.open_gear("p", None);
         h.settle();
-        h.click(Role::Switch, "靜音");
+        picture(&mut h, "gear-line");
+        let (x, y) = h.all(Role::Button).into_iter().find(|b| b.node.label().is_some_and(|n| n == "靜音")).expect("its button").center();
+        h.click_at((x, y));
         h.settle();
         assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_mute", "panel": "p", "member": "a", "on": true }));
+        assert!(h.app.mat.set.path.is_empty(), "its page stays closed");
+        h.app.sent.borrow_mut().clear();
+        h.app.open_gear("p", Some(Spot::Agent("a".into())));
+        h.settle();
+        picture(&mut h, "gear-agent");
+        h.click(Role::Button, "靜音");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().last().unwrap(), &json!({ "t": "ws_mute", "panel": "p", "member": "a", "on": true }));
+    }
+
+    #[test]
+    fn a_change_does_not_take_back_the_one_just_before_it() {
+        let mut h = sample();
+        with_settings(&mut h);
+        let set = |h: &mut Harness<Window>, patch: Value| {
+            let m = h.app.model.chats["p"].members[0].clone();
+            h.app.acts.push(Act::Send(crate::settings::agent("p", &m, patch)));
+            h.settle();
+            sent(h, "ws_agent_settings").pop().unwrap()
+        };
+        // The daemon hasn't said the first yet.
+        set(&mut h, json!({ "prompt": "只寫測試", "skills": { "a": true } }));
+        let now = set(&mut h, json!({ "mode": "plan" }));
+        assert_eq!((&now["prompt"], &now["mode"], now.get("own")), (&json!("只寫測試"), &json!("plan"), None));
+        let now = set(&mut h, json!({ "skills": { "b": true } }));
+        assert_eq!((&now["skills"], &now["mode"]), (&json!({ "a": true, "b": true }), &json!("plan")));
+        // Said by the daemon, and then another turned on elsewhere: that one stays too.
+        let all = |h: &mut Harness<Window>, v: Value| {
+            let mut m = serde_json::json!({ "id": "a", "alias": "claude", "kind": "claude", "status": "idle", "mode": "plan", "prompt": "只寫測試" });
+            m["skills"] = v;
+            h.app.got(json!({ "t": "ws_member", "panel": "p", "member": m }));
+        };
+        all(&mut h, json!({ "a": true, "b": true }));
+        all(&mut h, json!({ "a": true, "b": true, "c": true }));
+        let now = set(&mut h, json!({ "skills": { "a": true, "b": true, "c": true, "d": true } }));
+        assert_eq!(now["skills"], json!({ "a": true, "b": true, "c": true, "d": true }));
+        set(&mut h, json!({ "prompt": "壞的" }));
+        // Refused, it isn't sent again with the next.
+        h.app.model.apply(json!({ "t": "error", "msg": "no" }));
+        assert!(h.app.told_off().is_some());
+        let now = set(&mut h, json!({ "effort": "low" }));
+        assert_eq!((&now["prompt"], &now["effort"]), (&json!("只寫測試"), &json!("low")));
+    }
+
+    #[test]
+    fn what_an_agent_left_running_is_asked_about_when_it_is_busy_too() {
+        let mut h = sample();
+        with_settings(&mut h);
+        let m = &mut h.app.model.chats.get_mut("p").unwrap().members[0];
+        m.status = "thinking".into();
+        m.bg_tasks = serde_json::from_value(json!([{ "id": "t", "description": "測試" }])).unwrap();
+        let m = m.clone();
+        h.app.save_agent("p", &m, json!({ "mode": "plan" }));
+        h.settle();
+        assert!(sent(&h, "ws_agent_settings").is_empty());
+        h.click(Role::Button, "現在改");
+        h.settle();
+        let now = sent(&h, "ws_agent_settings").pop().unwrap();
+        assert!(now["mode"] == "plan" && now.get("own").is_none());
+    }
+
+    #[test]
+    fn a_projects_settings_open_over_a_page_and_a_chats_ask_for_its_own_project() {
+        let mut h = sample();
+        with_settings(&mut h);
+        h.app.open(crate::home::DASHBOARD);
+        h.frame();
+        h.app.acts.push(Act::ProjectSettings("s".into()));
+        h.settle();
+        assert!(shows(&h, "專案設定"));
+        h.app.open("p");
+        h.settle();
+        h.app.open_gear("p", None);
+        h.settle();
+        h.app.model.apply(json!({ "t": "state", "state": { "panels": { "p": { "kind": "workspace", "title": "dev" }, "q": { "kind": "workspace", "title": "別的" } },
+            "sessions": [{ "id": "s", "name": "Recursion", "cwd": "/a", "windows": [{ "id": "w", "root": { "panel": "p" } }] }, { "id": "s2", "name": "另一個", "cwd": "/b", "windows": [{ "id": "w2", "root": { "panel": "q" } }] }] } }));
+        h.settle();
+        // It hasn't come yet: something turns.
+        h.app.open("q");
+        h.frame();
+        assert_eq!(sent(&h, "guides_list").pop().unwrap()["session"], "s2");
     }
 
     #[test]
@@ -5391,12 +5661,14 @@ pub mod tests {
             see(&mut h, name);
         }
         h.app.materials = None;
-        for (of, name) in [(Of::Chat, "set-chat"), (Of::Agents, "set-agents"), (Of::Project, "set-project"), (Of::Extras, "set-extras")] {
-            h.app.open_chat_settings("p", of);
-            h.app.set.member = Some("a".into());
+        for (to, name) in [(None, "set-chat"), (Some(Spot::Agent("a".into())), "set-agents"), (Some(Spot::Extra(Some("a".into()), crate::extras::Kind::Skills)), "set-extras"), (Some(Spot::Add), "set-join"), (Some(Spot::Gone), "set-gone")] {
+            h.app.open_gear("p", to);
             see(&mut h, name);
         }
-        h.app.set.chat = None;
+        h.app.open_project("s".into());
+        see(&mut h, "set-project");
+        h.app.set.project = None;
+        h.app.materials = None;
         with_reports(&mut h);
         h.app.model.apply(with_home());
         for (page, name) in [(WELCOME, "welcome"), (crate::home::KNOWLEDGE, "knowledge"), (crate::home::DASHBOARD, "usage")] {
@@ -6135,14 +6407,14 @@ pub mod tests {
     #[test]
     fn the_sidebar_lists_chats_alone_and_counts_what_was_closed() {
         let mut h = sample();
-        h.app.model.closed = (0..58).map(|i| crate::model::Closed { id: i.to_string(), what: "x".into() }).collect();
+        h.app.model.closed = (0..58).map(|i| crate::model::Closed { id: i.to_string(), what: "x".into(), ..Default::default() }).collect();
         h.settle();
         assert!(h.find(Role::Label, "58").is_some());
         assert!(h.find(Role::Label, "專案").is_some());
         h.click_at((224.0, 20.0));
         h.settle();
         assert!(h.app.prefs.flat);
-        h.app.model.closed.push(crate::model::Closed { id: "new".into(), what: "x".into() });
+        h.app.model.closed.push(crate::model::Closed { id: "new".into(), what: "x".into(), ..Default::default() });
         h.settle();
         assert_eq!(h.app.prefs.closed_seen.as_ref().unwrap().len(), 58, "the new one isn't seen yet");
         h.click(Role::Button, "最近關閉");
@@ -6409,9 +6681,32 @@ pub mod tests {
         assert!(seen(&h, 150) && h.app.find.jump.is_none() && h.app.materials == Some(Tab::Map));
         assert_eq!(h.app.mat.map.line(&h.app.model.maps["p"]), Some(150));
         picture(&mut h, "map_gone");
+        // Told whole when pressed; pressed again, cut.
+        let high = |h: &Harness<Window>, n: u64| h.all(Role::Label).iter().find(|e| e.name().is_some_and(|t| t.starts_with(&format!("第 {n} 件事，")))).map(|e| e.rect().h);
+        let (one, cut) = (high(&h, 150).unwrap(), high(&h, 160).unwrap());
+        assert!(one > cut * 1.5, "{one} {cut}");
+        press(&mut h, 150);
+        assert_eq!(high(&h, 150), Some(cut));
+        // Only the topic read is open; another is opened, and shut, by its name.
+        assert!(high(&h, 100).is_none() && shows(&h, "瀏覽器版"));
+        h.click(Role::Label, "瀏覽器版");
+        h.settle();
+        assert!(high(&h, 100).is_some() && high(&h, 150).is_some());
+        picture(&mut h, "map_two");
+        // Going to one of it, the topic read before stays open: what was pressed stays where it is.
+        let at = |h: &Harness<Window>| h.all(Role::Label).iter().find(|e| e.name().is_some_and(|t| t.starts_with("第 140 件事，"))).map(|e| e.rect().y);
+        let was = at(&h);
+        press(&mut h, 140);
+        assert!(was.is_some() && at(&h) == was);
+        h.click(Role::Label, "瀏覽器版");
+        h.settle();
+        assert!(high(&h, 100).is_none());
         // One that has to be fetched.
         h.app.model.maps.get_mut("p").unwrap().truncate(9);
         h.settle();
+        h.click(Role::Button, "全部展開");
+        h.settle();
+        assert!(h.find(Role::Button, "全部收起").is_some());
         press(&mut h, 20);
         let ask = sent(&h, "ws_messages").pop().unwrap();
         assert_eq!(ask["from"], 20);

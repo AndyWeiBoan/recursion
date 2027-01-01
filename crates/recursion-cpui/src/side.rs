@@ -4,7 +4,6 @@ use crate::home::{ring, DASHBOARD, KNOWLEDGE, TASKS, WELCOME};
 use crate::icons;
 use crate::look::{ago, anew, beside, dot, look, now, tool, tool_if, zone, Icon, Look};
 use crate::model::{Entry, Kind, Member, Model, Project};
-use crate::settings::Of;
 use crate::view::{new_window, Act, Window, BAR};
 use cpui::{Sizing, Ui};
 use serde_json::{json, Value};
@@ -54,21 +53,10 @@ pub fn term_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, model: &crate::model::Mod
     }
 }
 
-/// A project's settings are beside those of a chat of it.
-fn of_project(acts: &mut Vec<Act>, p: &Project, of: Of) {
-    acts.push(match p.chats.iter().find(|c| c.kind == Kind::Chat) {
-        Some(c) => Act::ChatSettings(c.panel.clone(), of),
-        None => Act::Say(tr!("這個專案還沒有聊天，先開一個才能設定").into()),
-    });
-}
-
 fn chat_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, c: &Entry, members: &[Member]) {
     let p = &c.panel;
-    ui.menu_label(tr!("加入 agent"));
-    add_agent(ui, acts, p, members);
-    ui.menu_separator();
-    if ui.menu_item(tr!("群聊設定…")).clicked() {
-        acts.push(Act::ChatSettings(p.clone(), Of::Chat));
+    if ui.menu_item(tr!("聊天設定")).clicked() {
+        acts.push(Act::ChatSettings(p.clone()));
     }
     if ui.menu_item(tr!("重新命名")).clicked() {
         acts.push(Act::Rename { panel: true, id: p.clone(), name: c.title.clone() });
@@ -102,29 +90,14 @@ fn chat_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, c: &Entry, members: &[Member]
     }
 }
 
-/// An agent more, by its kind, with its CLI's own login and model.
-fn add_agent(ui: &mut Ui<'_>, acts: &mut Vec<Act>, panel: &str, members: &[Member]) {
-    for kind in ["claude", "codex"] {
-        if ui.menu_item(if kind == "claude" { "Claude" } else { "Codex" }).icon(icons::ADD).clicked() {
-            let taken = |a: &String| members.iter().any(|m| m.alias.eq_ignore_ascii_case(a));
-            let alias = std::iter::once(kind.to_string()).chain((2..).map(|n| format!("{kind}{n}"))).find(|a| !taken(a)).unwrap_or_default();
-            // Asks before it runs a command, as one added in the app does unless told otherwise.
-            acts.push(Act::Send(json!({ "t": "ws_add_agent", "panel": panel, "kind": kind, "alias": alias, "mode": "edits" })));
-        }
-    }
-}
-
 fn project_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, p: &Project) {
     new_window(ui, acts, &p.id);
     ui.menu_separator();
+    if ui.menu_item(tr!("專案設定")).clicked() {
+        acts.push(Act::ProjectSettings(p.id.clone()));
+    }
     if ui.menu_item(tr!("重新命名")).clicked() {
         acts.push(Act::Rename { panel: false, id: p.id.clone(), name: p.name.clone() });
-    }
-    if ui.menu_item(tr!("設定…")).clicked() {
-        of_project(acts, p, Of::Project);
-    }
-    if ui.menu_item(tr!("擴充…")).clicked() {
-        of_project(acts, p, Of::Extras);
     }
     if ui.menu_item(tr!("複製絕對路徑")).clicked() {
         ui.copy_text(&p.cwd);

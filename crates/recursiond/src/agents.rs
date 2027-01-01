@@ -2460,6 +2460,52 @@ impl Hub {
         Ok(())
     }
 
+    /// What an agent just added is to have besides: it hasn't run yet, so nothing is restarted.
+    pub fn add_more(&self, panel: &str, alias: &str, effort: Option<String>, prompt: String) {
+        let effort = effort.filter(|e| !e.is_empty());
+        if effort.is_none() && prompt.trim().is_empty() {
+            return;
+        }
+        let alias = alias.trim().trim_start_matches('@').to_string();
+        let member = self.with_ws(panel, |ws| {
+            let m = ws.members.iter_mut().find(|m| m.alias.eq_ignore_ascii_case(&alias))?;
+            (m.effort, m.prompt) = (effort, prompt.trim().to_string());
+            Some(m.clone())
+        });
+        if let Some(m) = member {
+            self.emit(json!({ "t": "ws_member", "panel": panel, "member": m }));
+            self.mark_dirty(panel);
+        }
+    }
+
+    /// The agents of `from`, as new ones in a chat that has none and where nothing was said: set up
+    /// as those are, with no memory of what they did there.
+    pub fn add_like(&self, panel: &str, from: &str) {
+        let (all, master) = self.with_ws(from, |ws| (ws.members.clone(), ws.master.clone()));
+        if panel == from || !self.members_of(panel).is_empty() {
+            return;
+        }
+        for old in all.into_iter().filter(|m| m.temp_run.is_none() && m.temp_task.is_none()) {
+            let was = old.id.clone();
+            let Ok(new) = serde_json::from_value::<Member>(json!({
+                "id": mid(), "kind": old.kind, "alias": old.alias, "model": old.model, "account": old.account, "mode": old.mode, "effort": old.effort,
+                "prompt": old.prompt, "guides": old.guides, "mcp": old.mcp, "skills": old.skills, "rule_picks": old.rule_picks,
+            })) else { continue };
+            self.with_ws(panel, |ws| {
+                if master.as_ref() == Some(&was) {
+                    ws.master = Some(new.id.clone());
+                }
+                ws.members.push(new.clone());
+            });
+            self.rt(panel, |r| r.roster_version += 1);
+            self.emit(json!({ "t": "ws_member", "panel": panel, "member": new }));
+            self.system(panel, &new.id, tr!("agent.joined", alias = new.alias), false);
+        }
+        let master = self.with_ws(panel, |ws| ws.master.clone());
+        self.emit(json!({ "t": "ws_master", "panel": panel, "master": master }));
+        self.mark_dirty(panel);
+    }
+
     /// The first usage window (5 hours, the week) an account has used `limit` percent of, and how
     /// much, as last reported; a window past its reset counts as fresh.
     fn over_limit(&self, account: &str, limit: u8) -> Option<(String, u32)> {
@@ -4881,6 +4927,35 @@ mod mute_tests {
         let res = |id: &str| hub.with_ws(&panel, |ws| ws.messages.iter().find(|m| m.id == id).and_then(|m| match &m.body { Body::Tool { result, .. } => result.clone(), _ => None }));
         assert!(res(&cut.id).is_some(), "this turn's call is over");
         assert!(res(&old.id).is_none(), "an earlier turn's is not touched");
+    }
+
+    /// A new chat begins with the agents of the last one, set up as they are there and with no memory of it.
+    #[tokio::test]
+    async fn a_new_chat_has_agents_like_those_of_another() {
+        let hub = Hub::new();
+        let (from, to) = (crate::model::new_id(), crate::model::new_id());
+        for m in [
+            json!({ "id": "a", "alias": "claude", "kind": "claude", "model": "opus", "effort": "high", "mode": "ask", "prompt": "tests only", "skills": { "pdf": true }, "cli_session_id": "s", "cost_usd": 3.0, "seen": 9, "muted": true }),
+            json!({ "id": "b", "alias": "codex", "kind": "codex" }),
+            json!({ "id": "c", "alias": "helper", "kind": "claude", "temp_run": "plan" }),
+        ] {
+            let m: Member = serde_json::from_value(m).unwrap();
+            hub.with_ws(&from, |ws| ws.members.push(m));
+        }
+        hub.with_ws(&from, |ws| ws.master = Some("b".into()));
+        hub.add_like(&to, &from);
+        let all = hub.members_of(&to);
+        assert_eq!(all.iter().map(|m| m.alias.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
+        let m = &all[0];
+        assert!(m.id != "a" && m.cli_session_id.is_none() && m.cost_usd == 0.0 && m.seen == 0 && !m.muted);
+        assert_eq!((m.model.as_deref(), m.effort.as_deref(), m.prompt.as_str(), m.skills.len()), (Some("opus"), Some("high"), "tests only", 1));
+        assert_eq!(hub.with_ws(&to, |ws| ws.master.clone()).as_ref(), Some(&all[1].id));
+        // Not where there are some already.
+        hub.add_like(&to, &from);
+        assert_eq!(hub.members_of(&to).len(), 2);
+        hub.add_more(&to, "@Codex", Some("low".into()), " short ".into());
+        let m = hub.members_of(&to).remove(1);
+        assert_eq!((m.effort.as_deref(), m.prompt.as_str()), (Some("low"), "short"));
     }
 
     /// A file an agent changes by a command has its card as one it edits with its own tool.

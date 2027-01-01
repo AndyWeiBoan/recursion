@@ -3,7 +3,7 @@
 //! whoever's: they are told apart by the topic each reply ends with (agents/about.rs), which an
 //! agent keeps while the subject is the same.
 
-use crate::tasks::{asked, asks, cut, own_words, words};
+use crate::tasks::{asked, asks, cut, own_words, own_words_up_to, words};
 use crate::workspace::{Body, MemberStatus, Message, Workspace};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -182,7 +182,8 @@ pub fn map(all: &[Message]) -> Value {
     for m in all.iter().filter(|m| m.from == "you" && m.run.is_none() && m.from_thread.is_none() && matches!(m.body, Body::Text { .. })) {
         let answers = on.get(&m.seq).map_or(&[][..], |r| r);
         let names: Vec<&str> = answers.iter().map(|r| r.topic.as_str()).filter(|t| !t.is_empty()).collect();
-        let said = own_words(words(m));
+        // The map shows it whole when it is pressed; one cut says so.
+        let said = own_words_up_to(words(m), 601).map(|s| if s.chars().count() > 600 { s.chars().take(600).chain(['…']).collect() } else { s });
         let of = match topics.last() {
             Some(last) if said.is_none() && (names.is_empty() || last.is_empty() || same(last, &names)) => Some(topics.len() - 1),
             Some(_) if said.is_none() => topics.iter().rposition(|t| same(t, &names)),

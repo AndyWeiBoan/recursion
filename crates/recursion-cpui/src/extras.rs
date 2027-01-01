@@ -5,7 +5,7 @@
 use crate::icons;
 use crate::look::{dot, flick, look, tool, Look};
 use crate::model::{Piece, Server};
-use crate::settings::{hint, label, mark, row, rule, small, value};
+use crate::settings::{hint, label, rule, small};
 use crate::view::{Act, Window};
 use cpui::{Color, Ui};
 use serde_json::{json, Map, Value};
@@ -23,9 +23,9 @@ pub const KINDS: [Kind; 4] = [Kind::Skills, Kind::Mcp, Kind::Guides, Kind::Rules
 
 impl Kind {
     pub fn name(self) -> &'static str {
-        ["Skills", "MCP", tr!("指示"), tr!("規則")][self as usize]
+        ["Skills", "MCP", tr!("指示檔"), tr!("規則")][self as usize]
     }
-    fn icon(self) -> crate::look::Icon {
+    pub fn icon(self) -> crate::look::Icon {
         [icons::SKILL, icons::PLUG, icons::DOC, icons::FLAG][self as usize]
     }
     /// Its name among a chat's and an agent's settings.
@@ -124,8 +124,7 @@ impl Form {
 #[derive(Default)]
 pub struct State {
     /// The list folded out, of a chat's or an agent's.
-    pub open: Option<Kind>,
-    query: String,
+    pub query: String,
     pub reading: Option<Reading>,
     /// The app's page: which of its kinds, those ticked to be copied in, the server whose failure
     /// is shown, the one being written.
@@ -189,9 +188,9 @@ impl Window {
         }
     }
 
-    /// What the project of `panel` turned on of a kind.
-    pub fn of_project_on(&self, panel: &str, kind: Kind) -> Vec<String> {
-        let Some(p) = self.project_of(panel) else { return vec![] };
+    /// What a project turned on of a kind.
+    pub fn project_on(&self, project: &str, kind: Kind) -> Vec<String> {
+        let Some(p) = self.model.projects.iter().find(|p| p.id == project) else { return vec![] };
         match kind {
             Kind::Guides => self.model.guides.get(&p.id).map(|g| g.1.clone()).unwrap_or_default(),
             _ => p.raw[if kind == Kind::Rules { "rules" } else { kind.field() }].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_string).collect(),
@@ -199,10 +198,10 @@ impl Window {
     }
 
     /// All there are to turn on; none yet while they haven't come.
-    fn items(&self, panel: &str, kind: Kind, l: Look) -> Option<Vec<Item>> {
+    fn items(&self, project: &str, kind: Kind, l: Look) -> Option<Vec<Item>> {
         Some(match kind {
             Kind::Mcp => self.model.servers.as_ref()?.iter().map(|(n, s)| (n, status(s, l))).map(|(n, (c, note))| Item { id: n.clone(), lead: Some(c), note }).collect(),
-            Kind::Guides => self.model.guides.get(&self.project_of(panel)?.id)?.0.iter().map(|g| Item { id: g.path.clone(), lead: None, note: tr!("{} 行", g.lines) }).collect(),
+            Kind::Guides => self.model.guides.get(project)?.0.iter().map(|g| Item { id: g.path.clone(), lead: None, note: tr!("{} 行", g.lines) }).collect(),
             _ => {
                 let note = |p: &Piece| if p.paths.is_empty() { p.description.lines().next().unwrap_or_default().to_string() } else { tr!("只在 {}", p.paths.join(", ")) };
                 self.model.library.get(kind.library())?.0.iter().map(|p| Item { id: p.name.clone(), lead: None, note: note(p) }).collect()
@@ -210,37 +209,23 @@ impl Window {
         })
     }
 
-    /// A row for each kind, with how many are on, folding out its list. `own`: this layer's say,
-    /// over `base`; `from`: which layer above it is that turned one on or off.
-    pub fn extras(&mut self, ui: &mut Ui<'_>, l: Look, deep: bool, panel: &str, own: &Value, base: impl Fn(&Window, Kind) -> Vec<String>, from: impl Fn(Kind, &str) -> &'static str, save: impl Fn(Kind, Value) -> Act) {
-        for (i, kind) in KINDS.into_iter().enumerate() {
-            ui.key(kind.name(), |ui| {
-                if i > 0 {
-                    rule(ui, l);
-                }
-                let (base, own) = (base(self, kind), &own[kind.field()]);
-                let items = self.items(panel, kind, l);
-                let mut on = layered(&base, own);
-                if kind == Kind::Guides {
-                    on.retain(|p| items.iter().flatten().any(|i| i.id == *p));
-                }
-                let open = self.set.extras.open == Some(kind);
-                let n = if kind == Kind::Guides && items.is_none() { String::new() } else { tr!("開了 {} 個", on.len()) };
-                if row(ui, l, deep, mark(kind.icon(), l), kind.name(), |ui| value(ui, l, &n, open)).clicked() {
-                    self.set.extras.open = if open { None } else { Some(kind) };
-                    self.set.extras.query.clear();
-                }
-                if open {
-                    rule(ui, l);
-                    ui.column().w_fill().bg(l.lit(0.25)).children(|ui| self.list(ui, l, if deep { 68 } else { 44 }, panel, kind, items, &base, own, |id| from(kind, id), |v| save(kind, v)));
-                }
-            });
+    /// How many of those on there are; of files, those still there, once that is known.
+    pub fn count_on(&self, project: &str, kind: Kind, on: &[String]) -> Option<usize> {
+        if kind != Kind::Guides {
+            return Some(on.len());
         }
+        let there = &self.model.guides.get(project)?.0;
+        Some(on.iter().filter(|p| there.iter().any(|g| g.path == **p)).count())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn list(&mut self, ui: &mut Ui<'_>, l: Look, indent: u32, panel: &str, kind: Kind, items: Option<Vec<Item>>, base: &[String], own: &Value, from: impl Fn(&str) -> &'static str, save: impl Fn(Value) -> Act) {
-        let Some(items) = items else {
+    /// All there are of a kind, each on or off: `own` is this layer's say over `base`; `from`: which
+    /// layer above turned one on, in words (none: this is the first layer). What it says once one is pressed.
+    pub fn extra_list(&mut self, ui: &mut Ui<'_>, l: Look, project: &str, kind: Kind, base: &[String], own: &Value, from: impl Fn(&str) -> &'static str) -> Option<Value> {
+        let indent = 14;
+        let mut out = None;
+        crate::settings::card(ui, l, |ui| {
+        let Some(items) = self.items(project, kind, l) else {
             ui.row().w_fill().h(60).center().children(|ui| drop(ui.spinner()));
             return;
         };
@@ -274,42 +259,44 @@ impl Window {
                 manage = kind != Kind::Guides && word(ui, tr!("管理…"), true);
             });
             if let Some(on) = all {
-                self.acts.push(save(with(base, own, &ids, on)));
+                out = Some(with(base, own, &ids, on));
             }
-            ui.scroll().w_fill().max_h(330).children(|ui| {
-                for (i, item) in shown.iter().enumerate() {
-                    ui.key(&item.id, |ui| {
-                        if i > 0 {
-                            rule(ui, l);
+            for (i, item) in shown.iter().enumerate() {
+                ui.key(&item.id, |ui| {
+                    if i > 0 {
+                        rule(ui, l);
+                    }
+                    ui.row().w_fill().min_h(52).pl(indent).pr(14).py(7).gap(8).items_center().children(|ui| {
+                        if let Some(c) = item.lead {
+                            dot(ui, 7.0, c);
                         }
-                        ui.row().w_fill().h(42).pl(indent).pr(14).gap(8).items_center().children(|ui| {
-                            if let Some(c) = item.lead {
-                                dot(ui, 7.0, c);
-                            }
-                            ui.row().max_w(150).children(|ui| drop(ui.text(&item.id).text_size(13.5).truncate()));
-                            if own[item.id.as_str()].is_boolean() {
-                                ui.text(tr!("自己設定")).text_size(12).text_color(l.fg2);
-                                if word(ui, tr!("還原"), true) {
-                                    self.acts.push(save(with(base, own, std::slice::from_ref(&item.id), base.contains(&item.id))));
-                                }
-                            } else {
-                                ui.text(from(&item.id)).text_size(12).text_color(l.dim2);
-                            }
-                            ui.row().w_fill().children(|ui| drop(ui.text(&item.note).text_size(12).text_color(l.dim).truncate()));
-                            if kind != Kind::Mcp && tool(ui, icons::PREVIEW.at(15.0), &tr!("預覽 {}", item.id), false).clicked() {
-                                self.read(panel, kind, &item.id);
-                            }
-                            let now = on(&item.id);
-                            if flick(ui, now, &item.id) {
-                                self.acts.push(save(with(base, own, std::slice::from_ref(&item.id), !now)));
+                        let now = on(&item.id);
+                        let says = own[item.id.as_str()].is_boolean();
+                        ui.column().w_fill().gap(1).children(|ui| {
+                            ui.text(&item.id).text_size(13.5).truncate();
+                            let layer = from(&item.id);
+                            let was = base.contains(&item.id);
+                            let whence = if layer.is_empty() { "" } else if says { if was { tr!("這裡改過，原本是開的") } else { tr!("這裡改過，原本沒開") } } else if was { layer } else { "" };
+                            let note: Vec<&str> = [whence, item.note.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+                            if !note.is_empty() {
+                                ui.text(note.join(" · ")).text_size(12).text_color(if says && !layer.is_empty() { l.fg2 } else { l.dim }).truncate();
                             }
                         });
+                        if says && !from(&item.id).is_empty() && word(ui, tr!("還原"), true) {
+                            out = Some(with(base, own, std::slice::from_ref(&item.id), base.contains(&item.id)));
+                        }
+                        if kind != Kind::Mcp && tool(ui, icons::PREVIEW.at(15.0), &tr!("預覽 {}", item.id), false).clicked() {
+                            self.read(project, kind, &item.id);
+                        }
+                        if flick(ui, now, &item.id) {
+                            out = Some(with(base, own, std::slice::from_ref(&item.id), !now));
+                        }
                     });
-                }
-                if shown.is_empty() {
-                    ui.row().w_fill().h(42).center().children(|ui| drop(ui.text(tr!("沒有符合的")).text_size(12.5).text_color(l.dim)));
-                }
-            });
+                });
+            }
+            if shown.is_empty() {
+                ui.row().w_fill().h(42).center().children(|ui| drop(ui.text(tr!("沒有符合的")).text_size(12.5).text_color(l.dim)));
+            }
             rule(ui, l);
             ui.row().w_fill().pl(indent).pr(14).py(9).children(|ui| {
                 hint(ui, l, match kind {
@@ -323,13 +310,15 @@ impl Window {
             self.set.extras.tab = Some(kind);
             self.acts.push(Act::Settings(crate::settings::Page::Extras));
         }
+        });
+        out
     }
 
-    fn read(&mut self, panel: &str, kind: Kind, id: &str) {
-        let key = match (kind, self.project_of(panel).map(|p| p.id.clone())) {
-            (Kind::Guides, Some(s)) => {
-                self.acts.push(Act::Quiet(json!({ "t": "guide_read", "session": s, "path": id })));
-                format!("{s}/{id}")
+    fn read(&mut self, project: &str, kind: Kind, id: &str) {
+        let key = match kind {
+            Kind::Guides => {
+                self.acts.push(Act::Quiet(json!({ "t": "guide_read", "session": project, "path": id })));
+                format!("{project}/{id}")
             }
             _ => {
                 self.acts.push(Act::Quiet(json!({ "t": "library_read", "kind": kind.library(), "name": id, "path": null })));

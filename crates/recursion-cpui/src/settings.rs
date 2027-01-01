@@ -3,7 +3,7 @@
 
 use crate::extras::{layered, Kind};
 use crate::icons;
-use crate::look::{ago, avatar, chosen, dot, flick, look, palette, tool, Icon, Look};
+use crate::look::{ago, chosen, dot, flick, look, palette, tool, Icon, Look};
 use crate::model::{Member, Project, Spell};
 use crate::themes::{Palette, FAMILIES, THEMES};
 use crate::view::{Act, Window};
@@ -39,15 +39,6 @@ fn pages() -> [(Page, &'static str, Icon); 9] {
 ]
 }
 
-/// Which of a chat's settings.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Of {
-    Chat,
-    Agents,
-    Project,
-    Extras,
-}
-
 /// A text being changed, sent once it is left.
 #[derive(Debug, Default)]
 struct Field {
@@ -66,7 +57,7 @@ pub struct Fields(HashMap<String, Field>);
 impl Fields {
     /// The field `key`, whose text is `now` as the daemon has it. `send`: what saves a new one;
     /// nothing when it can't be that, and the old one comes back.
-    fn show(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, key: &str, now: &str, send: impl Fn(&str) -> Option<Value>, input: impl FnOnce(&mut Ui<'_>, &mut String) -> Response) {
+    pub fn show(&mut self, ui: &mut Ui<'_>, acts: &mut Vec<Act>, key: &str, now: &str, send: impl Fn(&str) -> Option<Value>, input: impl FnOnce(&mut Ui<'_>, &mut String) -> Response) {
         let f = self.0.entry(key.into()).or_insert_with(|| Field { text: now.into(), ..Field::default() });
         if f.sent.as_deref().is_some_and(|s| s == now.trim()) {
             f.sent = None;
@@ -120,14 +111,9 @@ struct Writing {
 #[derive(Default)]
 pub struct State {
     page: Page,
-    /// The chat whose settings are in place of its messages.
-    pub chat: Option<(String, Of)>,
-    /// The agent whose settings are folded out.
-    pub member: Option<String>,
-    /// Asked whether it is to leave.
-    leaving: bool,
-    /// One more being added.
-    pub join: Option<crate::join::Join>,
+    /// The project whose settings are in place of the chats; of these, what it may use of a kind.
+    pub project: Option<String>,
+    extra: Option<Kind>,
     pub extras: crate::extras::State,
     pub fields: Fields,
     spell: Option<Writing>,
@@ -277,13 +263,14 @@ pub fn rule(ui: &mut Ui<'_>, l: Look) {
     ui.column().w_fill().h(1).bg(l.line).children(|_| {});
 }
 
-fn card(ui: &mut Ui<'_>, l: Look, f: impl FnOnce(&mut Ui<'_>)) {
-    ui.column().w_fill().rounded(12).border(1, l.line_strong.alpha(l.line_strong.a * 0.6)).max_h(10_000).overflow_hidden().children(f);
+pub fn card(ui: &mut Ui<'_>, l: Look, f: impl FnOnce(&mut Ui<'_>)) {
+    let bg = if ui.theme().is_dark() { l.lit(0.22) } else { ui.theme().background };
+    ui.column().w_fill().bg(bg).rounded(12).border(1, l.line_strong.alpha(l.line_strong.a * 0.6)).max_h(10_000).overflow_hidden().children(f);
 }
 
 /// A name, at the right of its row.
-fn name_input(hint: &'static str) -> impl FnOnce(&mut Ui<'_>, &mut String) -> Response {
-    move |ui, text| ui.row().w(200).children(|ui| ui.text_input(text).placeholder(hint).small().w_fill().response())
+pub fn name_input(hint: &'static str) -> impl FnOnce(&mut Ui<'_>, &mut String) -> Response {
+    move |ui, text| ui.row().w(180).children(|ui| ui.text_input(text).placeholder(hint).small().w_fill().response())
 }
 
 /// A theme in small, as in the app: the sidebar, a message, a button in its accent, a terminal.
@@ -326,17 +313,87 @@ pub fn agent(panel: &str, m: &Member, patch: Value) -> Value {
     for (k, v) in patch.as_object().into_iter().flatten() {
         all[k] = v.clone();
     }
+    all["own"] = json!(patch.as_object().into_iter().flatten().map(|(k, _)| k).collect::<Vec<_>>());
     all
 }
 
 /// What saves a chat's settings, in the same way.
-fn chat(panel: &str, now: &Value, title: &str, patch: Value) -> Value {
+pub fn chat(panel: &str, now: &Value, title: &str, patch: Value) -> Value {
     let mut all = if now.is_object() { now.clone() } else { json!({ "rules": "" }) };
     all["name"] = json!(title);
     for (k, v) in patch.as_object().into_iter().flatten() {
         all[k] = v.clone();
     }
-    json!({ "t": "ws_settings", "panel": panel, "settings": all })
+    let mut own: Vec<&str> = patch.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
+    if now["name"] != title {
+        own.push("name");
+    }
+    json!({ "t": "ws_settings", "panel": panel, "settings": all, "own": own })
+}
+
+/// What was changed in a chat's settings (no agent) or an agent's, till the daemon says so or has had time to.
+pub type Saving = std::collections::HashMap<(String, String), (crate::sys::time::Instant, serde_json::Map<String, Value>)>;
+const SAVED: crate::sys::time::Duration = crate::sys::time::Duration::from_secs(5);
+
+/// Settings are sent whole: what is changed now (`own`) goes over what was changed just before, and
+/// that over what the daemon said last, or the second change would take the first one back.
+pub fn settled(model: &crate::model::Model, saving: &mut Saving, mut v: Value) -> Value {
+    let Some(own) = v.as_object_mut().and_then(|o| o.remove("own")) else { return v };
+    let Some(chat) = v["panel"].as_str().and_then(|p| model.chats.get(crate::cards::real(p))) else { return v };
+    let of_chat = v["t"] == "ws_settings";
+    // A card of the chat's, in Parallel, sets the same agents.
+    let panel = crate::cards::real(v["panel"].as_str().unwrap_or_default());
+    let (now, key) = if of_chat {
+        (chat.settings.clone(), (panel.to_string(), String::new()))
+    } else {
+        let Some(m) = chat.members.iter().find(|m| v["member"] == m.id) else { return v };
+        (agent("", m, json!({})), (panel.to_string(), m.id.clone()))
+    };
+    saving.retain(|_, s| s.0.elapsed() < SAVED);
+    let (at, kept) = saving.entry(key).or_insert_with(|| (crate::sys::time::Instant::now(), Default::default()));
+    *at = crate::sys::time::Instant::now();
+    let all = if of_chat { &mut v["settings"] } else { &mut v };
+    let own: Vec<&str> = own.as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
+    for (k, was) in now.as_object().into_iter().flatten().filter(|(k, _)| !["t", "panel", "member", "own", "name"].contains(&k.as_str())) {
+        if !own.contains(&k.as_str()) {
+            all[k] = was.clone();
+        }
+    }
+    for (k, was) in kept.iter() {
+        if !own.contains(&k.as_str()) {
+            all[k] = was.clone();
+        } else if let (Some(new), Some(was)) = (all[k].as_object().cloned(), was.as_object()) {
+            // Of things turned on and off, only the one that was touched.
+            let (base, mut both) = (&now[k], was.clone());
+            for (id, on) in &new {
+                if base.get(id) != Some(on) {
+                    both.insert(id.clone(), on.clone());
+                }
+            }
+            for id in base.as_object().into_iter().flatten().map(|(id, _)| id).filter(|id| !new.contains_key(*id)) {
+                both.remove(id);
+            }
+            all[k] = Value::Object(both);
+        }
+    }
+    for k in own {
+        kept.insert(k.into(), all[k].clone());
+    }
+    v
+}
+
+/// What the daemon says is as it was set needs no keeping: what is changed elsewhere after it counts.
+pub fn known(model: &crate::model::Model, saving: &mut Saving) {
+    saving.retain(|(panel, agent_id), (_, kept)| {
+        let Some(chat) = model.chats.get(panel) else { return false };
+        let now = match chat.members.iter().find(|m| m.id == *agent_id) {
+            Some(m) => agent("", m, json!({})),
+            None if agent_id.is_empty() => chat.settings.clone(),
+            None => return false,
+        };
+        kept.retain(|k, v| now[k.as_str()] != *v);
+        !kept.is_empty()
+    });
 }
 
 fn project(p: &Project, prompt: &str) -> Value {
@@ -360,18 +417,11 @@ impl Window {
         self.set.page = pages().iter().find(|p| p.1 == name).unwrap().0;
     }
 
-    pub fn open_chat_settings(&mut self, panel: &str, of: Of) {
-        self.open(panel);
-        self.set.chat = Some((panel.into(), of));
-        self.set.member = None;
-        self.set.join = None;
-        self.set.extras.open = None;
-        let session = self.project_of(panel).map(|p| p.id.clone());
-        self.ask_extras(session.as_deref());
-        self.send(json!({ "t": "accounts_list" }));
-        for kind in ["claude", "codex"] {
-            self.send(json!({ "t": "models_list", "kind": kind }));
-        }
+    /// A project's settings, where the chats are.
+    pub fn open_project(&mut self, id: String) {
+        self.ask_extras(Some(&id));
+        self.set.project = Some(id);
+        self.set.extra = None;
     }
 
     /// The app's settings, over everything.
@@ -811,100 +861,15 @@ impl Window {
         });
     }
 
-    /// A chat's own settings, where its messages were.
-    pub fn chat_settings(&mut self, ui: &mut Ui<'_>, panel: &str, of: Of) {
-        let l = look(ui);
-        ui.key((panel, of as u8), |ui| {
-            ui.scroll().fill().px(16).pt(48).pb(40).gap(14).items_center().children(|ui| {
-                ui.row().gap(2).children(|ui| {
-                    for (o, name) in [(Of::Chat, tr!("這個聊天")), (Of::Agents, "Agents"), (Of::Project, tr!("one§專案")), (Of::Extras, tr!("擴充"))] {
-                        ui.key(name, |ui| {
-                            let on = o == of;
-                            let ink = if on { ui.theme().foreground } else { l.dim };
-                            let (_, r) = ui.row().h(30).px(12).items_center().rounded(8).when(on, |r| r.bg(l.lit(0.6))).hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| drop(ui.text(name).text_size(13.5).text_color(ink)));
-                            if r.clicked() {
-                                self.set.chat = Some((panel.into(), o));
-                                self.set.extras.open = None;
-                            }
-                        });
-                    }
-                });
-                ui.column().w_fill().max_w(460).gap(14).children(|ui| match of {
-                    Of::Chat => self.of_chat(ui, panel, l),
-                    Of::Agents => self.of_agents(ui, panel, l),
-                    Of::Project => self.of_project(ui, panel, l),
-                    Of::Extras => self.of_extras(ui, panel, l),
-                });
-            });
-        });
-    }
-
     /// Words of a few lines under their name, in a card.
     #[allow(clippy::too_many_arguments)]
-    fn rules(&mut self, ui: &mut Ui<'_>, l: Look, deep: bool, key: &str, name: &str, hint: &str, now: &str, send: impl Fn(&str) -> Option<Value>) {
-        ui.column().w_fill().pl(if deep { 38 } else { 14 }).pr(14).py(12).gap(8).children(|ui| {
+    pub fn rules(&mut self, ui: &mut Ui<'_>, l: Look, key: &str, name: &str, hint: &str, now: &str, send: impl Fn(&str) -> Option<Value>) {
+        ui.column().w_fill().px(14).py(12).gap(8).children(|ui| {
             ui.row().gap(10).items_center().children(|ui| {
                 ui.row().w(20).center().children(mark(icons::NOTE, l));
                 ui.text(name).text_size(14);
             });
-            self.set.fields.show(ui, &mut self.acts, key, now, send, |ui, text| ui.row().w_fill().pl(30).children(|ui| ui.text_input(text).placeholder(hint).multiline(4).max_rows(16).w_fill().unframed().response()));
-        });
-    }
-
-    fn of_chat(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
-        let now = self.model.chats[panel].settings.clone();
-        let title = self.title_of(panel).to_string();
-        card(ui, l, |ui| {
-            row(ui, l, false, mark(icons::CHAT, l), tr!("名字"), |ui| {
-                let send = |v: &str| (!v.is_empty()).then(|| chat(panel, &now, v, json!({})));
-                self.set.fields.show(ui, &mut self.acts, &format!("{panel}/name"), &title, send, name_input(tr!("群聊")));
-            });
-            rule(ui, l);
-            let limit = now["usage_limit"].as_u64();
-            let r = row(ui, l, false, mark(icons::USAGE, l), tr!("用量上限"), |ui| value(ui, l, &limit.map_or(tr!("不設上限").into(), |n| format!("{n}%")), false));
-            let of = [("", tr!("不設上限"), ""), ("50", "50%", ""), ("70", "70%", ""), ("80", "80%", ""), ("90", "90%", "")];
-            if let Some(v) = choose(ui, &r, &limit.map_or(String::new(), |n| n.to_string()), of) {
-                self.acts.push(Act::Send(chat(panel, &now, &title, json!({ "usage_limit": v.parse::<u64>().ok() }))));
-            }
-            rule(ui, l);
-            let rules = now["rules"].as_str().unwrap_or_default().to_string();
-            self.rules(ui, l, false, &format!("{panel}/rules"), tr!("群聊規則"), tr!("例如：一律用繁體中文回答；回答簡短；改程式之前先問我"), &rules, |v| Some(chat(panel, &now, &title, json!({ "rules": v }))));
-        });
-    }
-
-    fn of_agents(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
-        let members = self.model.chats[panel].members.clone();
-        card(ui, l, |ui| {
-            for m in &members {
-                ui.key(&m.id, |ui| {
-                    let open = self.set.member.as_ref() == Some(&m.id);
-                    let model = self.model_name(m);
-                    let r = row(ui, l, false, |ui| avatar(ui, &m.kind, 20), &format!("@{}", m.alias), |ui| value(ui, l, &format!("{model}{}", if m.muted { tr!(" · 靜音") } else { "" }), open));
-                    if r.clicked() {
-                        self.set.member = if open { None } else { Some(m.id.clone()) };
-                        self.set.join = None;
-                        self.set.leaving = false;
-                        self.set.extras.open = None;
-                    }
-                    rule(ui, l);
-                    if open {
-                        self.of_agent(ui, panel, m, l);
-                        rule(ui, l);
-                    }
-                });
-            }
-            let open = self.set.join.is_some();
-            if row(ui, l, false, mark(icons::ADD, l), tr!("加入 agent"), |ui| value(ui, l, "", open)).clicked() {
-                self.set.member = None;
-                self.set.join = None;
-                if !open {
-                    self.begin_join(panel);
-                }
-            }
-            if self.set.join.is_some() {
-                rule(ui, l);
-                ui.key("join", |ui| self.join(ui, l, panel));
-            }
+            self.set.fields.show(ui, &mut self.acts, key, now, send, |ui, text| ui.row().w_fill().children(|ui| ui.text_input(text).placeholder(hint).multiline(3).max_rows(16).w_fill().response()));
         });
     }
 
@@ -917,92 +882,53 @@ impl Window {
         }
     }
 
-    fn of_agent(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, l: Look) {
-        let save = |patch: Value| Act::Send(agent(panel, m, patch));
-        row(ui, l, true, mark(icons::USER, l), tr!("別名"), |ui| {
-            let send = |v: &str| Some(v.trim_start_matches('@')).filter(|v| !v.is_empty()).map(|v| agent(panel, m, json!({ "alias": v })));
-            self.set.fields.show(ui, &mut self.acts, &format!("{}/alias", m.id), &m.alias, send, name_input(""));
-        });
-        rule(ui, l);
-        let offers = self.model.offers.get(&m.kind).cloned().unwrap_or_default();
-        let r = row(ui, l, true, mark(icons::SKILL, l), tr!("模型"), |ui| value(ui, l, &self.model_name(m), true));
-        // Asked for again when it opens: a model may have come out since.
-        if r.clicked() {
-            self.acts.push(Act::Send(json!({ "t": "models_list", "kind": m.kind })));
-        }
-        if let Some(v) = choose(ui, &r, &m.model, offers.iter().map(|o| (o.value.as_str(), o.label.as_str(), o.description.as_str()))) {
-            let keeps = offers.iter().any(|o| o.value == v && o.efforts.contains(&m.effort));
-            let mut patch = json!({ "model": if v.is_empty() { Value::Null } else { json!(v) } });
-            if !keeps {
-                patch["effort"] = Value::Null;
-            }
-            self.acts.push(save(patch));
-        }
-        if let Some(o) = offers.iter().find(|o| o.value == m.model && !o.efforts.is_empty()) {
-            rule(ui, l);
-            let own = [&m.effort, &m.running_effort, &o.default_effort].into_iter().find(|e| !e.is_empty()).cloned().unwrap_or_default();
-            let r = row(ui, l, true, mark(icons::CLOCK, l), tr!("思考程度"), |ui| value(ui, l, if own.is_empty() { tr!("預設") } else { &own }, true));
-            let of = std::iter::once(("", tr!("預設"), "")).chain(o.efforts.iter().map(|e| (e.as_str(), e.as_str(), "")));
-            if let Some(v) = choose(ui, &r, &m.effort, of) {
-                self.acts.push(save(json!({ "effort": if v.is_empty() { Value::Null } else { json!(v) } })));
-            }
-        }
-        rule(ui, l);
-        let all = modes();
-        let mode = all.iter().find(|x| x.0 == m.mode).unwrap_or(&all[1]);
-        let r = row(ui, l, true, mark(mode_icon(mode.0), l), tr!("權限"), |ui| {
-            if mode.0 == "auto" {
-                ui.icon(icons::WARN).size(13).text_color(l.warn);
-            }
-            value(ui, l, mode.1, true);
-        });
-        if let Some(v) = choose(ui, &r, mode.0, modes()) {
-            self.acts.push(save(json!({ "mode": v })));
-        }
-        rule(ui, l);
-        row(ui, l, true, mark(if m.muted { icons::MUTED } else { icons::UNMUTED }, l), tr!("靜音"), |ui| {
-            if flick(ui, m.muted, tr!("靜音")) {
-                self.acts.push(Act::Send(json!({ "t": "ws_mute", "panel": panel, "member": m.id, "on": !m.muted })));
-            }
-        });
-        rule(ui, l);
-        let own = json!({ "skills": m.skills, "mcp": m.mcp, "guides": m.guides, "rule_picks": m.rule_picks });
-        let above = self.model.chats[panel].settings.clone();
-        let base = |w: &Window, k: Kind| layered(&w.of_project_on(panel, k), &above[k.field()]);
-        self.extras(ui, l, true, panel, &own, base, |k, id| if above[k.field()][id].is_boolean() { tr!("群聊") } else { tr!("one§專案") }, |k, own| save(json!({ k.field(): own })));
-        rule(ui, l);
-        self.rules(ui, l, true, &format!("{}/prompt", m.id), tr!("Agent 規則"), tr!("只給它的規則，例如：你負責寫測試，不改正式程式碼"), &m.prompt, |v| Some(agent(panel, m, json!({ "prompt": v }))));
-        rule(ui, l);
-        let leaving = self.set.leaving;
-        if row(ui, l, true, mark(icons::CLOSE, l), &tr!("移除 @{}", m.alias), |ui| value(ui, l, "", leaving)).clicked() {
-            self.set.leaving = !leaving;
-        }
-        if leaving {
-            ui.row().w_fill().pl(68).pr(14).pb(10).gap(8).items_center().children(|ui| {
-                hint(ui, l, &tr!("要把 @{} 移出這個群聊嗎？它說過的話會留著，正在做的事會停下。", m.alias));
-                if ui.button(tr!("取消")).ghost().small().clicked() {
-                    self.set.leaving = false;
-                }
-                if ui.button(tr!("移除")).danger().small().clicked() {
-                    self.set.leaving = false;
-                    self.set.member = None;
-                    self.acts.push(Act::Send(json!({ "t": "ws_remove_agent", "panel": panel, "member": m.id })));
+    pub fn project_page(&mut self, ui: &mut Ui<'_>, id: &str) {
+        let l = look(ui);
+        let Some(p) = self.model.projects.iter().find(|p| p.id == id).cloned() else {
+            self.set.project = None;
+            return;
+        };
+        let extra = self.set.extra;
+        let title = extra.map_or(tr!("專案設定"), |k| k.name());
+        ui.column().fill().items_center().children(|ui| {
+            ui.column().w_fill().max_w(600).children(|ui| {
+                let (back, shut) = crate::gear::head(ui, l, title, &p.name, true);
+                if shut || back && extra.is_none() {
+                    self.set.project = None;
+                } else if back {
+                    self.set.extra = None;
                 }
             });
-        }
-    }
-
-    /// What its agents may use, on top of the project's.
-    fn of_extras(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
-        let now = self.model.chats[panel].settings.clone();
-        let title = self.title_of(panel).to_string();
-        card(ui, l, |ui| {
-            self.extras(ui, l, false, panel, &now, |w, k| w.of_project_on(panel, k), |_, _| tr!("one§專案"), |k, own| Act::Send(chat(panel, &now, &title, json!({ k.field(): own }))));
+            ui.key((id, title), |ui| ui.scroll().fill().px(16).pb(40).items_center().children(|ui| ui.column().w_fill().max_w(568).gap(8).children(|ui| match extra {
+                Some(k) => self.project_extra(ui, &p, k, l),
+                None => self.of_project(ui, &p, l),
+            })));
         });
     }
 
-    fn of_project(&mut self, ui: &mut Ui<'_>, panel: &str, l: Look) {
-        let Some(p) = self.project_of(panel).cloned() else { return };
+    fn project_extra(&mut self, ui: &mut Ui<'_>, p: &Project, k: Kind, l: Look) {
+        let own: Value = self.project_on(&p.id, k).into_iter().map(|id| (id, json!(true))).collect::<serde_json::Map<_, _>>().into();
+        let to = self.extra_list(ui, l, &p.id, k, &[], &own, |_| "");
+        if let Some(v) = to {
+            let on = layered(&[], &v);
+            let mut m = project(p, p.raw["prompt"].as_str().unwrap_or_default());
+            m[if k == Kind::Rules { "rules" } else { k.field() }] = json!(on);
+            self.acts.push(Act::Send(m));
+            if k == Kind::Guides {
+                // What is ticked comes with the list.
+                if let Some(g) = self.model.guides.get_mut(&p.id) {
+                    g.1 = on;
+                }
+            }
+        }
+        hint(ui, l, tr!("專案裡每個聊天都會跟著改，自己改過的除外。"));
+    }
+
+    fn of_project(&mut self, ui: &mut Ui<'_>, p: &Project, l: Look) {
+        use crate::gear::part;
+        let n = p.chats.iter().filter(|c| c.kind == crate::model::Kind::Chat).count();
+        hint(ui, l, &if n > 0 { tr!("這裡的改動，專案裡的 {n} 個聊天都會跟著變。") } else { tr!("這個專案還沒有聊天。先設定好，之後開的聊天都會照這裡。").into() });
+        part(ui, l, tr!("基本"), |_| {});
         card(ui, l, |ui| {
             row(ui, l, false, mark(icons::FOLDER, l), tr!("名稱"), |ui| {
                 let send = |v: &str| (!v.is_empty()).then(|| json!({ "t": "session_rename", "session": p.id, "name": v }));
@@ -1011,17 +937,34 @@ impl Window {
             rule(ui, l);
             let home = std::env::home_dir().unwrap_or_default();
             let short = std::path::Path::new(&p.cwd).strip_prefix(&home).map_or(p.cwd.clone(), |rest| format!("~/{}", rest.display()));
-            let r = row(ui, l, false, mark(icons::COPY, l), tr!("資料夾"), |ui| ui.row().max_w(280).children(|ui| drop(ui.text(&short).text_size(13.5).text_color(l.dim).truncate())));
+            let r = row(ui, l, false, mark(icons::COPY, l), tr!("資料夾"), |ui| ui.row().max_w(360).children(|ui| drop(ui.text(&short).text_size(13.5).text_color(l.dim).truncate())));
             if r.clicked() {
                 ui.copy_text(&p.cwd);
                 self.acts.push(Act::Say(tr!("已複製路徑").into()));
             }
             rule(ui, l);
             let prompt = p.raw["prompt"].as_str().unwrap_or_default().to_string();
-            self.rules(ui, l, false, &format!("{}/prompt", p.id), tr!("專案 prompt"), tr!("例如：這是 Rust 專案，測試用 cargo test；回答用中文；改動前先說明計畫。"), &prompt, |v| Some(project(&p, v)));
+            self.rules(ui, l, &format!("{}/prompt", p.id), tr!("專案指示"), tr!("例如：這是 Rust 專案，測試用 cargo test；回答用中文；改動前先說明計畫。"), &prompt, |v| Some(project(p, v)));
+        });
+        ui.column().h(6).children(|_| {});
+        part(ui, l, tr!("每個聊天都能用的"), |_| {});
+        card(ui, l, |ui| {
+            for (i, k) in crate::extras::KINDS.into_iter().enumerate() {
+                ui.key(k.name(), |ui| {
+                    if i > 0 {
+                        rule(ui, l);
+                    }
+                    let n = self.count_on(&p.id, k, &self.project_on(&p.id, k)).map_or(String::new(), |n| tr!("開了 {} 個", n));
+                    if row(ui, l, false, mark(k.icon(), l), k.name(), |ui| value(ui, l, &n, false)).clicked() {
+                        self.set.extra = Some(k);
+                        self.set.extras.query.clear();
+                    }
+                });
+            }
         });
         if !p.home {
-            self.swarm(ui, &p, l);
+            ui.column().h(6).children(|_| {});
+            self.swarm(ui, p, l);
         }
     }
 
@@ -1039,7 +982,7 @@ impl Window {
             Act::Send(json!({ "t": "project_limits_set", "session": p.id, "limits": all }))
         };
         ui.column().w_fill().gap(8).children(|ui| {
-            ui.text("Swarm").text_size(13).text_color(l.dim);
+            crate::gear::part(ui, l, "Swarm", |_| {});
             card(ui, l, |ui| {
                 let like = ("", tr!("跟帶頭的一樣"), tr!("worker 能做的事跟帶頭的 agent 一樣"));
                 let own = now["worker_mode"].as_str().unwrap_or_default();

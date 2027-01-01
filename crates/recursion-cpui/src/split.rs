@@ -347,7 +347,7 @@ mod tests {
         w.follow();
         w.got(talk("p", "在左邊的回答"));
         w.got(talk("q", "在右邊的回答"));
-        let mut h = Harness::with(Setup::new().size(1200, 760).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), w);
+        let mut h = Harness::with(Setup::new().size(1272, 760).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), w);
         h.settle();
         h
     }
@@ -469,7 +469,7 @@ mod tests {
             h.settle();
             let edge = h.find(Role::Splitter, "左右的分隔線").unwrap().rect().x;
             let first = |role, n: &str| h.all(role).into_iter().filter(|e| e.name() == Some(n)).map(|e| e.rect().right()).fold(f32::MAX, f32::min);
-            let (bubble, tool) = (first(Role::Label, "看一下這段"), first(Role::Button, "地圖：說過的事，點了回到那裡"));
+            let (bubble, tool) = (first(Role::Label, "看一下這段"), first(Role::Button, "聊天設定（Ctrl+Shift+,）"));
             assert!(bubble < edge && tool < edge && edge - tool < 20.0, "{part}: {bubble} {tool} {edge}");
         }
     }

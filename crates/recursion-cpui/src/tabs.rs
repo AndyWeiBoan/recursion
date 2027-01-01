@@ -158,12 +158,11 @@ impl Window {
             let panel = self.base(&part.leaf).to_string();
             let chat = self.is_chat(&panel);
             let looked = if panel == part.leaf { self.shown_at(&panel) } else { part.leaf.clone() };
-            let set = self.set.chat.as_ref().is_some_and(|(of, _)| *of == panel) && looked == panel;
-            all -= 72.0 + if lead { 36.0 } else { 0.0 } + if chat { 72.0 } else { 0.0 } + if lead && self.away.is_some() { 76.0 } else { 0.0 };
+            all -= 72.0 + if lead { 36.0 } else { 0.0 } + if chat { 108.0 } else { 0.0 } + if lead && self.away.is_some() { 76.0 } else { 0.0 };
             if chat && self.model.books.making.contains_key(&panel) {
                 all -= (all * 0.4).min(260.0);
             }
-            self.tabs_of(ui, part, &panel, &looked, set, all.max(60.0));
+            self.tabs_of(ui, part, &panel, &looked, all.max(60.0));
             if lead {
                 let plus = tool(ui, icons::ADD.thick(18.0), tr!("新 window"), false);
                 if let Some(p) = self.project_of(&panel).map(|p| p.id.clone()) {
@@ -180,8 +179,8 @@ impl Window {
             self.split_tools(ui, &panel, 17.0);
             if chat {
                 let there = self.drawer(&panel).filter(|_| looked == panel);
-                let map = there == Some(Tab::Map);
-                for (icon, name, tab, open) in [(icons::OUTPUTS, tr!("素材：討論串、文件、任務、投票"), Tab::All, there.is_some() && !map), (icons::MAP, tr!("地圖：說過的事，點了回到那裡"), Tab::Map, map)] {
+                let (map, set) = (there == Some(Tab::Map), there == Some(Tab::Set));
+                for (icon, name, tab, open) in [(icons::OUTPUTS, tr!("素材：討論串、文件、任務、投票"), Tab::All, there.is_some() && !map && !set), (icons::MAP, tr!("地圖：說過的事，點了回到那裡"), Tab::Map, map), (icons::SETTINGS, tr!("聊天設定（Ctrl+Shift+,）"), Tab::Set, set)] {
                     if tool(ui, icon.bold(17.0), name, open).clicked() {
                         if looked != panel || self.open.as_deref() != Some(&panel) {
                             self.acts.push(Act::Open(panel.clone()));
@@ -213,7 +212,7 @@ impl Window {
         }
     }
 
-    fn tabs_of(&mut self, ui: &mut Ui<'_>, part: &Part, panel: &str, looked: &str, set: bool, all: f32) {
+    fn tabs_of(&mut self, ui: &mut Ui<'_>, part: &Part, panel: &str, looked: &str, all: f32) {
         let head = self.head(panel).to_string();
         // Over one that doesn't lead its window, its own.
         let tabs = if part.lead { self.near(&head) } else { vec![] };
@@ -222,7 +221,7 @@ impl Window {
         let subs = self.subs(panel);
         let folded = self.prefs.subs_folded.iter().any(|p| p == panel);
         let asked: Vec<f32> = before.iter().chain(&after).map(|t| asks(self.title_of(t)) + 17.0 * self.subs(t).len().min(3) as f32).chain([asks(self.title_of(panel))]).collect();
-        let room = share(all, &asked, subs.len() + usize::from(set), folded, set || looked != panel);
+        let room = share(all, &asked, subs.len(), folded, looked != panel);
         let mut out = Vec::new();
         while before.len() + after.len() > room.others {
             // The farthest first.
@@ -232,7 +231,7 @@ impl Window {
             for t in &before {
                 self.tab(ui, t, None, &room);
             }
-            self.group(ui, part, panel, looked, set, &subs, folded, &room);
+            self.group(ui, part, panel, looked, &subs, folded, &room);
             for t in &after {
                 self.tab(ui, t, None, &room);
             }
@@ -253,29 +252,20 @@ impl Window {
 
     /// The tab of what is on screen, and in the same frame its sub-windows, a size smaller.
     #[allow(clippy::too_many_arguments)]
-    fn group(&mut self, ui: &mut Ui<'_>, part: &Part, panel: &str, looked: &str, set: bool, subs: &[Entry], folded: bool, room: &Room) {
+    fn group(&mut self, ui: &mut Ui<'_>, part: &Part, panel: &str, looked: &str, subs: &[Entry], folded: bool, room: &Room) {
         let l = look(ui);
-        if subs.is_empty() && !set {
+        if subs.is_empty() {
             return self.tab(ui, panel, Some((part, true)), room);
         }
         let ground = ui.theme().foreground.alpha(0.07);
         ui.row().h(35).pl(3).gap(4).items_center().rounded(10).border(1, l.line).children(|ui| {
-            self.tab(ui, panel, Some((part, looked == panel && !set)), room);
+            self.tab(ui, panel, Some((part, looked == panel)), room);
             // On a ground of their own, which a window's tab is never on.
             ui.row().h(33).px(3).gap(2).items_center().rounded(9).bg(ground).children(|ui| {
             let wide = |on: bool| if on { room.sub.max(SUB_LEAST) } else { room.sub };
-            if set {
-                let (r, close) = sub_tab(ui, icons::SETTINGS, tr!("設定"), tr!("關閉設定，回到聊天"), true, wide(true));
-                if wide(true) <= SUB_ICON {
-                    ui.tooltip(&r, tr!("設定"));
-                }
-                if close {
-                    self.set.chat = None;
-                }
-            }
-            for c in subs.iter().filter(|c| !folded || !set && looked == c.panel) {
+            for c in subs.iter().filter(|c| !folded || looked == c.panel) {
                 ui.key(&c.panel, |ui| {
-                    let on = !set && looked == c.panel;
+                    let on = looked == c.panel;
                     let (r, close) = sub_tab(ui, self.icon_of(c), &c.title, &tr!("關閉 {}", c.title), on, wide(on));
                     // With its name shown there is nothing to tell.
                     if wide(on) <= SUB_ICON {

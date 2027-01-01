@@ -28,6 +28,8 @@ pub enum Tab {
     Find,
     /// What was said, to go back to (map.rs): with a button and a head of its own.
     Map,
+    /// The chat's settings and its agents' (gear.rs): in the same way.
+    Set,
 }
 
 /// One of the materials, by its id: of a document, that of the document itself.
@@ -115,6 +117,7 @@ pub struct State {
     task: String,
     list: String,
     pub map: crate::map::State,
+    pub set: crate::gear::State,
 }
 
 /// Several chosen, or let go of, in one go: the pointer held and moved over them.
@@ -206,16 +209,17 @@ fn most(room: f32, gives_way: bool) -> f32 {
 impl Window {
     /// Whether the chat stands beside the materials, not under them: what is looked for in it is to
     /// be seen, and so is each agent's card.
-    fn gives_way(&self, panel: &str, chat: &Chat, room: f32) -> bool {
-        let beside = |t: Option<Tab>| matches!(t, Some(Tab::Find | Tab::Map));
-        (beside(self.mat.tab) || beside(self.materials) || chat.mode.parallel && !self.set.chat.as_ref().is_some_and(|s| s.0 == panel)) && room - 285.0 >= LITTLE
+    fn gives_way(&self, chat: &Chat, room: f32) -> bool {
+        let beside = |t: Option<Tab>| matches!(t, Some(Tab::Find | Tab::Map | Tab::Set));
+        (beside(self.mat.tab) || beside(self.materials) || chat.mode.parallel) && room - 285.0 >= LITTLE
     }
 
     /// How much of its room a chat gives them.
     pub fn beside_materials(&self, panel: &str, room: f32) -> f32 {
         // At once, not as they come: its lines would be broken anew in every frame of that.
-        let gives = self.materials.is_some() && self.gives_way(panel, &self.model.chats[panel], room);
-        if gives { self.prefs.materials.clamp(280.0, most(room, true).min(720.0)) + 5.0 } else { 0.0 }
+        let gives = self.materials.is_some() && self.gives_way(&self.model.chats[panel], room);
+        let least = if self.materials == Some(Tab::Set) { 340.0f32.min(most(room, true)) } else { 280.0 };
+        if gives { self.prefs.materials.clamp(280.0, most(room, true).min(720.0)).max(least) + 5.0 } else { 0.0 }
     }
 
     pub fn materials(&mut self, ui: &mut Ui<'_>, panel: &str) {
@@ -233,11 +237,15 @@ impl Window {
         }
         let Some(tab) = self.mat.tab else { return };
         let panel = panel.to_string();
-        let Some(chat) = self.model.chats.remove(&panel) else { return };
-        let l = look(ui);
         let room = ui.available_width();
-        let most = most(room, self.gives_way(&panel, &chat, room));
+        let Some(gives) = self.model.chats.get(&panel).map(|c| self.gives_way(c, room)) else { return };
+        // Its settings change the window's own of it: it stays in the model for them.
+        let chat = if tab == Tab::Set { None } else { self.model.chats.remove(&panel) };
+        let l = look(ui);
+        let most = most(room, gives);
         let wide = self.prefs.materials.clamp(280.0, most.min(720.0));
+        // Where there is no room for both, they have all of it.
+        let wide = if tab == Tab::Set { if gives { wide.max(340.0f32.min(most)) } else { room.min(wide.max(420.0)) } } else { wide };
         let bg = ui.theme().background;
         // Not `Ui::resizable`: its panes would take the clicks meant for the chat beside it.
         let whole = ui.row().fill().justify_end().items_stretch();
@@ -256,9 +264,14 @@ impl Window {
                 self.prefs.materials = (was - by).clamp(280.0, most.min(720.0));
             }
             // Nothing of the chat is pressed through it.
-            ui.column().w(wide).h_fill().mr(-(wide + 5.0) * (1.0 - part)).bg(bg).hover(|s| s).children(|ui| self.panel(ui, tab, &panel, &chat, l));
+            ui.column().w(wide).h_fill().mr(-(wide + 5.0) * (1.0 - part)).bg(bg).hover(|s| s).children(|ui| match &chat {
+                Some(chat) => self.panel(ui, tab, &panel, chat, l),
+                None => self.gear(ui, &panel, l),
+            });
         });
-        self.model.chats.insert(panel, chat);
+        if let Some(chat) = chat {
+            self.model.chats.insert(panel, chat);
+        }
     }
 
     fn panel(&mut self, ui: &mut Ui<'_>, tab: Tab, panel: &str, chat: &Chat, l: Look) {
