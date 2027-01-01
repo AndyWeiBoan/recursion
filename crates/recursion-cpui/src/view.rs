@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 use std::rc::Rc;
 
 /// Chats kept in memory besides the one open.
@@ -201,6 +201,14 @@ impl OnWay {
     }
 }
 
+/// Files asked to be let in: for which box, which sending up from a browser it is (0: the daemon is
+/// asked), and what came of it.
+pub struct Letter {
+    pub to: String,
+    pub id: u64,
+    pub came: Option<Vec<String>>,
+}
+
 /// How many files the daemon is asked to let in to a chat: it answers with their paths.
 fn letting_in(m: &Value, panel: &str) -> Option<usize> {
     match m["t"].as_str()? {
@@ -211,16 +219,23 @@ fn letting_in(m: &Value, panel: &str) -> Option<usize> {
 }
 
 /// Writes a file whole or not at all.
+#[cfg(target_arch = "wasm32")]
+pub fn keep(to: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    crate::sys::fs::write(to, data)
+}
+
+/// Writes a file whole or not at all.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn keep(to: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = to.with_extension(format!("{}.tmp", std::process::id()));
+    let tmp = to.with_extension(format!("{}.tmp", crate::sys::id()));
     let put = || {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = crate::sys::fs::File::create(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, to)
+        crate::sys::fs::rename(&tmp, to)
     };
-    put().inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+    put().inspect_err(|_| drop(crate::sys::fs::remove_file(&tmp)))
 }
 
 /// How the window was left, kept beside the daemon's data.
@@ -344,6 +359,11 @@ pub struct Window {
     pub carded: HashMap<String, crate::model::Chat>,
     pub card: Option<String>,
     pub card_focus: Option<String>,
+    /// Where each part of a divided window is, and the part that takes files dropped on it: one alone.
+    pub parts: HashMap<String, cpui::Rect>,
+    pub files_to: Option<String>,
+    /// The card files are dragged over: they go to it, not to the chat.
+    pub files_over: Option<String>,
     /// The files dropped went to a card.
     pub dropped: bool,
     pub spots: HashMap<String, String>,
@@ -380,8 +400,8 @@ pub struct Window {
     pub on_way: Vec<OnWay>,
     /// Files each chat is still to be told are let in, in the order asked: how many each time.
     pub letting: HashMap<String, std::collections::VecDeque<usize>>,
-    /// And whether each time it was a chat or a card of it: the daemon answers to the chat.
-    pub letters: HashMap<String, std::collections::VecDeque<String>>,
+    /// Each time by itself, in the order asked, of a chat and the cards of it: the daemon answers to the chat.
+    pub letters: HashMap<String, std::collections::VecDeque<Letter>>,
     /// Asked to close, and since when: it does once boards are kept (board.rs), or once `warned`.
     pub leaving: Option<Instant>,
     /// Where a board that couldn't be kept waits.
@@ -457,7 +477,7 @@ pub struct Window {
 
 impl Window {
     pub fn new(home: PathBuf, bare: bool) -> Window {
-        let prefs: Prefs = std::fs::read(home.join("cpui.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let prefs: Prefs = crate::sys::fs::read(home.join("cpui.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         crate::i18n::choose(&prefs.lang);
         Window {
             boards_at: if home.as_os_str().is_empty() { home.clone() } else { home.join("board-drafts") },
@@ -483,6 +503,9 @@ impl Window {
             carded: HashMap::new(),
             card: None,
             card_focus: None,
+            parts: HashMap::new(),
+            files_to: None,
+            files_over: None,
             dropped: false,
             spots: HashMap::new(),
             shown: Default::default(),
@@ -656,7 +679,7 @@ impl Window {
             return self.acts.extend(f());
         }
         let to = self.later.0.clone();
-        let _ = std::thread::Builder::new().name("soon".into()).spawn(move || {
+        let _ = crate::sys::thread::Builder::new().name("soon".into()).spawn(move || {
             if let Some(a) = f() {
                 let _ = to.send(a);
                 waker.wake();
@@ -667,6 +690,9 @@ impl Window {
     /// Files of this computer dropped on another's chat: its agents can't read them here. Pictures
     /// are sent over as pasted ones are.
     pub fn take_over(&mut self, waker: cpui::Waker, panel: &str, files: Vec<PathBuf>) {
+        #[cfg(target_arch = "wasm32")]
+        return self.send_files(waker, panel, files);
+        #[cfg(not(target_arch = "wasm32"))]
         for f in files {
             let (panel, name) = (panel.to_string(), f.file_name().unwrap_or_default().to_string_lossy().into_owned());
             self.soon(waker.clone(), true, move || Some(match crate::remote::picture(&panel, &f) {
@@ -769,6 +795,10 @@ impl Window {
         if m["t"] == "dir_list" {
             return self.looked_in(m);
         }
+        #[cfg(target_arch = "wasm32")]
+        if m["t"] == "file_ticket" {
+            return self.ticket(&m);
+        }
         if m["t"] == "ws_unqueued" {
             return self.taken_back(m);
         }
@@ -782,16 +812,19 @@ impl Window {
             }
         }
         for (panel, paths) in std::mem::take(&mut self.model.granted) {
-            self.let_in(panel, paths);
+            self.came(panel, 0, paths);
         }
         // No answer about its files: not kept from the human any longer.
         while let Some(i) = self.on_way.iter().position(|s| s.held() && s.at.elapsed() >= Duration::from_secs(30)) {
             let panel = self.on_way[i].panel.clone();
             self.letting.remove(&panel);
-            if let Some(all) = self.letters.get_mut(real(&panel)) {
-                all.retain(|p| *p != panel);
-            }
+            let all = self.letters.remove(real(&panel)).unwrap_or_default();
+            let (gone, stay): (std::collections::VecDeque<_>, _) = all.into_iter().partition(|l| l.to == panel);
+            self.letters.insert(real(&panel).into(), stay);
             self.not_sent(&panel);
+            // Those that did come, behind one that didn't.
+            gone.into_iter().filter_map(|l| l.came).for_each(|paths| self.files_to_box(&panel, paths));
+            self.hand_out(real(&panel));
         }
         self.on_way.retain(|s| s.lost || s.at.elapsed() < Duration::from_secs(30));
         let mut i = 0;
@@ -823,9 +856,37 @@ impl Window {
         }
     }
 
+    /// What one asking brought. A small file sent up from a browser may be there before a large one
+    /// asked for first: it waits, or it would go with the other's message.
+    pub fn came(&mut self, panel: String, id: u64, paths: Vec<String>) {
+        let chat = real(&panel).to_string();
+        let Some(l) = self.letters.get_mut(&chat).and_then(|all| all.iter_mut().find(|l| l.id == id && l.came.is_none())) else {
+            // Given up on meanwhile: what waits now waits for others.
+            return self.files_to_box(&panel, paths);
+        };
+        l.came = Some(paths);
+        self.hand_out(&chat);
+    }
+
+    /// Files into what is being written, whatever else waits.
+    fn files_to_box(&mut self, panel: &str, paths: Vec<String>) {
+        let files = &mut self.drafts.entry(panel.into()).or_default().files;
+        for p in paths {
+            if !files.contains(&p) {
+                files.push(p);
+            }
+        }
+    }
+
+    /// What is there of a chat's askings, as far as nothing before it is still to come.
+    fn hand_out(&mut self, chat: &str) {
+        while let Some(l) = self.letters.get_mut(chat).and_then(|all| all.pop_front_if(|l| l.came.is_some())) {
+            self.let_in(l.to, l.came.unwrap_or_default());
+        }
+    }
+
     /// Files a chat may use now: of the message that waits for them, else of what is in the box.
     fn let_in(&mut self, panel: String, paths: Vec<String>) {
-        let panel = self.letters.get_mut(&panel).and_then(|a| a.pop_front()).unwrap_or(panel);
         let asked = self.letting.get_mut(&panel).and_then(|c| c.pop_front()).unwrap_or(0);
         let held = self.on_way.iter().position(|s| s.panel == panel && s.held() && s.waits > Some(0));
         let short = paths.len() < asked;
@@ -1097,11 +1158,16 @@ impl Window {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(std::io::Error::other("id"));
         }
-        let dir = self.home.join("cpui-docs");
-        std::fs::create_dir_all(&dir)?;
-        let file = dir.join(format!("{id}.html"));
-        std::fs::write(&file, html)?;
-        crate::chat::open_with_system(&file.to_string_lossy());
+        #[cfg(target_arch = "wasm32")]
+        crate::web::outside(html);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dir = self.home.join("cpui-docs");
+            crate::sys::fs::create_dir_all(&dir)?;
+            let file = dir.join(format!("{id}.html"));
+            crate::sys::fs::write(&file, html)?;
+            crate::chat::open_with_system(&file.to_string_lossy());
+        }
         Ok(())
     }
 
@@ -1110,10 +1176,12 @@ impl Window {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(std::io::Error::other("id"));
         }
-        let dir = self.home.join("cpui-docs").join(format!("{id}.save"));
-        std::fs::create_dir_all(&dir)?;
+        // A browser's own store is too small for it.
+        let home = if crate::sys::WEB { crate::sys::temp_dir() } else { self.home.clone() };
+        let dir = home.join("cpui-docs").join(format!("{id}.save"));
+        crate::sys::fs::create_dir_all(&dir)?;
         let file = dir.join(name);
-        std::fs::write(&file, html)?;
+        crate::sys::fs::write(&file, html)?;
         Ok(file)
     }
 
@@ -1134,7 +1202,7 @@ impl Window {
                     let panel = v["panel"].as_str().unwrap_or_default();
                     if let Some(n) = letting_in(&v, panel) {
                         self.letting.entry(panel.into()).or_default().push_back(n);
-                        self.letters.entry(real(panel).into()).or_default().push_back(panel.into());
+                        self.letters.entry(real(panel).into()).or_default().push_back(Letter { to: panel.into(), id: 0, came: None });
                     }
                     self.send(v);
                 }
@@ -1388,7 +1456,11 @@ impl Window {
                 const SEEN: [&str; 16] = ["md", "txt", "log", "csv", "json", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "webm", "mp3", "wav"];
                 let file = crate::remote::at(&self.root_of(&panel), &path);
                 let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                if !SEEN.contains(&kind.as_str()) {
+                if crate::sys::WEB {
+                    // Another kind is downloaded, which runs nothing either.
+                    #[cfg(target_arch = "wasm32")]
+                    self.take_out(file, SEEN.contains(&kind.as_str()));
+                } else if !SEEN.contains(&kind.as_str()) {
                     ui.toast(tr!("這種檔案不從這裡打開：{path}"));
                 } else {
                     let far = self.far.is_some();
@@ -1696,6 +1768,8 @@ impl App for Window {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(target_arch = "wasm32")]
+        crate::look::refresh_fonts(ui, &self.prefs.font, &self.prefs.mono);
         if self.daemon.is_none() && !self.home.as_os_str().is_empty() {
             self.daemon = Some(Daemon::join(self.home.clone(), ui.waker()));
             self.waker = Some(ui.waker());
@@ -2073,7 +2147,7 @@ pub mod tests {
     #[ignore = "needs an old daemon (scripts/updater-smoke.mjs)"]
     fn changes_its_daemon() {
         let home = PathBuf::from(std::env::var_os("JOIN").expect("JOIN"));
-        let version = || serde_json::from_slice::<Value>(&std::fs::read(home.join("daemon.json")).unwrap_or_default()).unwrap_or_default()["version"].as_str().unwrap_or_default().to_string();
+        let version = || serde_json::from_slice::<Value>(&crate::sys::fs::read(home.join("daemon.json")).unwrap_or_default()).unwrap_or_default()["version"].as_str().unwrap_or_default().to_string();
         let old = version();
         assert_ne!(old, crate::update::RELEASE);
         let mut h = Harness::with(Setup::new().size(1100, 700), Window::new(home.clone(), true));
@@ -2083,7 +2157,7 @@ pub mod tests {
                 if f(h) {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(50));
             }
             panic!("{what}: {:?}, away {:?}", h.app.update, h.app.away);
         };
@@ -2155,11 +2229,11 @@ pub mod tests {
         let mut h = Harness::with(Setup::new().size(1100, 700), Window::new(home, true));
         let until = |h: &mut Harness<Window>, name: &str| {
             for _ in 0..200 {
-                h.advance(std::time::Duration::from_millis(50));
+                h.advance(crate::sys::time::Duration::from_millis(50));
                 if h.find(Role::Button, name).is_some() {
                     return h.click(Role::Button, name);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(50));
             }
             panic!("no {name}: {:?}", h.app.fresh.now());
         };
@@ -2174,7 +2248,7 @@ pub mod tests {
                 println!("placed, and opened again");
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(50));
         }
         panic!("{:?}", h.app.fresh.now());
     }
@@ -2254,14 +2328,14 @@ pub mod tests {
             h.settle();
             if let Some(name) = over {
                 h.hover(Role::MenuItem, name);
-                h.advance(std::time::Duration::from_millis(400));
+                h.advance(crate::sys::time::Duration::from_millis(400));
                 h.settle();
                 picture(&mut h, "plus-pointed");
             }
             // The arrows go on from there, whatever the pointer rests on.
             for _ in 0..keys {
                 h.key(Key::Up);
-                h.advance(std::time::Duration::from_millis(100));
+                h.advance(crate::sys::time::Duration::from_millis(100));
             }
             h.key(Key::Enter);
             h.settle();
@@ -2321,7 +2395,7 @@ pub mod tests {
                 if f(&h.app) {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(5));
             }
             panic!("{what}: {:?}", h.app.model.error);
         };
@@ -2340,7 +2414,7 @@ pub mod tests {
         until(&mut h, "a terminal", &|w| w.open.as_ref().is_some_and(|o| w.is_terminal(o)));
         let sub = h.app.open.clone().unwrap();
         assert_eq!(h.app.head(&sub), p);
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(1200));
         h.settle();
         h.assert_snapshot("sub");
         let title = format!("關閉 {}", h.app.title_of(&sub));
@@ -2746,6 +2820,33 @@ pub mod tests {
     }
 
     #[test]
+    fn the_pointer_rests_on_what_a_row_is_dragged_by() {
+        let mut h = sample();
+        h.app.materials = Some(Tab::All);
+        h.settle();
+        for what in ["聊天視窗設計規格", "先做哪個？", "兩位 agent 各自保留上下文"] {
+            let r = h.all(Role::Label).into_iter().filter(|e| e.name() == Some(what)).map(|e| e.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            let at = (r.x - 36.0, r.y + r.h / 2.0 + 8.0);
+            h.move_to(at);
+            h.frame();
+            // Its buttons come and go with it: there at every frame.
+            let there = |h: &Harness<Window>| h.all(Role::Button).into_iter().filter(|e| e.name() == Some("引用到對話")).count();
+            let seen: Vec<_> = (0..6).map(|_| { h.frame(); there(&h) }).collect();
+            // A page opened in the browser has none.
+            assert_eq!(seen, [usize::from(what != "聊天視窗設計規格"); 6], "{what}");
+            picture(&mut h, "grip-under");
+            // And it is what the row is dragged by.
+            h.drag_at(at, (600.0, 750.0));
+            h.settle();
+        }
+        assert_eq!(h.app.drafts["p"].refs.len(), 3);
+        h.move_to((600.0, 300.0));
+        h.ctx.input.file_hover = true;
+        h.settle();
+        picture(&mut h, "files-over");
+    }
+
+    #[test]
     fn what_a_chat_left_is_dragged_into_its_box_or_put_there_by_its_button() {
         let mut h = sample();
         h.app.materials = Some(Tab::All);
@@ -3148,7 +3249,7 @@ pub mod tests {
     #[test]
     #[ignore]
     fn look() {
-        let mut ws: Value = serde_json::from_slice(&std::fs::read(std::env::var("CHAT").unwrap()).unwrap()).unwrap();
+        let mut ws: Value = serde_json::from_slice(&crate::sys::fs::read(std::env::var("CHAT").unwrap()).unwrap()).unwrap();
         let all = ws["messages"].as_array_mut().unwrap();
         let skip = all.len().saturating_sub(200 + std::env::var("BACK").map_or(0, |b| b.parse().unwrap()));
         let latest: Vec<Value> = all.drain(skip..).take(200).collect();
@@ -3162,7 +3263,7 @@ pub mod tests {
         // Not until it rests: an agent of it may be at work.
         for _ in 0..40 {
             h.frame();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(20));
         }
         h.assert_snapshot("look");
     }
@@ -3173,10 +3274,10 @@ pub mod tests {
     fn joins() {
         let mut h = Harness::with(Setup::new().size(1100, 700).theme(crate::look::theme(crate::look::palette("default-dark").unwrap())), Window::new(std::env::var("JOIN").unwrap().into(), true));
         let until = |h: &mut Harness<Window>, what: &str, f: &dyn Fn(&Window) -> bool| {
-            let t = std::time::Instant::now();
+            let t = crate::sys::time::Instant::now();
             while !f(&h.app) {
                 assert!(t.elapsed().as_secs() < 20, "{what}");
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(5));
                 h.frame();
             }
             eprintln!("{what}: {} ms", t.elapsed().as_millis());
@@ -3193,7 +3294,7 @@ pub mod tests {
             if h.app.model.chats[&p].messages.len() > had {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(5));
         }
         let c = &h.app.model.chats[&p];
         assert!(c.messages.len() > had && c.older < older, "scrolled up: earlier ones fetched");
@@ -3211,7 +3312,7 @@ pub mod tests {
         w: Window,
         ctx: cpui::Context,
         target: cpui::Offscreen,
-        now: std::time::Instant,
+        now: crate::sys::time::Instant,
     }
 
     impl Drawn {
@@ -3222,7 +3323,7 @@ pub mod tests {
         w.tabs = vec!["p".into()];
             let messages: Vec<Value> = (200..400).map(tall).collect();
             w.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [], "messages": messages, "older": 200 } }));
-            let mut d = Drawn { w, ctx: cpui::Context::new(crate::look::theme(crate::look::palette("default-dark").unwrap())), target: cpui::Offscreen::new(1100.0, 700.0, 1.0).unwrap(), now: std::time::Instant::now() };
+            let mut d = Drawn { w, ctx: cpui::Context::new(crate::look::theme(crate::look::palette("default-dark").unwrap())), target: cpui::Offscreen::new(1100.0, 700.0, 1.0).unwrap(), now: crate::sys::time::Instant::now() };
             d.ctx.input.pointer = Some((700.0, 300.0));
             for _ in 0..10 {
                 d.frame();
@@ -3232,7 +3333,7 @@ pub mod tests {
 
         /// Whether more is to be drawn, and how far the view moved against what it shows.
         fn frame(&mut self) -> (bool, f32) {
-            self.now += std::time::Duration::from_micros(8333);
+            self.now += crate::sys::time::Duration::from_micros(8333);
             self.ctx.input.time = Some(self.now);
             let was = self.w.at.0 - self.w.at.1;
             let more = self.ctx.frame(&mut self.target, &mut self.w).repaint;
@@ -3282,7 +3383,7 @@ pub mod tests {
     #[test]
     #[ignore]
     fn slide() {
-        let mut ws: Value = serde_json::from_slice(&std::fs::read(std::env::var("CHAT").unwrap()).unwrap()).unwrap();
+        let mut ws: Value = serde_json::from_slice(&crate::sys::fs::read(std::env::var("CHAT").unwrap()).unwrap()).unwrap();
         let all = ws["messages"].as_array_mut().unwrap();
         let latest: Vec<Value> = all.drain(all.len().saturating_sub(200)..).collect();
         ws["messages"] = latest.into();
@@ -3298,14 +3399,14 @@ pub mod tests {
             for i in 0..64 {
                 d.w.prefs.side_open = i >= 32;
                 d.frame();
-                std::fs::write(format!("{dir}/{i:02}.raw"), d.target.snapshot().pixels.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                crate::sys::fs::write(format!("{dir}/{i:02}.raw"), d.target.snapshot().pixels.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
             }
         }
         for open in [false, true, false, true] {
             d.w.prefs.side_open = open;
             let mut took: Vec<f64> = (0..32)
                 .map(|_| {
-                    let t = std::time::Instant::now();
+                    let t = crate::sys::time::Instant::now();
                     d.frame();
                     t.elapsed().as_secs_f64() * 1000.0
                 })
@@ -3524,7 +3625,7 @@ pub mod tests {
         (chat.members[0].status, chat.members[1].status) = ("thinking".into(), "thinking".into());
         h.advance(Duration::from_millis(600));
         assert!(there(&h, "@claude、@codex 思考中…"));
-        let calm = |h: &mut Harness<Window>| drop(h.advance(std::time::Duration::from_millis(600)));
+        let calm = |h: &mut Harness<Window>| drop(h.advance(crate::sys::time::Duration::from_millis(600)));
         for (seq, state) in [(20, "doing"), (21, "done")] {
             h.app.model.apply(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "todo", "seq": 20, "from": "a", "kind": "todo", "todos": [{ "text": "看原版", "state": state }, { "text": "補提示", "state": if seq == 20 { "todo" } else { "doing" } }] } }));
             calm(&mut h);
@@ -3864,9 +3965,9 @@ pub mod tests {
 
     #[test]
     fn a_material_unfolds_to_the_end_of_the_panel_and_folds_again() {
-        let dir = std::env::temp_dir().join(format!("rq-mat-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.csv"), "元件,結果\nTabs,\"通過, 快\"\n").unwrap();
+        let dir = crate::sys::temp_dir().join(format!("rq-mat-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&dir).unwrap();
+        crate::sys::fs::write(dir.join("a.csv"), "元件,結果\nTabs,\"通過, 快\"\n").unwrap();
         image::RgbImage::from_fn(400, 900, |x, y| image::Rgb([x as u8, y as u8, 120])).save(dir.join("b.png")).unwrap();
         let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
         let art = |id: &str, kind: &str, target: String, title: &str| json!({ "id": id, "kind": kind, "target": target, "title": title, "by": "a", "updated": 1 });
@@ -3896,7 +3997,7 @@ pub mod tests {
         assert_eq!(doors(&h), [None, None]);
         h.click(Role::Label, "表格");
         // On its way: higher than it was, not at the top yet.
-        h.advance(std::time::Duration::from_millis(80));
+        h.advance(crate::sys::time::Duration::from_millis(80));
         picture(&mut h, "mat-moving");
         h.settle();
         assert!(shows(&h, "通過, 快"));
@@ -3915,7 +4016,7 @@ pub mod tests {
         for _ in 0..200 {
             h.frame();
             if h.find(Role::Image, "b.png").is_some() { break; }
-            std::thread::sleep(Duration::from_millis(10));
+            crate::sys::thread::sleep(Duration::from_millis(10));
         }
         h.settle();
         picture(&mut h, "mat-picture");
@@ -3926,12 +4027,12 @@ pub mod tests {
         h.app.mat.show(Thing::File("z".into()));
         h.settle();
         assert!(shows(&h, &format!("檔案不在了：{}", at("gone.md"))));
-        std::fs::remove_dir_all(&dir).ok();
+        crate::sys::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn a_material_is_saved_as_a_file_of_its_own() {
-        let home = std::env::temp_dir().join(format!("rq-mat-save-{}", std::process::id()));
+        let home = crate::sys::temp_dir().join(format!("rq-mat-save-{}", crate::sys::id()));
         let mut h = window(vec![msg("1", 1, "you", "text", "hi")]);
         h.app.model.apply(json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "status": "idle" }], "messages": [msg("1", 1, "you", "text", "hi")], "artifacts": [
             { "id": "x", "kind": "doc", "target": "d1", "title": "報告: 一/二", "by": "a" }, { "id": "y", "kind": "file", "target": "out/a.csv", "title": "表格", "by": "a" }] } }));
@@ -3955,7 +4056,7 @@ pub mod tests {
             h.settle();
         };
         comes(&mut h, "<p>好</p>");
-        assert_eq!(std::fs::read_to_string(home.join("cpui-docs/d1.save/報告- 一-二.html")).unwrap(), "<p>好</p>");
+        assert_eq!(crate::sys::fs::read_to_string(home.join("cpui-docs/d1.save/報告- 一-二.html")).unwrap(), "<p>好</p>");
         assert!(h.app.web.saving.is_empty());
         // Several at once, a document among them: it is waited for.
         h.app.mat.clear();
@@ -3969,7 +4070,7 @@ pub mod tests {
         assert_eq!((h.app.mat.saving.len(), h.app.mat.waits.len()), (1, 1));
         comes(&mut h, "<p>二</p>");
         assert_eq!((h.app.mat.saving.len(), h.app.mat.waits.len()), (2, 0));
-        std::fs::remove_dir_all(&home).ok();
+        crate::sys::fs::remove_dir_all(&home).ok();
     }
 
     #[test]
@@ -4075,8 +4176,8 @@ pub mod tests {
 
     #[test]
     fn a_picture_sent_opens_beside_the_chat_and_from_there_whole() {
-        let dir = std::env::temp_dir().join(format!("rq-sent-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::sys::temp_dir().join(format!("rq-sent-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&dir).unwrap();
         image::RgbImage::from_fn(900, 500, |x, y| image::Rgb([x as u8, y as u8, 120])).save(dir.join("shot.png")).unwrap();
         let path = dir.join("shot.png").to_string_lossy().into_owned();
         let mut m = msg("1", 1, "you", "text", "看這張");
@@ -4086,7 +4187,7 @@ pub mod tests {
             for _ in 0..200 {
                 h.frame();
                 if h.find(Role::Image, name).is_some() { break; }
-                std::thread::sleep(Duration::from_millis(10));
+                crate::sys::thread::sleep(Duration::from_millis(10));
             }
             h.settle();
             h.find(Role::Image, name).unwrap().rect()
@@ -4107,7 +4208,7 @@ pub mod tests {
         h.click(Role::Button, "收起");
         h.settle();
         assert!(h.app.mat.nothing() && h.find(Role::Image, "shot.png").is_none());
-        std::fs::remove_dir_all(&dir).ok();
+        crate::sys::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -4345,7 +4446,7 @@ pub mod tests {
         (done["name"], done["summary"], done["result"]) = ("Read".into(), "x.rs".into(), "裡面的字".into());
         let mut h = window(vec![msg("1", 1, "you", "text", "做"), m, done, call]);
         h.app.model.chats.get_mut("p").unwrap().members[0].status = "thinking".into();
-        let calm = |h: &mut Harness<Window>, ms: u64| drop(h.advance(std::time::Duration::from_millis(ms)));
+        let calm = |h: &mut Harness<Window>, ms: u64| drop(h.advance(crate::sys::time::Duration::from_millis(ms)));
         calm(&mut h, 600);
         assert!(!shows(&h, "裡面的字"));
         h.click(Role::Button, "Bash · ls · 第 2 個");
@@ -4449,8 +4550,8 @@ pub mod tests {
 
     #[test]
     fn a_picture_in_the_box_is_seen_and_taken_off_by_its_cross() {
-        let dir = std::env::temp_dir().join(format!("rq-box-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::sys::temp_dir().join(format!("rq-box-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shot.png").to_string_lossy().into_owned();
         image::RgbImage::from_fn(400, 200, |x, y| image::Rgb([x as u8, y as u8, 120])).save(&path).unwrap();
         let mut h = sample();
@@ -4460,7 +4561,7 @@ pub mod tests {
         for _ in 0..200 {
             h.frame();
             if shown(&h) { break; }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(10));
         }
         h.settle();
         assert!(shown(&h) && h.find(Role::Label, "notes.md").is_some());
@@ -4472,7 +4573,7 @@ pub mod tests {
         h.click_at((r.right() - 9.0, r.y + 9.0));
         h.settle();
         assert_eq!(h.app.drafts["p"].files, ["/x/notes.md", "/x/gone.png"]);
-        std::fs::remove_dir_all(&dir).ok();
+        crate::sys::fs::remove_dir_all(&dir).ok();
     }
 
     /// A picture pasted and Enter at once: the daemon hasn't let it in yet.
@@ -4509,6 +4610,46 @@ pub mod tests {
         came(&mut h, json!(["/x/b.png"]));
         assert_eq!((sent(&h).len(), &h.app.drafts["p"].files), (2, &vec!["/x/b.png".to_string()]));
         h.app.drafts.clear();
+        // Two sent up from a browser for two boxes of a chat, the second there first.
+        let card = format!("p{}b", crate::cards::OF);
+        for (to, id) in [("p", 7), (card.as_str(), 8)] {
+            h.app.letting.entry(to.into()).or_default().push_back(1);
+            h.app.letters.entry(real(to).into()).or_default().push_back(Letter { to: to.into(), id, came: None });
+        }
+        h.app.came(card.clone(), 8, vec!["/x/two.png".into()]);
+        assert!(!h.app.drafts.contains_key(&card), "it waits for the one before it");
+        h.app.came("p".into(), 7, vec!["/x/one.png".into()]);
+        assert_eq!((&h.app.drafts["p"].files[..], &h.app.drafts[&card].files[..]), (&["/x/one.png".to_string()][..], &["/x/two.png".to_string()][..]));
+        h.app.drafts.clear();
+        // One given up on comes after all: not for the message that waits for another.
+        let up = |h: &mut Harness<Window>, to: &str, id| {
+            h.app.letting.entry(to.into()).or_default().push_back(1);
+            h.app.letters.entry(real(to).into()).or_default().push_back(Letter { to: to.into(), id, came: None });
+        };
+        let before = sent(&h).len();
+        up(&mut h, "p", 10);
+        say(&mut h, "等新的");
+        h.app.came("p".into(), 9, vec!["/x/late.png".into()]);
+        came(&mut h, json!(["/x/old.png"]));
+        h.settle();
+        assert_eq!((sent(&h).len(), &h.app.drafts["p"].files[..]), (before, &["/x/late.png".to_string(), "/x/old.png".into()][..]));
+        h.app.drafts.clear();
+        // It waits too long: what came after it, for another box, is handed out.
+        up(&mut h, "p", 12);
+        say(&mut h, "第二則");
+        h.app.came("p".into(), 12, vec!["/x/second.png".into()]);
+        up(&mut h, &card, 11);
+        h.app.came(card.clone(), 11, vec!["/x/b.png".into()]);
+        assert!(!h.app.drafts.contains_key(&card));
+        let at = h.app.on_way.iter().position(|s| s.held()).unwrap();
+        h.app.on_way[at].at = std::time::Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
+        h.app.got(json!({ "t": "none" }));
+        assert_eq!((h.app.drafts["p"].text.as_str(), &h.app.drafts["p"].files[..]), ("等新的\n\n第二則", &["/x/second.png".to_string()][..]));
+        assert_eq!(h.app.drafts[&card].files, ["/x/b.png"]);
+        assert_eq!(sent(&h).len(), before);
+        h.app.on_way.clear();
+        h.app.drafts.clear();
+        h.settle();
         // A picture alone.
         ask(&mut h, 1);
         h.settle();
@@ -4555,12 +4696,12 @@ pub mod tests {
 
     #[test]
     fn a_file_is_kept_whole_or_as_it_was() {
-        let home = std::env::temp_dir().join(format!("cpui-prefs-{}", std::process::id()));
+        let home = crate::sys::temp_dir().join(format!("cpui-prefs-{}", crate::sys::id()));
         assert!(keep(&home.join("cpui.json"), b"x").is_err());
-        std::fs::create_dir_all(&home).unwrap();
+        crate::sys::fs::create_dir_all(&home).unwrap();
         keep(&home.join("cpui.json"), b"{}").unwrap();
-        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(crate::sys::fs::read_dir(&home).unwrap().count(), 1);
+        crate::sys::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -4776,7 +4917,7 @@ pub mod tests {
                 if f(&h.app) {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(5));
             }
             panic!("{what}: {:?}", h.app.model.error);
         };
@@ -4809,7 +4950,7 @@ pub mod tests {
                 if f(&h.app) {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(5));
             }
             panic!("{what}: {:?}", h.app.model.error);
         };
@@ -4841,7 +4982,7 @@ pub mod tests {
         let name = format!("{p}/{long}");
         until(&mut h, "a long one", &|w| w.model.books.messages.there(&name).is_some_and(|m| m.len() > 1000));
         h.settle();
-        let t = std::time::Instant::now();
+        let t = crate::sys::time::Instant::now();
         (0..20).for_each(|_| drop(h.frame()));
         println!("a frame of the reader: {:?}", t.elapsed() / 20);
         h.assert_snapshot("real-reader");
@@ -6069,7 +6210,7 @@ pub mod tests {
     /// What the daemon would answer to the last search asked for.
     fn find(h: &mut Harness<Window>, q: &str, hits: Vec<Value>) {
         h.advance(Duration::from_millis(300));
-        std::thread::sleep(Duration::from_millis(260));
+        crate::sys::thread::sleep(Duration::from_millis(260));
         h.settle();
         let ask = sent(h, "ws_find").pop().unwrap();
         assert_eq!(ask["query"], q);
@@ -6366,7 +6507,7 @@ pub mod tests {
         h.app.far = Some("x1".into());
         h.app.away = Some("正在連到 x1…".into());
         h.app.model.projects.clear();
-        h.advance(std::time::Duration::from_millis(300));
+        h.advance(crate::sys::time::Duration::from_millis(300));
         assert!(h.find(Role::Label, "正在連到 x1…").is_some(), "why it isn't there yet");
         picture(&mut h, "far-first");
         h.app.away = None;
@@ -6379,11 +6520,11 @@ pub mod tests {
         let answer = |h: &mut Harness<Window>, path: &str, all: Value| {
             let req = last(h, "dir_list")["req"].clone();
             h.app.got(json!({ "t": "dir_list", "req": req, "home": "/home/me", "path": path, "parent": "/home", "entries": all }));
-            h.advance(std::time::Duration::from_millis(300));
+            h.advance(crate::sys::time::Duration::from_millis(300));
             h.settle();
         };
         h.click(Role::Label, "新增專案");
-        h.advance(std::time::Duration::from_millis(300));
+        h.advance(crate::sys::time::Duration::from_millis(300));
         let asked = last(&h, "dir_list");
         assert_eq!((&asked["path"], &asked["files"]), (&json!(""), &json!(false)));
         // One that comes after another was asked for is not it.
@@ -6410,19 +6551,19 @@ pub mod tests {
         h.settle();
         assert_eq!(last(&h, "files_grant")["paths"], json!(["/home/me/code/a.pdf"]));
 
-        let dir = std::env::temp_dir().join(format!("recursion-far-drop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("x.png"), "png").unwrap();
-        std::fs::write(dir.join("x.zip"), "zip").unwrap();
+        let dir = crate::sys::temp_dir().join(format!("recursion-far-drop-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&dir).unwrap();
+        crate::sys::fs::write(dir.join("x.png"), "png").unwrap();
+        crate::sys::fs::write(dir.join("x.zip"), "zip").unwrap();
         let begun = Instant::now();
         h.app.take_over(cpui::Waker::new(|| {}), "p", vec![dir.join("x.png"), dir.join("x.zip")]);
         while last(&h, "image_paste").is_null() && begun.elapsed() < Duration::from_secs(5) {
             h.frame();
-            std::thread::sleep(Duration::from_millis(5));
+            crate::sys::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(last(&h, "image_paste"), json!({ "t": "image_paste", "panel": "p", "data": "cG5n", "mime": "image/png" }));
         assert!(h.app.sent.borrow().iter().all(|m| m["t"] != "files_grant" || !m.to_string().contains("x.zip")));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::sys::fs::remove_dir_all(dir).unwrap();
 
         // The line drops: said by its mark, and with the sidebar away too.
         h.app.away = Some("跟 x1 的連線斷了，正在重連…".into());
@@ -6435,9 +6576,9 @@ pub mod tests {
     /// Settings › 遠端主機: kept for the next time, tested where it stands, and a wrong name taken for none.
     #[test]
     fn remote_hosts_page() {
-        let home = std::env::temp_dir().join(format!("recursion-hosts-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("remotes.json"), r#"["-bad"]"#).unwrap();
+        let home = crate::sys::temp_dir().join(format!("recursion-hosts-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&home).unwrap();
+        crate::sys::fs::write(home.join("remotes.json"), r#"["-bad"]"#).unwrap();
         let mut h = window(vec![]);
         h.app.home = home.clone();
         h.app.acts.push(Act::Settings(Page::Remote));
@@ -6448,7 +6589,7 @@ pub mod tests {
         let begun = Instant::now();
         while h.find(Role::Label, "這不是主機的名字").is_none() && begun.elapsed() < Duration::from_secs(5) {
             h.frame();
-            std::thread::sleep(Duration::from_millis(5));
+            crate::sys::thread::sleep(Duration::from_millis(5));
         }
         assert!(h.find(Role::Label, "這不是主機的名字").is_some());
         h.click(Role::TextInput, "主機");
@@ -6458,7 +6599,7 @@ pub mod tests {
         assert_eq!(crate::remote::saved(&home), ["-bad", "me@x1"]);
         picture(&mut h, "hosts");
         drop(h);
-        std::fs::remove_dir_all(home).unwrap();
+        crate::sys::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

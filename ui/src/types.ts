@@ -326,25 +326,13 @@ export type Cmd =
   | { t: "task_answer"; panel: string; list: string; id: string; choice: number }
   | { t: "task_chat_open"; panel: string; list: string; task: string }
   | { t: "sys_mem" }
-  | { t: "check_try"; panel: string; cmd: string }
-  | { t: "rule_try"; panel: string; code: string; workflow?: string; script?: boolean }
-  | { t: "plan_check_allow"; panel: string; list: string; id: string }
-  | { t: "workflow_list"; panel: string }
+  | { t: "roles_list"; panel: string }
   | { t: "auto_overview" }
   | { t: "auto_off"; off: boolean }
-  | { t: "workflow_save"; panel: string; id?: string; scope: string; name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number; kind?: string; rounds?: number; max_agents?: number; sources?: import("./workflowStore").Sources }
-  | { t: "workflow_publish"; panel: string; id: string; edited?: { name: string; note: string; steps: import("./workflowStore").Spec[][]; timeout_m?: number; max_agents?: number; sources?: import("./workflowStore").Sources } }
-  | { t: "trigger_set"; panel: string; id: string; trigger: import("./workflowStore").Trigger }
-  | { t: "trigger_delete"; panel: string; id: string; trigger: string }
-  | { t: "trigger_run_now"; panel: string; id: string; trigger: string }
   | { t: "plan_gate"; panel: string; list: string; id: string; pass: boolean; note?: string }
-  | { t: "plan_task_assign"; panel: string; list: string; id: string; assign: import("./workflowStore").Assign }
-  | { t: "workflow_discard"; panel: string; id: string }
-  | { t: "workflow_delete"; panel: string; id: string }
-  | { t: "workflow_pin"; panel: string; id: string; on: boolean }
+  | { t: "plan_task_assign"; panel: string; list: string; id: string; assign: import("./rolesStore").Assign }
   | { t: "plan_task_skip"; panel: string; list: string; id: string }
   | { t: "plan_end"; panel: string; list: string }
-  | { t: "workflow_run"; panel: string; id: string; card?: { list: string; item: string }; vars?: Record<string, string>; debate?: { topic: string; debaters: string[]; moderator: string; picks?: string[]; mod_pick?: string }; tweak?: RunTweak }
   | { t: "todo_move"; panel: string; list: string; id: string; index: number }
   | { t: "todo_place"; panel: string; list: string; id: string; step: number; into?: number }
   | { t: "ws_perm"; request_id: string; decision: "allow" | "always" | "deny" }
@@ -504,7 +492,7 @@ export interface ReplyRef {
 }
 
 /** What the human asked the agents to make of a message (the composer's menu). */
-export type Ask = "doc" | "todo" | "workflow" | "nvim" | "vscode" | "redo" | "pick" | "show";
+export type Ask = "doc" | "todo" | "nvim" | "vscode" | "redo" | "pick" | "show";
 
 /** A file an agent changed in a turn (changes.rs): lines added and removed. */
 export type ChangedFile = { path: string; add: number; del: number; new?: boolean; gone?: boolean };
@@ -606,7 +594,7 @@ export interface Task {
   archived?: boolean;
   created: number;
   /** Who it goes to when the plan runs by itself (absent: anyone free). A role is kept for later. */
-  assign?: import("./workflowStore").Assign;
+  assign?: import("./rolesStore").Assign;
   /** Its tie to the step before: whoever did it, or someone else (absent: either). */
   rel?: "any" | "same" | "other";
   /** The step (0 the first) `rel` is about; absent: the step before. */
@@ -675,9 +663,6 @@ export type PlanKind = "todo" | "workflow";
 export type DebateRun = { topic: string; debaters: string[]; moderator: string; rounds?: number; temp?: boolean; picks?: string[]; mod_pick?: string };
 
 /** A plan of a chat: its tasks, in order. */
-/** A run started with changes (⚙ 調整後執行): for that run only unless `save`. */
-export type RunTweak = { steps?: import("./workflowStore").Spec[][]; max_agents?: number; sources?: import("./workflowStore").Sources; mode?: PermMode; accounts?: Record<string, string>; save?: boolean };
-
 export interface Plan {
   id: string;
   num: number;

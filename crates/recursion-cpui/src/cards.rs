@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 /// Between a chat's panel and the agent whose card it is.
-const OF: char = '\u{1f}';
+pub const OF: char = '\u{1f}';
 /// How wide a card gets, alone and beside others; the least it is read well at; between two; beside
 /// the first and the last.
 const ALONE: f32 = 760.0;
@@ -283,6 +283,8 @@ impl Window {
         if i.pressed || i.secondary {
             self.card = on.clone().or(self.card.take());
         }
+        let on = on.filter(|_| self.takes_files(panel));
+        self.files_over = on.clone().filter(|_| ui.files_hovering());
         if let Some(k) = on.filter(|_| !ui.dropped_files().is_empty()) {
             self.dropped = true;
             let files = ui.dropped_files().to_vec();
@@ -405,9 +407,9 @@ impl Window {
                     }
                 });
             }
-            let coming = ui.drag_payload::<crate::quote::Carried>().is_some_and(|c| c.panel == panel);
-            let edge = if coming { l.accent } else { l.line };
-            let (_, whole) = ui.column().w_fill().rounded(12).bg(l.field).border(1, edge).focus_within(|s| s.border(1, l.line_strong)).px(6).py(5).gap(4).children_with_response(|ui| {
+            let coming = crate::quote::coming(ui, panel, self.files_over.as_deref() == Some(k));
+            let (edge, typed) = if coming { (l.accent, l.accent) } else { (l.line, l.line_strong) };
+            let (_, whole) = ui.column().w_fill().rounded(12).bg(l.field).border(1, edge).focus_within(|s| s.border(1, typed)).px(6).py(5).gap(4).children_with_response(|ui| {
                 self.with_it(ui, k, &mut draft, l);
                 // Before the box, which would let go of the keyboard with it.
                 if typing && !composing && back.is_some() && ui.take_key(Key::Escape) {
@@ -753,6 +755,14 @@ mod tests {
         assert_eq!((h.app.decks["p"].shown.len(), h.app.decks["p"].at), (2, 0.0));
         let (a, b) = (h.app.decks["p"].places["a"], h.app.decks["p"].places["b"]);
         assert!((a.x - (1280.0 - b.right())).abs() < 1.5 && a.w > 600.0, "{a:?} {b:?}");
+        // Files over a card are for it, and its box alone says so.
+        h.move_to((b.x + 50.0, b.y + 200.0));
+        h.ctx.input.file_hover = true;
+        h.settle();
+        if std::env::var_os("CPUI_UPDATE_SNAPSHOTS").is_some() {
+            h.assert_snapshot("files-over-card");
+        }
+        h.ctx.input.file_hover = false;
         assert!(h.app.carded.len() == 2 && h.app.carded.values().all(|c| c.messages.iter().all(|m| m.id != "l")), "said of another");
         // One at work is asked about first.
         let mut a = members(1)[0].clone();
@@ -1043,10 +1053,10 @@ mod tests {
                     h.app.open(&p);
                 }
                 h.app.model.theme = Some(Some(theme.into()));
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                crate::sys::thread::sleep(crate::sys::time::Duration::from_millis(50));
             }
             assert!(h.app.model.chats[&p].mode.parallel);
-            let began = std::time::Instant::now();
+            let began = crate::sys::time::Instant::now();
             for _ in 0..20 {
                 h.app.model.chats.get_mut(&p).unwrap().rev += 1;
                 h.frame();

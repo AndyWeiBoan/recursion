@@ -36,7 +36,7 @@ impl Hosts {
     fn test(&mut self, host: &str, open: bool, waker: Waker) {
         self.tests.insert(host.into(), Test::Going(open));
         let (to, host) = (self.back.0.clone(), host.to_string());
-        let _ = std::thread::Builder::new().name("host test".into()).spawn(move || {
+        let _ = crate::sys::thread::Builder::new().name("host test".into()).spawn(move || {
             let all = remote::test(&host);
             let _ = to.send((host, all));
             waker.wake();
@@ -163,7 +163,7 @@ impl Window {
 
     /// Which computer this window is of, and whether there is a line to it.
     pub fn far_mark(&self, ui: &mut Ui<'_>, l: Look) {
-        let Some(host) = &self.far else { return };
+        let Some(host) = self.far.as_ref().filter(|_| !crate::sys::WEB) else { return };
         let on = self.away.is_none();
         ui.row().h(26).px(9).gap(7).items_center().rounded(8).bg(l.accent.alpha(0.14)).children(|ui| {
             ui.icon(icons::CONN).size(13).text_color(l.accent);

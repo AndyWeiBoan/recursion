@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -89,7 +88,7 @@ pub struct State {
     pub there: bool,
     /// Closed by its own button: nothing is unfolded when it is opened again.
     pub leaving: bool,
-    file: Option<(String, Option<SystemTime>, Rc<Words>)>,
+    file: Option<(String, Option<remote::When>, Rc<Words>)>,
     /// The words a thread is to be begun about: the message, and what of it.
     pub about: Option<(String, String)>,
     /// Several of the documents are being chosen, to do something with all of them.
@@ -808,7 +807,11 @@ impl Window {
                     }
                     self.acts.extend(self.mat.waits.keys().map(|id| Act::Send(json!({ "t": "doc_get", "session": p, "doc": id }))));
                 }
-                ui.show_file_dialog("mat-save", cpui::FileDialog::open_folder().title(tr!("存到哪個資料夾")));
+                if crate::sys::WEB {
+                    self.mat.into = Some(PathBuf::new());
+                } else {
+                    ui.show_file_dialog("mat-save", cpui::FileDialog::open_folder().title(tr!("存到哪個資料夾")));
+                }
             }
             Some(_) => self.acts.push(Act::Sure {
                 title: tr!("從清單移除 {} 項？", picked.len()),
@@ -833,7 +836,16 @@ impl Window {
         if files.is_empty() && unsaved.is_empty() {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (n, lost) = (files.len(), unsaved.join(tr!("、")));
+            files.into_iter().for_each(|f| self.take_out(f, false));
+            let all = unsaved.is_empty() && self.away.is_none();
+            self.acts.push(Act::Saved(if unsaved.is_empty() { tr!("開始下載 {n} 個檔案") } else { tr!("存了 {n} 個，{} 個存不了：{}", unsaved.len(), lost) }, all));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let far = self.far.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
         self.soon(ui.waker(), far, move || {
             let mut bad = copy_all(&files, &to);
             let n = files.len() - bad.len();
@@ -1028,13 +1040,14 @@ impl Window {
         }
         let file = remote::at(&root, path);
         // Another computer's comes first; one that came before is shown meanwhile.
-        let came = remote::want(&file, ui.waker());
-        if came.is_none() && !file.is_file() {
+        // In a browser, one that isn't to be seen here isn't fetched whole to say so.
+        let came = if crate::sys::WEB && !in_words(&file) { Some(Ok(())) } else { remote::want(&file, ui.waker()) };
+        if came.is_none() && !crate::sys::is_file(&file) {
             ui.column().fill().center().children(|ui| drop(ui.spinner()));
             return;
         }
         // Read again only when it was written.
-        let when = file.metadata().and_then(|m| m.modified()).ok();
+        let when = remote::when(&file);
         if self.mat.file.as_ref().is_none_or(|(p, w, _)| p != path || *w != when) {
             self.mat.file = Some((path.into(), when, Rc::new(words_of(&file))));
         }
@@ -1139,7 +1152,7 @@ fn copy_all(files: &[PathBuf], to: &Path) -> Vec<String> {
     for f in files {
         let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (stem, end) = name.rsplit_once('.').filter(|x| !x.0.is_empty()).map_or((name.as_str(), String::new()), |(s, e)| (s, format!(".{e}")));
-        let copied = (1..1000).map(|n| to.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){end}") })).find(|p| !p.exists()).is_some_and(|p| remote::ready(f).is_ok() && std::fs::copy(f, p).is_ok());
+        let copied = (1..1000).map(|n| to.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){end}") })).find(|p| !p.exists()).is_some_and(|p| remote::ready(f).is_ok() && crate::sys::fs::copy(f, p).is_ok());
         if !copied {
             bad.push(name);
         }
@@ -1225,15 +1238,25 @@ fn is_picture(a: &Artifact) -> bool {
     a.kind == "file" && media::is_picture(&a.target)
 }
 
+/// Whether a file's words are shown here, by its kind.
+fn in_words(file: &Path) -> bool {
+    file.extension().is_some_and(|e| ["md", "txt", "log", "csv", "json"].contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
 /// A file's words, by its kind; the first of a long one.
 fn words_of(file: &Path) -> Words {
     const MOST: u64 = 400_000;
     let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if !["md", "txt", "log", "csv", "json"].contains(&kind.as_str()) {
-        return if file.is_file() { Words::Not } else { Words::Gone };
+    if !in_words(file) {
+        return if crate::sys::WEB || file.is_file() { Words::Not } else { Words::Gone };
     }
     let mut b = Vec::new();
-    if std::fs::File::open(file).and_then(|f| f.take(MOST).read_to_end(&mut b)).is_err() {
+    let read = if crate::sys::WEB {
+        crate::sys::fs::read(file).map(|all| b.extend(all.into_iter().take(MOST as usize)))
+    } else {
+        crate::sys::fs::File::open(file).and_then(|f| f.take(MOST).read_to_end(&mut b)).map(drop)
+    };
+    if read.is_err() {
         return Words::Gone;
     }
     let mut text = String::from_utf8_lossy(&b).into_owned();
@@ -1297,17 +1320,17 @@ mod tests {
 
     #[test]
     fn copies_stand_beside_what_is_there() {
-        let dir = std::env::temp_dir().join(format!("rq-copy-{}", std::process::id()));
+        let dir = crate::sys::temp_dir().join(format!("rq-copy-{}", crate::sys::id()));
         let (a, b, to) = (dir.join("a"), dir.join("b"), dir.join("to"));
         for d in [&a, &b, &to] {
-            std::fs::create_dir_all(d).unwrap();
+            crate::sys::fs::create_dir_all(d).unwrap();
         }
-        std::fs::write(a.join("x.png"), "1").unwrap();
-        std::fs::write(b.join("x.png"), "2").unwrap();
-        std::fs::write(to.join("x.png"), "old").unwrap();
+        crate::sys::fs::write(a.join("x.png"), "1").unwrap();
+        crate::sys::fs::write(b.join("x.png"), "2").unwrap();
+        crate::sys::fs::write(to.join("x.png"), "old").unwrap();
         assert_eq!(super::copy_all(&[a.join("x.png"), b.join("x.png"), a.join("gone.md")], &to), ["gone.md"]);
-        let read = |n: &str| std::fs::read_to_string(to.join(n)).unwrap();
+        let read = |n: &str| crate::sys::fs::read_to_string(to.join(n)).unwrap();
         assert_eq!([read("x.png"), read("x (2).png"), read("x (3).png")], ["old", "1", "2"]);
-        std::fs::remove_dir_all(&dir).ok();
+        crate::sys::fs::remove_dir_all(&dir).ok();
     }
 }

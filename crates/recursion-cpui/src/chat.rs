@@ -379,10 +379,19 @@ fn earlier(m: &Msg) -> String {
 }
 
 /// Opens a file or address with what the system opens it with.
+#[cfg(target_arch = "wasm32")]
+pub fn open_with_system(what: &str) {
+    if crate::web::on_net(what) || what.starts_with("mailto:") {
+        let _ = web_sys::window().map(|w| w.open_with_url_and_target_and_features(what, "_blank", "noopener"));
+    }
+}
+
+/// Opens a file or address with what the system opens it with.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open_with_system(what: &str) {
     let with = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     if let Ok(mut child) = std::process::Command::new(with).arg(what).spawn() {
-        std::thread::spawn(move || child.wait());
+        crate::sys::thread::spawn(move || child.wait());
     }
 }
 
@@ -1352,7 +1361,7 @@ pub fn subs(ui: &mut Ui<'_>, chat: &Chat, all: &[&Msg], alive: bool, unfolded: &
     });
     one_open(unfolded, &keys, &before);
     if how.contains(&Stands::Runs) {
-        ui.request_repaint_after(std::time::Duration::from_secs(1));
+        ui.request_repaint_after(crate::sys::time::Duration::from_secs(1));
     }
 }
 
@@ -1476,7 +1485,7 @@ fn inquiry(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, panel: &s
         flip(unfolded, &key);
     }
     if m.state == "answering" {
-        ui.request_repaint_after(std::time::Duration::from_secs(1));
+        ui.request_repaint_after(crate::sys::time::Duration::from_secs(1));
     }
     if !open {
         return;

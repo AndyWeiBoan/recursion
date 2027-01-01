@@ -122,7 +122,7 @@ fn step(changes: &[(usize, usize)], at: usize, top: usize, end: usize, on: bool)
 }
 
 fn lines(s: &Side) -> Vec<Line> {
-    let d = TextDiff::configure().timeout(std::time::Duration::from_millis(300)).diff_lines(&s.before, &s.after);
+    let d = TextDiff::configure().timeout(crate::sys::time::Duration::from_millis(300)).diff_lines(&s.before, &s.after);
     let lang = syntax::lang(&s.path);
     // What a line leaves open, before and after each by its own.
     let (mut was, mut is) = (Open::default(), Open::default());

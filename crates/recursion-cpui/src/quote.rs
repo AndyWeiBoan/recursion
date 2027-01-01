@@ -71,11 +71,25 @@ pub fn set_over(ui: &mut Ui<'_>, was: bool, r: &Response) {
 }
 
 /// What tells a row can be dragged, under the pointer: in the room at its left, so nothing moves.
+/// The pointer goes through it to the row: an icon would take it from the row, which would then
+/// put the icon away, and have the pointer again, at every frame.
 pub fn grip(ui: &mut Ui<'_>, over: bool, left: f32) {
     if over {
         let c = ui.theme().muted_foreground;
-        ui.row().absolute().left(left).top(0).bottom(0).items_center().children(|ui| drop(ui.icon(icons::GRIP).size(12).text_color(c)));
+        ui.row().absolute().left(left).top(0).bottom(0).items_center().children(|ui| {
+            ui.canvas(12, 12).pointer_events_none().paint(|p| {
+                for (x, y) in [(3.5, 1.5), (3.5, 5.0), (3.5, 8.5), (6.5, 1.5), (6.5, 5.0), (6.5, 8.5)] {
+                    p.rounded(cpui::Rect::new(x, y, 2.0, 2.0), 1.0, c);
+                }
+            });
+        });
     }
+}
+
+/// Whether something is on its way that the box of `panel` takes, which says so by its border: of
+/// this chat, or `files` from another program.
+pub fn coming(ui: &Ui<'_>, panel: &str, files: bool) -> bool {
+    files && ui.files_hovering() || ui.drag_payload::<Carried>().is_some_and(|c| c.panel == panel)
 }
 
 /// What is carried goes along with the pointer.

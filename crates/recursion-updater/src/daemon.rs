@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 
-/// As long as the app waits (PATIENCE in src-tauri/src/lib.rs): a computer short of memory is slow.
+/// As long as the app waits: a computer short of memory is slow.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 pub struct Found {
@@ -160,7 +160,7 @@ fn at_work(state: &Value, roster: &Value) -> Option<Vec<Value>> {
 }
 
 /// The programs a daemon starts, which it looks for beside itself.
-const HELPERS: [&str; 3] = ["recursion-rules", "recursion-agent", "recursion-stt"];
+const HELPERS: [&str; 2] = ["recursion-agent", "recursion-stt"];
 
 /// Beside it, then renamed: the file of a program that runs can't be written to.
 fn put(from: &Path, to: &Path) -> std::io::Result<()> {

@@ -76,9 +76,6 @@ fn tools() -> Value {
     all.as_array_mut().unwrap().extend(crate::agents::catalog::tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::knowledge::tools().as_array().unwrap().clone());
     all.as_array_mut().unwrap().extend(crate::memory::tools().as_array().unwrap().clone());
-    if crate::workflows::SHOWN {
-        all.as_array_mut().unwrap().extend(crate::workflows::tools().as_array().unwrap().clone());
-    }
     all.as_array_mut().unwrap().extend(spell_tools().as_array().unwrap().clone());
     all
 }
@@ -93,7 +90,7 @@ fn spell_tools() -> Value {
         },
         {
             "name": "spell_write",
-            "description": "Add a spell for the human, or change one (by its name): its name (its /command, no spaces) and its prompt, written to the agents in the first person as the human (\"Answer with…\", \"Show me…\"). Only when the human asks for it. A spell that does something of its own (Debate) takes a new name only. The human sees the change in Settings › Spells at once.",
+            "description": "Add a spell for the human, or change one (by its name): its name (its /command, no spaces) and its prompt, written to the agents in the first person as the human (\"Answer with…\", \"Show me…\"). Only when the human asks for it. A spell that does something of its own (Swarm) takes a new name only. The human sees the change in Settings › Spells at once.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -107,7 +104,7 @@ fn spell_tools() -> Value {
         },
         {
             "name": "spell_delete",
-            "description": "Delete one of the human's spells, by name. Only when the human asks for it. Debate can only be hidden (spell_write hidden: true).",
+            "description": "Delete one of the human's spells, by name. Only when the human asks for it. Swarm can only be hidden (spell_write hidden: true).",
             "inputSchema": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] }
         }
     ])
@@ -251,12 +248,6 @@ impl App {
         }
         if name == "chat_read" {
             return match self.chat_read(panel, member, args) {
-                Ok(t) => text(t, false),
-                Err(e) => text(e, true),
-            };
-        }
-        if name.starts_with("workflow_") {
-            return match self.workflow_tool(panel, alias, name, args) {
                 Ok(t) => text(t, false),
                 Err(e) => text(e, true),
             };
@@ -423,13 +414,17 @@ To revise it, call doc_write again with id \"{}\".",
     fn spell_tool(&self, name: &str, args: &Value) -> Result<String, String> {
         use crate::model::Spell;
         let arg = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-        let line = |s: &Spell| format!("/{}{}: {}", s.name, if s.hidden { " (hidden)" } else { "" }, if s.action.is_some() { "(starts a debate on what was typed, with the @named)".to_string() } else { s.prompt.clone() });
+        let line = |s: &Spell| format!("/{}{}: {}", s.name, if s.hidden { " (hidden)" } else { "" }, if s.action.is_some() { "(does something of its own with what was typed, not a prompt)".to_string() } else { s.prompt.clone() });
         let mut st = self.state.lock().unwrap();
         let list = st.spells.get_or_insert_with(Vec::new);
         let named = arg("name").map(|n| n.trim_start_matches('/').to_string());
         let at = named.as_ref().and_then(|n| list.iter().position(|s| s.name.eq_ignore_ascii_case(n)));
         let out = match name {
-            "spell_list" => return Ok(if list.is_empty() { "No spells yet.".into() } else { list.iter().map(line).collect::<Vec<_>>().join("\n") }),
+            "spell_list" => return Ok({
+                // Not those for what is gone (ui/src/retired.ts): their tools are no longer there.
+                let live: Vec<String> = list.iter().filter(|s| s.id != "workflow" && s.action.as_deref() != Some("debate")).map(line).collect();
+                if live.is_empty() { "No spells yet.".into() } else { live.join("\n") }
+            }),
             "spell_write" => {
                 let n = named.ok_or("Give the spell's `name`.")?;
                 let mut s = match at {
@@ -438,7 +433,7 @@ To revise it, call doc_write again with id \"{}\".",
                 };
                 if let Some(p) = arg("prompt") {
                     if s.action.is_some() {
-                        return Err(format!("/{} starts a debate: it has no prompt to change, only its name.", s.name));
+                        return Err(format!("/{} does something of its own: it has no prompt to change, only its name.", s.name));
                     }
                     s.prompt = p;
                 }

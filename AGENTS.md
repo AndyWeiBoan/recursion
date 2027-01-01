@@ -5,8 +5,8 @@
 - The app's window is `crates/recursion-cpui`: Rust, drawn with CPUI. Changes to what people see go here.
 - `ui/src` (React) is the page the daemon serves to a browser on another computer
   (`crates/recursiond/src/webui.rs`). The app's window no longer shows it.
-- `src-tauri` is the window from before 2.0. It isn't in the packages; its icons, `Info.plist` and
-  version number still are used. How the parts fit together: `SPEC.md`.
+- `packaging` holds the app's icons, `Info.plist` and where updates are asked for. How the parts fit
+  together: `SPEC.md`.
 - The window's words are written in Traditional Chinese in `tr!("…")`, each with its English in
   `crates/recursion-cpui/locales/en.json`: one without a translation doesn't build.
 

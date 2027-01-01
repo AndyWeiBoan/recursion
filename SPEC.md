@@ -19,14 +19,13 @@ stopping an agent or a terminal.
 | `recursion-updater` | `crates/recursion-updater` | Finds and installs releases, and changes the running daemon for the new one. If that one doesn't start, the data and the old daemon are put back. |
 | `recursion-agent` | `crates/recursion-agent` | The built-in agent, for models behind an OpenAI-compatible address (Ollama, LM Studio, vLLM and others), spoken to over the Agent Client Protocol. |
 | `recursion-stt` | `tools/recursion-stt` | Dictation, on this computer. Its model is loaded only while someone dictates. |
-| `recursion-rules` | `tools/recursion-rules` | Runs the checks of a workflow's steps, written in Starlark, with no net and no files written. |
 
-Two more folders are not the app's window:
+Two more folders:
 
 - `ui/src` (React) is built into the daemon, which serves it to a browser on another computer when
   `~/.recursion/listen.json` lets it be reached (`crates/recursiond/src/webui.rs`).
-- `src-tauri` is the window from before 2.0. It isn't in the packages. Its icons, `Info.plist` and version
-  number still are used.
+- `packaging` holds the app's icons, `Info.plist`, entitlements, and where updates are asked for with the key they are
+  signed by.
 
 ## How they talk
 

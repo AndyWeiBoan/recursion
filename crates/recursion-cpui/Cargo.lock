@@ -159,8 +159,6 @@ dependencies = [
 [[package]]
 name = "alacritty_terminal"
 version = "0.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bda177466b9524d59f1b12f0dd30b68696788e9992a7e959021c4a0ed96fcf59"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
@@ -2502,6 +2500,7 @@ dependencies = [
  "dispatch2",
  "futures-util",
  "image",
+ "js-sys",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2518,6 +2517,10 @@ dependencies = [
  "similar",
  "tokio",
  "tokio-tungstenite",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]

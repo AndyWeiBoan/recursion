@@ -10,7 +10,7 @@ use cpui::{Align, Color, Font, Path, Rect, Sizing, StrokeStyle, Theme, Ui};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 fn string(v: &Value) -> &str {
     v.as_str().unwrap_or_default()

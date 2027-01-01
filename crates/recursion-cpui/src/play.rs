@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 type Ptr = *mut c_void;
 
@@ -257,7 +257,11 @@ pub enum Do {
     Size(u32, u32),
 }
 
+#[cfg(target_arch = "wasm32")]
+pub use crate::page::Player;
+
 /// Something being played. It stops when this goes.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Player {
     to: Sender<Do>,
     pub now: Arc<Mutex<Now>>,
@@ -270,13 +274,14 @@ pub fn cannot() -> &'static str {
     tr!("這裡無法播放這個格式")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Player {
     /// Of a file, waiting at `from` seconds; `size`: with pictures, so large.
     pub fn new(path: &Path, size: Option<(u32, u32)>, from: f64, waker: Waker) -> Player {
         let (to, rx) = channel();
         let now = Arc::new(Mutex::new(Now { at: from, ..Now::default() }));
         let (path, seen) = (path.to_path_buf(), now.clone());
-        let _ = std::thread::Builder::new().name("player".into()).spawn(move || {
+        let _ = crate::sys::thread::Builder::new().name("player".into()).spawn(move || {
             if let Err(why) = crate::remote::ready(&path).map_err(|_| cannot()).and_then(|_| play(&path, size, from, &seen, &rx, &waker)) {
                 let mut n = seen.lock().unwrap();
                 (n.failed, n.playing) = (Some(why), false);
@@ -425,11 +430,12 @@ fn play(path: &Path, size: Option<(u32, u32)>, from: f64, now: &Mutex<Now>, rx: 
 }
 
 /// The longest sound whose loudness is worked out.
-const LONG: f64 = 15.0 * 60.0;
+pub const LONG: f64 = 15.0 * 60.0;
 /// How finely it is read.
-const FINE: usize = 600;
+pub const FINE: usize = 600;
 
 /// How long a sound is, and how loud along it (waveOf in ui/src/AudioCard.tsx; not of a long one).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn wave(path: &Path) -> Option<(f64, Vec<f32>)> {
     let g = gst()?;
     // Few samples are plenty to draw.
@@ -476,7 +482,7 @@ mod tests {
         let since = Instant::now();
         while !f(&mut p.now.lock().unwrap()) {
             assert!(since.elapsed() < Duration::from_secs(8), "never: {what}");
-            std::thread::sleep(Duration::from_millis(5));
+            crate::sys::thread::sleep(Duration::from_millis(5));
         }
     }
 

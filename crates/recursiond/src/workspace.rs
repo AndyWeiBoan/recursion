@@ -1719,8 +1719,8 @@ impl Workspace {
     pub fn release_interrupted(&mut self) -> usize {
         let mut n = 0;
         for t in self.todo_lists.iter_mut().flat_map(|l| l.items.iter_mut()) {
-            // A script step Recursion runs itself has no worker; it is run again from its step.
-            if t.state == TaskState::Doing && t.worker.is_some() {
+            // (A script step of a workflow's old run has no worker.)
+            if t.state == TaskState::Doing && (t.worker.is_some() || t.script.is_some()) {
                 t.state = TaskState::Todo;
                 let by = t.worker.take().unwrap_or_default();
                 t.log.push(TaskEvent { at: now_ms(), by, what: "interrupted".into(), msg: Some("Recursion restarted".into()) });
@@ -1796,10 +1796,8 @@ impl Workspace {
                 },
                 None => gone(),
             },
-            RefKind::Workflow => match &r.item {
-                Some(step) => format!("(reference: step {step} of a workflow, \"{}\" — read the workflow with workflow_read, workflow \"{}\")", r.title, r.id),
-                None => format!("(reference: workflow \"{}\" — read it with workflow_read, workflow \"{}\")", r.title, r.id),
-            },
+            // Kept in old messages; there are no workflows to read any more.
+            RefKind::Workflow => format!("(reference: workflow \"{}\", which Recursion no longer keeps)", r.title),
             RefKind::Poll => match self.polls.iter().find(|p| p.id == r.id && !p.removed) {
                 Some(p) => format!("(reference: poll #{} \"{}\" — read it with poll_read, poll \"#{}\")", p.num, p.question, p.num),
                 None => gone(),

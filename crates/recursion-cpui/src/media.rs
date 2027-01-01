@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::{Duration, Instant};
+use crate::sys::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -176,9 +176,10 @@ impl Default for Media {
 }
 
 /// Reads a picture, no larger than wanted.
+#[cfg(not(target_arch = "wasm32"))]
 fn read(path: &Path, want: Want) -> Option<(Bitmap, u64)> {
     use image::ImageDecoder;
-    let bytes = std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= 64 << 20).and_then(|_| std::fs::read(path).ok())?;
+    let bytes = crate::sys::len(path).filter(|n| *n <= 64 << 20).and_then(|_| crate::sys::fs::read(path).ok())?;
     let svg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
     // How large it is to be, of one so large.
     let size = |w: f64, h: f64, grow: bool| {
@@ -214,6 +215,7 @@ fn read(path: &Path, want: Want) -> Option<(Bitmap, u64)> {
 }
 
 /// An SVG's, by itself: nothing it names is fetched or read.
+#[cfg(not(target_arch = "wasm32"))]
 fn drawn(bytes: &[u8], size: impl Fn(f64, f64) -> (u32, u32)) -> Option<image::RgbaImage> {
     use resvg::{tiny_skia, usvg};
     let mut o = usvg::Options::default();
@@ -295,10 +297,29 @@ impl Media {
 
     fn job(&mut self, waker: Waker, job: Job) {
         let back = self.back.0.clone();
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::sys::later(async move {
+                let _ = back.send(match job {
+                    Job::Picture(p, want) => {
+                        let (square, size) = match want {
+                            Want::Square(s) => (true, (s, s)),
+                            Want::Within(w, h) => (false, (w, h)),
+                        };
+                        let got = crate::page::read(&p, square, size, want == WHOLE).await;
+                        Done::Picture(p, want, got)
+                    }
+                    Job::Wave(p) => { let got = crate::page::loudness(&p).await; Done::Wave(p, got) }
+                });
+                waker.wake();
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
         let to = self.to.get_or_insert_with(|| {
             let (to, jobs) = channel();
             // One at a time: many pictures aren't all held whole at once.
-            let _ = std::thread::Builder::new().name("media".into()).spawn(move || {
+            let _ = crate::sys::thread::Builder::new().name("media".into()).spawn(move || {
                 for j in jobs {
                     let done = match j {
                         Job::Picture(p, want) => { let got = remote::ready(&p).ok().and_then(|_| read(&p, want)); Done::Picture(p, want, got) }
@@ -313,6 +334,7 @@ impl Media {
             to
         });
         let _ = to.send(job);
+        }
     }
 
     /// The picture as wanted: nothing while it is read, in it nothing if it can't be.
@@ -524,8 +546,17 @@ impl Media {
 
     /// Asks where a copy of it is to be put.
     pub fn save(&mut self, ui: &mut Ui<'_>, from: PathBuf) {
-        ui.show_file_dialog("media-save", FileDialog::save_file().file_name(from.file_name().map_or("file".into(), |n| n.to_string_lossy().to_string())));
+        // A browser asks by itself, or puts it where it puts all.
+        if !crate::sys::WEB {
+            ui.show_file_dialog("media-save", FileDialog::save_file().file_name(from.file_name().map_or("file".into(), |n| n.to_string_lossy().to_string())));
+        }
         self.saving = Some(from);
+    }
+
+    /// In a browser: what is to be downloaded.
+    #[cfg(target_arch = "wasm32")]
+    pub fn to_save(&mut self) -> Option<PathBuf> {
+        self.saving.take()
     }
 
     fn play_of(&mut self, id: &str, path: &Path) -> &mut Play {
@@ -834,11 +865,13 @@ impl Play {
 impl Window {
     /// What is over all else: a picture looked at whole, a video in all of the window.
     pub fn media_over(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(target_arch = "wasm32")]
+        self.page_news(ui);
         if let Some(to) = ui.file_dialog_result("media-save").and_then(|p| p.first().cloned()) {
             if let Some(from) = self.media.saving.take().filter(|f| *f != to) {
                 let far = self.far.is_some();
                 self.soon(ui.waker(), far, move || {
-                    let done = remote::ready(&from).and_then(|_| std::fs::copy(&from, &to).map_err(|e| e.to_string()));
+                    let done = remote::ready(&from).and_then(|_| crate::sys::fs::copy(&from, &to).map_err(|e| e.to_string()));
                     Some(Act::Say(match done {
                         Ok(_) => tr!("已存到 {}", to.display()),
                         Err(e) => tr!("存不了：{e}"),
@@ -874,8 +907,13 @@ impl Window {
                 ui.spacer();
                 if glass(ui, tr!("複製圖片"), icons::COPY, 30.0, 0.0).clicked() {
                     if let Some(i) = got.as_ref().and_then(|g| g.as_ref()).and_then(|g| ClipboardImage::from_bitmap(&g.0)) {
-                        ui.copy_image(i);
-                        self.acts.push(Act::Say(tr!("已複製圖片").into()));
+                        #[cfg(target_arch = "wasm32")]
+                        crate::page::copy_image(&i, ui.waker());
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            ui.copy_image(i);
+                            self.acts.push(Act::Say(tr!("已複製圖片").into()));
+                        }
                     }
                 }
                 if glass(ui, tr!("另存新檔"), icons::DOWNLOAD, 30.0, 0.0).clicked() {
@@ -1016,7 +1054,7 @@ mod tests {
                 return;
             }
             assert!(since.elapsed() < Duration::from_secs(8), "never: {what}");
-            std::thread::sleep(Duration::from_millis(8));
+            crate::sys::thread::sleep(Duration::from_millis(8));
         }
     }
 
@@ -1049,8 +1087,8 @@ mod tests {
 
     #[test]
     fn only_a_copy_is_there_once() {
-        let dir = std::env::temp_dir().join(format!("cpui-media-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::sys::temp_dir().join(format!("cpui-media-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&dir).unwrap();
         // Alike in their middle, but not at one end; and a copy of the first.
         for (name, end) in [("a.png", 0u8), ("b.png", 255), ("copy.png", 0)] {
             image::RgbImage::from_fn(600, 256, |x, _| image::Rgb([if x < 60 { end } else { 128 }; 3])).save(dir.join(name)).unwrap();
@@ -1061,7 +1099,7 @@ mod tests {
         h.frame();
         let there = |h: &Harness<Window>, name: &str| h.all(Role::Image).iter().any(|i| i.name() == Some(name));
         assert!(there(&h, "a.png") && there(&h, "b.png") && !there(&h, "copy.png"));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::sys::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A chat left at once, before its video has a picture: nothing goes on for it; back, it is there.
@@ -1077,11 +1115,11 @@ mod tests {
         h.frame();
         assert!(h.app.media.plays.values().all(|p| p.player.is_none()));
         // Its thread ends as well.
-        let players = || std::fs::read_dir("/proc/self/task").unwrap().flatten().filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == "player")).count();
+        let players = || crate::sys::fs::read_dir("/proc/self/task").unwrap().flatten().filter(|t| crate::sys::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == "player")).count();
         let since = Instant::now();
         while players() > 0 {
             assert!(since.elapsed() < Duration::from_secs(8), "still {}", players());
-            std::thread::sleep(Duration::from_millis(20));
+            crate::sys::thread::sleep(Duration::from_millis(20));
         }
         h.app.open = Some("p".into());
         until(&mut h, "its first picture", |m| m.plays.values().any(|p| p.picture.is_some()));
@@ -1089,8 +1127,8 @@ mod tests {
 
     #[test]
     fn a_picture_looked_at_whole_is_made_larger_and_smaller_where_the_pointer_is() {
-        let dir = std::env::temp_dir().join(format!("rq-look-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::sys::temp_dir().join(format!("rq-look-{}", crate::sys::id()));
+        crate::sys::fs::create_dir_all(&dir).unwrap();
         image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([x as u8, y as u8, 120])).save(dir.join("a.png")).unwrap();
         let mut h = window(&dir.to_string_lossy(), vec![call("1", 1, "a.png", "一張圖")]);
         let s = Share::of("1", "a.png").unwrap();
@@ -1134,7 +1172,7 @@ mod tests {
         }
         h.click_at((60.0, 200.0));
         assert!(h.app.media.open.is_none());
-        std::fs::remove_dir_all(&dir).ok();
+        crate::sys::fs::remove_dir_all(&dir).ok();
     }
 
     /// Pictures, a sound and a video in a chat, looked at and played, with files of `MEDIA`.
@@ -1207,7 +1245,7 @@ mod tests {
     #[ignore = "measures"]
     fn what_a_video_costs() {
         let used = || { let mut u: libc::rusage = unsafe { std::mem::zeroed() }; unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) }; (u.ru_utime.tv_sec + u.ru_stime.tv_sec) as f64 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) as f64 / 1e6 };
-        let held = || std::fs::read_to_string("/proc/self/smaps_rollup").unwrap().lines().find(|l| l.starts_with("Pss:")).unwrap().split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024;
+        let held = || crate::sys::fs::read_to_string("/proc/self/smaps_rollup").unwrap().lines().find(|l| l.starts_with("Pss:")).unwrap().split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024;
         let said = json!({ "id": "t", "seq": 2, "from": "a", "turn": true, "kind": "text", "text": "影片" });
         let mut h = window(&std::env::var("MEDIA").unwrap(), vec![said.clone()]);
         h.frame();
@@ -1219,14 +1257,14 @@ mod tests {
         let (t, c, mut n) = (Instant::now(), used(), 0);
         while t.elapsed() < Duration::from_secs(4) {
             let new = h.app.media.plays.values().any(|p| p.player.as_ref().is_some_and(|p| p.now.lock().unwrap().picture.is_some()));
-            if new { h.frame(); n += 1; } else { std::thread::sleep(Duration::from_millis(2)); }
+            if new { h.frame(); n += 1; } else { crate::sys::thread::sleep(Duration::from_millis(2)); }
         }
         let s = t.elapsed().as_secs_f64();
         println!("COST playing: {:.0} frames/s, {:.0} % of a core, {} MB", n as f64 / s, (used() - c) / s * 100.0, held());
         h.app.open = None;
         h.frame();
         h.frame();
-        std::thread::sleep(Duration::from_millis(500));
+        crate::sys::thread::sleep(Duration::from_millis(500));
         println!("COST after {} MB", held());
     }
 }

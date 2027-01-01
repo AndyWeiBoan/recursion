@@ -11,7 +11,7 @@ use cpui::Ui;
 use serde_json::json;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::Duration;
+use crate::sys::time::Duration;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 enum Pick {

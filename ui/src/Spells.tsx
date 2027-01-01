@@ -30,10 +30,9 @@ export function SpellChip({ s, onRemove }: { s: SpellUse; onRemove?: () => void 
 }
 
 /** What a spell does in a line: its own, the seeded ones' (by id), else its prompt's start. */
-const SEEDED = ["draw", "pick", "show", "doc", "todo", "workflow"];
+const SEEDED = ["draw", "pick", "show", "doc", "todo"];
 export function spellDesc(s: Spell): string {
   if (s.desc) return s.desc;
-  if (s.action === "debate") return t("spell.debateNote");
   if (s.action === "swarm") return t("spell.swarmNote");
   if (SEEDED.includes(s.id)) return t(`spell.desc.${s.id}`);
   return s.prompt.replace(/`+/g, "").replace(/\s+/g, " ").trim();
@@ -121,16 +120,10 @@ function SpellEdit({ s, others, onDone, onDelete }: { s: Spell; others: Spell[];
       <label>{t("spell.name")}</label>
       <input autoFocus value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} />
       {name && bad && <div className="spell-err">{bad}</div>}
-      {s.action === "debate" ? (
-        <div className="spells-sub">{t("spell.debateNote")}</div>
-      ) : (
-        <>
-          <label>{t("spell.desc")}</label>
-          <input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={spellDesc({ ...s, desc: "" }) || t("spell.descHint")} />
-          <label>{t("spell.prompt")}</label>
-          <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={5} />
-        </>
-      )}
+      <label>{t("spell.desc")}</label>
+      <input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={spellDesc({ ...s, desc: "" }) || t("spell.descHint")} />
+      <label>{t("spell.prompt")}</label>
+      <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={5} />
       <div className="spell-acts">
         {onDelete && <button type="button" className="spell-del" onClick={onDelete}>{t("spell.deleteThis")}</button>}
         <button type="button" className="tk-btn" onClick={() => onDone(null)}>{t("spell.cancel")}</button>

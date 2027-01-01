@@ -1,0 +1,227 @@
+--- a/src/app/runner.rs	2027-01-01 13:56:59.205519747 +0800
++++ b/src/app/runner.rs	2027-01-01 13:56:59.236584416 +0800
+@@ -106,6 +106,7 @@
+             platform::web::set_wake(move || {
+                 let _ = wake.send_event(Event::Wake);
+             });
++            platform::web::listen_files();
+         }
+         let shared = Shared {
+             proxy,
+@@ -703,6 +704,10 @@
+                         self.window_event(event_loop, id, WindowEvent::Ime(ime));
+                     }
+                 }
++                #[cfg(target_arch = "wasm32")]
++                if let Some(view) = self.views.first_mut() {
++                    view.take_handed();
++                }
+                 self.update(event_loop, false);
+                 self.redraw_all();
+             }
+--- a/src/app/view.rs	2027-01-01 13:56:59.205519747 +0800
++++ b/src/app/view.rs	2027-01-01 13:56:59.236758667 +0800
+@@ -1212,6 +1212,32 @@
+         }
+     }
+ 
++    /// Files over the page or dropped on it, and pictures pasted in it.
++    #[cfg(target_arch = "wasm32")]
++    pub(super) fn take_handed(&mut self) {
++        use platform::web::Handed;
++        let zoom = self.ctx.zoom();
++        for what in platform::web::take_handed() {
++            let input = &mut self.ctx.input;
++            match what {
++                Handed::Over((x, y)) => {
++                    (input.pointer, input.file_hover) = (Some((x / zoom, y / zoom)), true);
++                }
++                Handed::Left => (input.pointer, input.file_hover) = (None, false),
++                Handed::Dropped((x, y), files) => {
++                    (input.pointer, input.file_hover) = (Some((x / zoom, y / zoom)), false);
++                    input.dropped.extend(files);
++                }
++                Handed::Pasted => {
++                    let held = if platform::web::apple() { ModifiersState::SUPER } else { ModifiersState::CONTROL };
++                    input.push_shortcut(Shortcut { mods: platform::mods(held), key: KeyCode::Char('v') });
++                }
++            }
++            self.touched = true;
++            self.redraw();
++        }
++    }
++
+     pub(super) fn input(&mut self, event: WindowEvent, trace: bool) {
+         let scale = self.input_scale();
+         match event {
+--- a/src/platform/files.js	1970-01-01 08:00:00.000000000 +0800
++++ b/src/platform/files.js	2027-01-01 13:56:59.214758518 +0800
+@@ -0,0 +1,68 @@
++// Files of the person's own computer: dropped on the page, picked or pasted. A page is never told where they
++// are: each goes by a name made up here (`/picked/<n>/<name>`), and the File itself waits in `cpuiFiles`
++// under it, for the app to read.
++const kept = globalThis.cpuiFiles ??= new Map();
++let n = 0;
++function keep(file) {
++  const path = `/picked/${++n}/${file.name.replace(/[\/\n]/g, '-') || 'file'}`;
++  kept.set(path, file);
++  return path;
++}
++const has = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files');
++
++async function png(file) {
++  if (file.type !== 'image/png') {
++    const image = await createImageBitmap(file);
++    const canvas = document.createElement('canvas');
++    [canvas.width, canvas.height] = [image.width, image.height];
++    canvas.getContext('2d').drawImage(image, 0, 0);
++    image.close();
++    file = await new Promise((done) => canvas.toBlob(done, 'image/png'));
++  }
++  return new Uint8Array(await file.arrayBuffer());
++}
++
++/** `over(x, y, paths)`: files are over the page (paths undefined), dropped ('' or a name a line), or gone
++ *  (x below 0), at a point of the canvas. `pasted(bytes)`: a picture, as PNG. */
++export function files(over, pasted) {
++  const at = (e, paths) => {
++    const r = document.querySelector('canvas')?.getBoundingClientRect();
++    over(e.clientX - (r?.left ?? 0), e.clientY - (r?.top ?? 0), paths);
++  };
++  for (const t of ['dragenter', 'dragover']) addEventListener(t, (e) => {
++    if (!has(e)) return;
++    e.preventDefault();
++    e.dataTransfer.dropEffect = 'copy';
++    at(e, undefined);
++  });
++  addEventListener('dragleave', (e) => { if (has(e) && !e.relatedTarget) over(-1, -1, undefined); });
++  addEventListener('drop', (e) => {
++    if (!has(e)) return;
++    e.preventDefault();
++    // A folder comes as a file that can't be read.
++    const all = [...e.dataTransfer.items].filter((i) => i.kind === 'file' && !i.webkitGetAsEntry?.()?.isDirectory);
++    at(e, all.map((i) => i.getAsFile()).filter(Boolean).map(keep).join('\n'));
++  });
++  // Before the hidden field has it. With words beside it (a spreadsheet's cells) the words are meant.
++  addEventListener('paste', (e) => {
++    const image = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
++    if (!image || e.clipboardData.getData('text/plain')) return;
++    e.preventDefault();
++    e.stopPropagation();
++    png(image).then(pasted, (why) => console.error('cpui: paste', why));
++  }, true);
++}
++
++/** The browser's own picker. `done` is told once: a path a line, '' if nothing was chosen, null if it can't open. */
++export function pick(many, accept, done) {
++  // Long after the click that asked for it, a browser ignores it without a word.
++  if (navigator.userActivation && !navigator.userActivation.isActive) return done(null);
++  const input = document.createElement('input');
++  Object.assign(input, { type: 'file', multiple: many, accept });
++  input.style.display = 'none';
++  document.body.append(input);
++  const end = (paths) => { input.remove(); done(paths); };
++  input.addEventListener('change', () => end([...input.files].map(keep).join('\n')), { once: true });
++  input.addEventListener('cancel', () => end(''), { once: true });
++  input.click();
++}
+--- a/src/platform/web.rs	2027-01-01 13:56:59.210019611 +0800
++++ b/src/platform/web.rs	2027-01-01 13:56:59.233658855 +0800
+@@ -149,3 +149,73 @@
+     let a = area.unwrap_or(crate::Rect::new(0.0, 0.0, 1.0, 20.0));
+     TELL.with(|tell| field(&canvas, focused, a.x, a.y, a.w, a.h, tell));
+ }
++
++#[wasm_bindgen::prelude::wasm_bindgen(module = "/src/platform/files.js")]
++extern "C" {
++    fn files(over: &Closure<dyn FnMut(f32, f32, Option<String>)>, pasted: &Closure<dyn FnMut(Vec<u8>)>);
++    fn pick(many: bool, accept: &str, done: JsValue);
++}
++
++/// What was done with files of the person's computer, until the window reads it.
++pub(crate) enum Handed {
++    /// Over the page, at a point of the canvas.
++    Over((f32, f32)),
++    Left,
++    Dropped((f32, f32), Vec<std::path::PathBuf>),
++    /// A picture was pasted: [`clipboard_image`] has it.
++    Pasted,
++}
++
++thread_local! {
++    static HANDED: RefCell<Vec<Handed>> = const { RefCell::new(Vec::new()) };
++    static IMAGE: RefCell<Option<crate::ClipboardImage>> = const { RefCell::new(None) };
++    static OVER: Closure<dyn FnMut(f32, f32, Option<String>)> = Closure::new(|x, y, paths: Option<String>| {
++        hand(match paths {
++            Some(paths) => Handed::Dropped((x, y), lines(&paths)),
++            None if x < 0.0 => Handed::Left,
++            None => Handed::Over((x, y)),
++        });
++    });
++    static PASTED: Closure<dyn FnMut(Vec<u8>)> = Closure::new(|png: Vec<u8>| {
++        if let Some(image) = crate::ClipboardImage::from_png(png) {
++            IMAGE.set(Some(image));
++            hand(Handed::Pasted);
++        }
++    });
++}
++
++fn lines(paths: &str) -> Vec<std::path::PathBuf> {
++    paths.lines().map(Into::into).collect()
++}
++
++fn hand(what: Handed) {
++    HANDED.with_borrow_mut(|all| all.push(what));
++    WAKE.with_borrow(|wake| if let Some(wake) = wake { wake() });
++}
++
++/// Takes files dropped on the page, and pictures pasted in it.
++pub(crate) fn listen_files() {
++    OVER.with(|over| PASTED.with(|pasted| files(over, pasted)));
++}
++
++pub(crate) fn take_handed() -> Vec<Handed> {
++    HANDED.take()
++}
++
++/// The picture just pasted, once: a page can't look at the clipboard by itself.
++pub(crate) fn clipboard_image() -> Option<crate::ClipboardImage> {
++    IMAGE.take()
++}
++
++/// Files only: a page can't name a folder, or a place to save to.
++pub(crate) fn show_file_dialog(dialog: crate::file_dialog::FileDialog, done: super::Done) {
++    use crate::file_dialog::FileDialogKind;
++    let many = match dialog.kind {
++        FileDialogKind::OpenFile => false,
++        FileDialogKind::OpenFiles => true,
++        _ => return done(None),
++    };
++    let accept: Vec<String> = (dialog.filters.iter()).flat_map(|f| &f.extensions).map(|e| format!(".{e}")).collect();
++    let told = Closure::once_into_js(move |paths: Option<String>| done(paths.map(|paths| lines(&paths))));
++    pick(many, &accept.join(","), told);
++}
+--- a/src/platform.rs	2027-01-01 13:56:59.213517635 +0800
++++ b/src/platform.rs	2027-01-01 13:56:59.235172865 +0800
+@@ -114,7 +114,9 @@
+     let image = apple::clipboard_image().and_then(ClipboardImage::from_png);
+     #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+     let image = linux::image().and_then(ClipboardImage::from_png);
+-    #[cfg(any(target_os = "android", target_arch = "wasm32"))]
++    #[cfg(target_arch = "wasm32")]
++    let image = web::clipboard_image();
++    #[cfg(target_os = "android")]
+     let image = None;
+     image
+ }
+@@ -179,7 +181,9 @@
+     apple::show_file_dialog(dialog, done);
+     #[cfg(windows)]
+     windows::show_file_dialog(window, dialog, done);
+-    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
++    #[cfg(target_arch = "wasm32")]
++    web::show_file_dialog(dialog, done);
++    #[cfg(any(target_os = "ios", target_os = "android"))]
+     done(None);
+     #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+     {

@@ -644,7 +644,7 @@ impl Hub {
     pub fn task_answer(self: &Arc<Self>, panel: &str, list: &str, item: &str, choice: usize) -> Result<(), String> {
         let agent = self.lead_of(panel, list);
         let (plan, lb, title, ask, worker) = self.with_list(panel, list, |l| {
-            let i = find_task(l, item).ok_or_else(|| tr!("err.noTask"))?;
+            let i = find_task(l, item).ok_or_else(|| tr!("project.err.noTask"))?;
             let lb = labels(&l.items)[i].clone();
             let t = &mut l.items[i];
             let a = t.ask.as_mut().filter(|a| a.answer.is_none()).ok_or_else(|| tr!("project.err.noAsk"))?;
@@ -1305,7 +1305,7 @@ mod tests {
         l.auto = Some(Auto::default());
         let ok = |_: &str| None;
         let mut pool = super::super::auto::Pool { room: 5, project: true, running: vec![], full_why: None, coming: vec![], ok: &ok, adds: vec![] };
-        let (wakes, lines, _) = super::super::auto::hand_out_for_test(&mut l, &[], &mut pool);
+        let (wakes, lines) = super::super::auto::hand_out_for_test(&mut l, &[], &mut pool);
         assert!(wakes.is_empty());
         // a and c get a worker each; b waits for a (inside ui/).
         let adds: Vec<Option<String>> = pool.adds.iter().map(|a| a.task_id.clone()).collect();

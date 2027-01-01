@@ -7,7 +7,7 @@ import { onEditorSelection } from "./editorSel";
 import { onKnowledgeEvent } from "./knowledgeStore";
 import { onMemoryEvent } from "./memoryStore";
 import { onDecisionsEvent } from "./decisions";
-import { onWorkflowEvent } from "./workflowStore";
+import { onRolesEvent } from "./rolesStore";
 import { agentBrowse } from "./browsers";
 import { setThreadView } from "./threadsUI";
 import type { Account, AgentKind, ChatSkill, Cmd, Member, Msg, ServerModel, State, TermInfo, Workspace } from "./types";
@@ -407,12 +407,9 @@ export async function connect() {
         case "editor_selection":
           onEditorSelection(m);
           break;
-        case "workflows":
-        case "workflows_changed":
-          onWorkflowEvent(m);
-          break;
-        case "workflow_started":
-        case "workflow_saved":
+        case "roles":
+        case "auto_changed":
+          onRolesEvent(m);
           break;
         case "knowledge":
         case "knowledge_saved":

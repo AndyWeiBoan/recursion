@@ -65,7 +65,7 @@ use model::{Dir, PanelKind, State};
 use pty::{TermEvent, TermInfo, Terms};
 use workspace::AgentKind;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
@@ -150,8 +150,6 @@ struct App {
     /// Welcome's questions by their request id → the chat each made: a question sent again
     /// (the line dropped before the answer came) goes to its chat instead of making another.
     home_asks: Mutex<HashMap<String, String>>,
-    /// The soonest a trigger comes due (ms; 0: look now, a trigger changed).
-    trig_soon: std::sync::atomic::AtomicU64,
 }
 
 /// An agent to add to a new chat (see `In::HomeChat`).
@@ -182,21 +180,6 @@ fn title_from(text: &str) -> String {
         out.push('…');
     }
     out
-}
-
-/// The human's edit of a draft, published as it is now.
-#[derive(Deserialize, Debug)]
-struct WorkflowEdit {
-    name: String,
-    #[serde(default)]
-    note: String,
-    steps: Vec<Vec<workflows::Spec>>,
-    #[serde(default)]
-    timeout_m: Option<u32>,
-    #[serde(default)]
-    max_agents: Option<u8>,
-    #[serde(default)]
-    sources: Option<workspace::Sources>,
 }
 
 /// Messages from a UI client.
@@ -308,10 +291,6 @@ enum In {
     RoleDelete { panel: String, id: String },
     /// The files in a run's folder (what its steps made).
     RunFiles { panel: String, plan: String },
-    /// The human tries a check command in this chat's project before saving it.
-    CheckTry { panel: String, cmd: String },
-    /// The human tries a rule before saving: on the latest run's folder of a workflow, if any.
-    RuleTry { panel: String, code: String, #[serde(default)] workflow: Option<String>, #[serde(default)] script: bool },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -473,8 +452,6 @@ enum In {
     PlanTaskSkip { panel: String, list: String, id: String },
     /// A run ended by the human: failed, the rest skipped.
     PlanEnd { panel: String, list: String },
-    /// The human allows a task's check commands in this project; the checks run.
-    PlanCheckAllow { panel: String, list: String, id: String },
     /// Home's 自動化: every project's workflows, the plans running (or waiting) in the chats open,
     /// and the switch. Answers `auto_overview`.
     AutoOverview,
@@ -482,15 +459,8 @@ enum In {
     AutoOff { off: bool },
     /// When running plans stop waking an agent.
     AutoLimits { limits: model::AutoLimits },
-    /// The workflows a chat's project can run (its own, then shared): answers `workflows`.
-    WorkflowList { panel: String },
-    /// The human saves a workflow (new without an id): a new version.
-    WorkflowSave { panel: String, #[serde(default)] id: Option<String>, #[serde(default)] scope: String, name: String, #[serde(default)] note: String, #[serde(default)] steps: Vec<Vec<workflows::Spec>>, #[serde(default)] timeout_m: Option<u32>, #[serde(default)] kind: String, #[serde(default)] rounds: Option<u8>, #[serde(default)] max_agents: Option<u8>, #[serde(default)] sources: Option<workspace::Sources> },
-    /// A workflow's trigger added or changed (no id: new). Not a new version.
-    TriggerSet { panel: String, id: String, trigger: workflows::Trigger },
-    TriggerDelete { panel: String, id: String, trigger: String },
-    /// A trigger's run now, on or off: in its chat, as it would be.
-    TriggerRunNow { panel: String, id: String, trigger: String },
+    /// The roles of a chat's project (its own, then shared): answers `roles`.
+    RolesList { panel: String },
     /// The human passes a gated task its agent finished, or sends it back (saying what to change).
     PlanGate { panel: String, list: String, id: String, pass: bool, #[serde(default)] note: String },
     /// A task of a running plan given to someone else.
@@ -505,15 +475,6 @@ enum In {
     TaskChatOpen { panel: String, list: String, task: String },
     /// How much memory this machine uses, for the summary's Worker tab (answered as `sys_mem`).
     SysMem,
-    /// The human publishes a draft, as it is or as they edited it.
-    WorkflowPublish { panel: String, id: String, #[serde(default)] edited: Option<WorkflowEdit> },
-    WorkflowDiscard { panel: String, id: String },
-    WorkflowDelete { panel: String, id: String },
-    /// Shown first in this chat's Tasks, or not.
-    WorkflowPin { panel: String, id: String, on: bool },
-    /// Runs a workflow in this chat (for a card, if given): a plan that runs by itself.
-    /// `tweak`: started with changes (⚙ 調整後執行), for this run only unless it says to save them.
-    WorkflowRun { panel: String, id: String, #[serde(default)] card: Option<workspace::CardRef>, #[serde(default)] vars: std::collections::BTreeMap<String, String>, #[serde(default)] debate: Option<workspace::DebateRun>, #[serde(default)] tweak: Option<workflows::RunTweak> },
     /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
     /// as a step of its own.
     TodoMove { panel: String, list: String, id: String, index: usize },
@@ -784,69 +745,6 @@ impl App {
         own.map_or_else(|| self.cwd_of(panel), Ok)
     }
 
-    /// Starts the runs of the triggers come due (checked every half minute). One due while
-    /// Recursion wasn't running is missed, not made up for; one whose last run is still going is
-    /// skipped (unless it may overlap), and so is every one while the switch for everything is off.
-    async fn trigger_loop(self: Arc<Self>) {
-        let mut looked = 0u64;
-        loop {
-            // Every second, but the folders are only read when one comes due (or every half minute).
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            let soon = self.trig_soon.load(std::sync::atomic::Ordering::Relaxed);
-            let now = workspace::now_ms();
-            if now < soon && now - looked < 30_000 {
-                continue;
-            }
-            looked = now;
-            // Workflow is hidden (to be made again): none of its triggers fire meanwhile.
-            if !crate::workflows::SHOWN {
-                continue;
-            }
-            let (cwds, off): (Vec<(String, bool)>, bool) = {
-                let st = self.state.lock().unwrap();
-                let mut seen = HashSet::new();
-                (st.sessions.iter().filter(|s| seen.insert(s.cwd.clone())).map(|s| (s.cwd.clone(), s.home)).collect(), st.auto_off)
-            };
-            let mut any = false;
-            let mut shared_done = false;
-            let mut soonest = u64::MAX;
-            for (cwd, home) in cwds {
-                let (mut due, next) = workflows::due(&cwd, false, now);
-                soonest = soonest.min(next);
-                if !shared_done {
-                    shared_done = true;
-                    let (more, next) = workflows::due(&cwd, true, now);
-                    due.extend(more);
-                    soonest = soonest.min(next);
-                }
-                let _ = home;
-                for (w, t, missed) in due {
-                    any = true;
-                    let fired = |what: &str, why: String, run: String| workflows::fired(&cwd, &w.id, &t.id, workflows::Fired { at: now, what: what.into(), why, run });
-                    if missed {
-                        fired("missed", String::new(), String::new());
-                    } else if off {
-                        fired("skipped", i18n::t("trig.skip.off"), String::new());
-                    } else if self.cwd_of(&t.chat).is_err() {
-                        fired("skipped", i18n::t("trig.skip.chat"), String::new());
-                    } else if !t.overlap && self.hub.running_of(&t.chat, &w.id) {
-                        fired("skipped", i18n::t("trig.skip.running"), String::new());
-                    } else {
-                        match self.hub.workflow_run(&t.chat, &w, None, &workflows::when_words(&t.when), Default::default(), None) {
-                            Ok(plan) => fired("ran", String::new(), plan),
-                            Err(e) => fired("skipped", e, String::new()),
-                        }
-                    }
-                }
-            }
-            // A trigger set meanwhile (0) is looked at next time anyway.
-            let _ = self.trig_soon.compare_exchange(soon, soonest, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
-            if any {
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-            }
-        }
-    }
-
     fn auto_overview(&self) -> String {
         let (sessions, off): (Vec<(String, String, String, bool, Vec<String>)>, bool) = {
             let st = self.state.lock().unwrap();
@@ -858,91 +756,22 @@ impl App {
         let projects: Vec<serde_json::Value> = sessions
             .iter()
             .map(|(id, name, cwd, home, chats)| {
-                // Whole workflows (the 任務 page shows their steps and edits them); the shared ones once, under Home.
+                // The shared ones once, under Home.
                 let rls: Vec<serde_json::Value> = roles::list(cwd).into_iter().filter(|r| !(r.scope == "shared" && !home)).map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
-                let wfs: Vec<serde_json::Value> = workflows::list(cwd).into_iter().filter(|w| !(w.scope == "shared" && !home)).map(|w| { let mut v = serde_json::to_value(&w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect();
                 let name_of = |c: &String| titles.get(c).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| self.hub.chat_name(c));
                 let mine: Vec<serde_json::Value> = plans.iter().filter(|(p, _)| chats.contains(p)).map(|(p, l)| serde_json::json!({ "panel": p, "chat": name_of(p), "plan": l })).collect();
                 let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": name_of(c), "members": self.hub.members_of(c) })).collect();
-                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "workflows": wfs, "roles": rls, "plans": mine })
+                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "roles": rls, "plans": mine })
             })
             .collect();
         let limits = *self.hub.auto_limits.lock().unwrap();
         serde_json::json!({ "t": "auto_overview", "off": off, "limits": limits, "projects": projects }).to_string()
     }
 
-    fn workflows_reply(&self, panel: &str) -> Result<String, String> {
+    fn roles_reply(&self, panel: &str) -> Result<String, String> {
         let cwd = self.cwd_of(panel)?;
-        let list = workflows::list(&cwd);
         let rls: Vec<serde_json::Value> = roles::list(&cwd).into_iter().map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
-        Ok(serde_json::json!({ "t": "workflows", "panel": panel, "list": list.iter().map(|w| { let mut v = serde_json::to_value(w).unwrap_or_default(); v["scope"] = w.scope.clone().into(); v }).collect::<Vec<_>>(), "roles": rls }).to_string())
-    }
-
-    /// The workflow tools, for agent `member` (`alias`) in `panel`: list and read the workflows the
-    /// project can run, and write drafts the human publishes.
-    pub fn workflow_tool(&self, panel: &str, alias: &str, name: &str, args: &serde_json::Value) -> Result<String, String> {
-        let cwd = self.cwd_of(panel)?;
-        let members = self.hub.members_of(panel);
-        let names = |id: &str| members.iter().find(|m| m.id == id).map(|m| m.alias.clone()).unwrap_or_else(|| "agent".into());
-        let all_roles = roles::list(&cwd);
-        let role_name = |id: &str| all_roles.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_else(|| id.to_string());
-        match name {
-            "workflow_list" => {
-                let list = workflows::list(&cwd);
-                Ok(if list.is_empty() {
-                    "No workflows yet. workflow_write drafts one for the human to publish.".into()
-                } else {
-                    list.iter().map(|w| format!("\"{}\" (id {}, {}{}){}", w.name, w.id, if w.scope == "shared" { "shared" } else { "this project" }, if w.version > 0 { format!(", v{}", w.version) } else { ", only a draft".into() }, if w.note.is_empty() { String::new() } else { format!(" — {}", w.note) })).collect::<Vec<_>>().join("\n")
-                })
-            }
-            "workflow_read" => {
-                let w = workflows::find(&cwd, args["workflow"].as_str().unwrap_or("")).ok_or_else(|| "No such workflow: see workflow_list.".to_string())?;
-                Ok(workflows::for_agent(&w, &names, &role_name))
-            }
-            "workflow_write" => {
-                let why = args["why"].as_str().unwrap_or("").trim().to_string();
-                if why.is_empty() {
-                    return Err("Say in `why` what it is based on, for the human.".into());
-                }
-                let spec = |v: &serde_json::Value| -> Result<workflows::Spec, String> {
-                    let who = v["who"].as_str().unwrap_or("anyone").trim().trim_start_matches('@');
-                    let assign = if who.is_empty() || who.eq_ignore_ascii_case("anyone") {
-                        workspace::Assign::Anyone
-                    } else if let Some(r) = who.strip_prefix("role:") {
-                        workspace::Assign::Role(all_roles.iter().find(|x| x.id == r.trim() || x.name.eq_ignore_ascii_case(r.trim())).map(|x| x.id.clone()).ok_or_else(|| format!("No role {} in this project: the human writes roles in 任務 › 角色.", r.trim()))?)
-                    } else {
-                        workspace::Assign::Member(members.iter().find(|m| m.alias.eq_ignore_ascii_case(who)).map(|m| m.id.clone()).ok_or_else(|| format!("No member @{who} in this chat."))?)
-                    };
-                    let rel = match v["after"].as_str().unwrap_or("any") {
-                        "same" => workspace::Rel::Same,
-                        "other" => workspace::Rel::Other,
-                        _ => workspace::Rel::Any,
-                    };
-                    let checks = v["done_when"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).filter_map(|c| match c.split_once(':') {
-                        Some(("cmd", x)) => Some(workflows::Check::Cmd { cmd: x.trim().to_string(), timeout_s: None }),
-                        Some(("file", x)) => Some(workflows::Check::File { path: x.trim().to_string() }),
-                        Some(("prompt", x)) => Some(workflows::Check::Prompt { text: x.trim().to_string() }),
-                        Some(("rule", x)) => Some(workflows::Check::Rule { code: x.trim().to_string() }),
-                        _ => None,
-                    }).collect()).unwrap_or_default();
-                    // Knowledge items by name or id; an unknown one is said, not dropped quietly.
-                    let all = knowledge::items();
-                    let knowledge = v["knowledge"].as_array().map(|a| a.iter().filter_map(|k| k.as_str()).map(|k| all.iter().find(|i| i.id == k.trim() || i.name.eq_ignore_ascii_case(k.trim())).map(|i| i.id.clone()).ok_or_else(|| format!("No Knowledge item {k}: see knowledge_search."))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
-                    let outputs = v["outputs"].as_array().map(|a| a.iter().filter_map(|o| o.as_str()).map(|o| o.trim().to_string()).filter(|o| !o.is_empty() && !o.starts_with('/') && !o.contains("..")).collect()).unwrap_or_default();
-                    // A step number (1 the first) as written; the workflow keeps it from 0.
-                    let back_to = v["back_to"].as_u64().filter(|n| *n >= 1).map(|n| n as usize - 1);
-                    let back_max = v["back_max"].as_u64().map(|n| n.clamp(1, 20) as u32);
-                    Ok(workflows::Spec { knowledge, outputs, back_to, back_max, text: v["title"].as_str().unwrap_or("").to_string(), goal: v["goal"].as_str().unwrap_or("").to_string(), how: v["how"].as_str().unwrap_or("").to_string(), refs: v["references"].as_str().unwrap_or("").to_string(), detach: v["dont_wait"].as_bool().unwrap_or(false), assign, rel, checks, retries: None, gate: v["human_passes"].as_bool().unwrap_or(false), timeout_m: None, ..Default::default() })
-                };
-                let steps = args["steps"].as_array().ok_or("Give `steps`: each a task, or a list of tasks to run alongside.")?.iter().map(|s| match s.as_array() { Some(a) => a.iter().map(spec).collect::<Result<Vec<_>, _>>(), None => spec(s).map(|t| vec![t]) }).collect::<Result<Vec<_>, _>>()?;
-                let w = workflows::draft(&cwd, args["workflow"].as_str(), args["name"].as_str().unwrap_or(""), args["note"].as_str().unwrap_or(""), steps, alias, &why, panel)?;
-                let name = w.draft.as_ref().map(|d| d.name.clone()).unwrap_or_default();
-                self.hub.workflow_note(panel, &w.id, i18n::t("wf.drafted").replace("{alias}", alias).replace("{name}", &name));
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                Ok(format!("Drafted \"{name}\" (id {}). The human opens it from the chat, edits it if needed, and publishes it; only then can it run. Tell them briefly what it does.", w.id))
-            }
-            _ => Err(format!("Unknown tool {name}")),
-        }
+        Ok(serde_json::json!({ "t": "roles", "panel": panel, "roles": rls }).to_string())
     }
 
     /// Recaps changed from Knowledge: their chats' lists, and Knowledge itself.
@@ -2464,29 +2293,7 @@ impl App {
             RoleSave { panel, role, scope } => {
                 let r = roles::save(&self.cwd_of(&panel)?, role, &scope)?;
                 reply = Some(serde_json::json!({ "t": "role_saved", "panel": panel, "id": r.id }).to_string());
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            CheckTry { panel, cmd } => {
-                let (ok, out) = agents::try_check(&self.work_dir(&panel)?, &cmd).await;
-                reply = Some(serde_json::json!({ "t": "check_tried", "panel": panel, "cmd": cmd, "ok": ok, "out": out }).to_string());
-                changed = false;
-            }
-            RuleTry { panel, code, workflow, script } => {
-                let cwd = self.work_dir(&panel)?;
-                // The latest run of the workflow, if it has one: its folder and last result to try on.
-                let last = workflow.and_then(|w| self.hub.all_plans().into_iter().filter(|(_, l)| l.from.as_ref().is_some_and(|f| f.workflow == w)).max_by_key(|(_, l)| l.created));
-                let (dir, result) = last.map(|(_, l)| (l.from.map(|f| f.dir).unwrap_or_default(), l.items.iter().rev().find(|t| !t.result.is_empty()).map(|t| t.result.clone()).unwrap_or_default())).unwrap_or_default();
-                let (ok, out) = if script {
-                    agents::try_star_script(&cwd, &dir, &result, &code).await
-                } else {
-                    match agents::run_rule(&cwd, &dir, &result, &code).await {
-                        Ok(None) => (true, String::new()),
-                        Ok(Some(w)) => (false, w),
-                        Err(w) => (false, format!("✗ {w}")),
-                    }
-                };
-                reply = Some(serde_json::json!({ "t": "rule_tried", "panel": panel, "code": code, "ok": ok, "out": out, "on_run": !dir.is_empty() }).to_string());
+                self.hub.broadcast(serde_json::json!({ "t": "auto_changed" }));
                 changed = false;
             }
             RunFiles { panel, plan } => {
@@ -2514,7 +2321,7 @@ impl App {
             }
             RoleDelete { panel, id } => {
                 roles::remove(&self.cwd_of(&panel)?, &id)?;
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                self.hub.broadcast(serde_json::json!({ "t": "auto_changed" }));
                 changed = false;
             }
             WsAgentSettings { panel, member, alias, model, effort, prompt, mode, guides, mcp, skills, rule_picks } => {
@@ -2699,10 +2506,6 @@ impl App {
                 self.hub.plan_end(&panel, &list)?;
                 changed = false;
             }
-            PlanCheckAllow { panel, list, id } => {
-                self.hub.plan_check_allow(&panel, &list, &id)?;
-                changed = false;
-            }
             AutoOverview => {
                 reply = Some(self.auto_overview());
                 changed = false;
@@ -2711,7 +2514,7 @@ impl App {
                 let limits = limits.clamped();
                 *self.hub.auto_limits.lock().unwrap() = limits;
                 self.state.lock().unwrap().auto_limits = limits;
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                self.hub.broadcast(serde_json::json!({ "t": "auto_changed" }));
                 // Looser now: plans waiting on someone may go on.
                 for p in self.hub.all_plans().into_iter().map(|(p, _)| p).collect::<std::collections::BTreeSet<_>>() {
                     self.hub.kick(&p);
@@ -2720,147 +2523,10 @@ impl App {
             AutoOff { off } => {
                 self.hub.set_auto_off(off);
                 self.state.lock().unwrap().auto_off = off;
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
+                self.hub.broadcast(serde_json::json!({ "t": "auto_changed" }));
             }
-            WorkflowList { panel } => {
-                reply = Some(self.workflows_reply(&panel)?);
-                changed = false;
-            }
-            WorkflowSave { panel, id, scope, name, note, steps, timeout_m, kind, rounds, max_agents, sources } => {
-                let cwd = self.cwd_of(&panel)?;
-                // Sent by the editor with both; an older one sends neither, and they stay as they were.
-                let run = sources.map(|s| (max_agents, s));
-                let w = workflows::save(&cwd, id.as_deref(), &scope, &name, &note, steps, timeout_m, Some(&panel), &kind, rounds, run)?;
-                agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
-                reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            WorkflowPublish { panel, id, edited } => {
-                let run = edited.as_ref().and_then(|e| e.sources.clone().map(|s| (e.max_agents, s)));
-                let w = workflows::publish(&self.cwd_of(&panel)?, &id, edited.map(|e| (e.name, e.note, e.steps, e.timeout_m)), run)?;
-                agents::allow_workflow_checks(&w.id, &workflows::commands(&w))?;
-                reply = Some(serde_json::json!({ "t": "workflow_saved", "panel": panel, "id": w.id, "version": w.version }).to_string());
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            WorkflowDiscard { panel, id } => {
-                workflows::discard(&self.cwd_of(&panel)?, &id)?;
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            WorkflowDelete { panel, id } => {
-                workflows::remove(&self.cwd_of(&panel)?, &id)?;
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            WorkflowPin { panel, id, on } => {
-                workflows::pin(&self.cwd_of(&panel)?, &id, &panel, on)?;
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            WorkflowRun { panel, id, card, vars, mut debate, tweak } => {
-                let cwd = self.cwd_of(&panel)?;
-                // Added for this debate, knowing nothing of the chat: its debaters (a model each,
-                // when picked so) and, with none picked, its moderator; they leave after it.
-                let mut temps: Vec<String> = vec![];
-                if let Some(d) = debate.as_mut() {
-                    if d.topic.trim().is_empty() {
-                        return Err(i18n::t("debate.err.topic"));
-                    }
-                    let mut added = async {
-                        if !d.picks.is_empty() {
-                            d.debaters.clear();
-                            for p in d.picks.clone() {
-                                let (kind, model) = agents::pick_parts(&p);
-                                let id = self.hub.add_temp_agent(&panel, "", &i18n::t("debate.debaterAlias"), kind, model, vec![]).await?;
-                                temps.push(id.clone());
-                                d.debaters.push(id);
-                            }
-                        }
-                        if d.moderator.is_empty() {
-                            let (kind, model) = match d.mod_pick.as_deref() {
-                                Some(p) => agents::pick_parts(p),
-                                None => agents::recap::writer_pick(),
-                            };
-                            let id = self.hub.add_temp_agent(&panel, "", &i18n::t("debate.modAlias"), kind, model, vec![]).await?;
-                            temps.push(id.clone());
-                            d.moderator = id;
-                            d.temp = true;
-                        }
-                        Ok::<(), String>(())
-                    }
-                    .await;
-                    if let Err(e) = added.as_mut() {
-                        let e = std::mem::take(e);
-                        for id in &temps {
-                            self.hub.remove_agent(&panel, id, self.work_dir(&panel).ok()).await;
-                        }
-                        return Err(e);
-                    }
-                }
-                let temp = (!temps.is_empty()).then_some(());
-                // `/辯論` in the chat names no workflow: the project's debate, made the first time.
-                let w = if id.is_empty() && debate.is_some() {
-                    match workflows::list(&cwd).into_iter().find(|w| w.is_debate()) {
-                        Some(w) => w,
-                        None => {
-                            let w = workflows::save(&cwd, None, "project", &i18n::t("wf.kind.debate"), "", vec![], None, Some(&panel), "debate", None, None)?;
-                            self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                            w
-                        }
-                    }
-                } else {
-                    workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?
-                };
-                // Changed for this run (a debate has its own form): kept in the workflow if asked.
-                let w = match tweak.filter(|_| !w.is_debate()) {
-                    Some(t) if t.save => {
-                        let saved = t.save_to(&cwd, &w, &panel)?;
-                        self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                        saved
-                    }
-                    Some(t) => t.apply(&w),
-                    None => w,
-                };
-                let plan = match self.hub.workflow_run(&panel, &w, card, "", vars, debate) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        if temp.is_some() {
-                            for id in &temps {
-                                self.hub.remove_agent(&panel, id, self.work_dir(&panel).ok()).await;
-                            }
-                        }
-                        return Err(e);
-                    }
-                };
-                self.hub.temps_join_run(&panel, &temps, &plan);
-                reply = Some(serde_json::json!({ "t": "workflow_started", "panel": panel, "plan": plan }).to_string());
-                changed = false;
-            }
-            TriggerSet { panel, id, trigger } => {
-                if self.cwd_of(&trigger.chat).is_err() {
-                    return Err(i18n::t("trig.err.chat"));
-                }
-                workflows::set_trigger(&self.cwd_of(&panel)?, &id, trigger)?;
-                self.trig_soon.store(0, std::sync::atomic::Ordering::Relaxed);
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            TriggerDelete { panel, id, trigger } => {
-                workflows::remove_trigger(&self.cwd_of(&panel)?, &id, &trigger)?;
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                changed = false;
-            }
-            TriggerRunNow { panel, id, trigger } => {
-                let cwd = self.cwd_of(&panel)?;
-                let w = workflows::get(&cwd, &id).ok_or_else(|| i18n::t("wf.err.gone"))?;
-                let t = w.triggers.iter().find(|t| t.id == trigger).cloned().ok_or_else(|| i18n::t("wf.err.gone"))?;
-                self.cwd_of(&t.chat).map_err(|_| i18n::t("trig.err.chat"))?;
-                let plan = self.hub.workflow_run(&t.chat, &w, None, &i18n::t("trig.now"), Default::default(), None)?;
-                workflows::fired(&cwd, &id, &trigger, workflows::Fired { at: workspace::now_ms(), what: "now".into(), why: String::new(), run: plan.clone() });
-                self.hub.broadcast(serde_json::json!({ "t": "workflows_changed" }));
-                reply = Some(serde_json::json!({ "t": "workflow_started", "panel": t.chat, "plan": plan }).to_string());
+            RolesList { panel } => {
+                reply = Some(self.roles_reply(&panel)?);
                 changed = false;
             }
             PlanGate { panel, list, id, pass, note } => {
@@ -3004,7 +2670,7 @@ async fn health(AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl 
 /// A fetch with a Range from another origin asks first.
 async fn file_preflight() -> impl IntoResponse {
     use axum::http::header;
-    ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "Range"), (header::ACCESS_CONTROL_ALLOW_METHODS, "GET")], "")
+    ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type"), (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST")], "")
 }
 
 #[derive(Deserialize)]
@@ -3017,6 +2683,60 @@ struct FileQuery {
     path: String,
     /// Instead of the token, panel and path: a ticket for one file (`file_ticket`).
     ticket: Option<String>,
+    /// To be downloaded rather than shown.
+    save: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NewFile {
+    #[serde(default)]
+    token: String,
+    panel: String,
+    name: String,
+}
+
+/// A file of the human's own computer, whose browser shows a chat here: kept beside the pictures
+/// pasted, and let in to that chat only. Its answer: what the chat may now use (`paths`).
+async fn file_put(AxState(app): AxState<Arc<App>>, Query(q): Query<NewFile>, headers: axum::http::HeaderMap, body: axum::body::Body) -> axum::response::Response {
+    use axum::http::header;
+    let say = |code: StatusCode, what: String| (code, [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], what).into_response();
+    if !webui::same(&q.token, &app.token) {
+        return say(StatusCode::UNAUTHORIZED, "bad token".into());
+    }
+    let cwd = {
+        let st = app.state.lock().unwrap();
+        st.panel_cwd(&q.panel).filter(|_| st.panels.get(&q.panel).is_some_and(|p| p.kind == model::PanelKind::Workspace))
+    };
+    let Some(cwd) = cwd else { return say(StatusCode::NOT_FOUND, "no such chat".into()) };
+    let big = || say(StatusCode::PAYLOAD_TOO_LARGE, "too large".into());
+    let told = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|n| n.parse::<u64>().ok());
+    if told.is_some_and(|n| n > files::MAX_UPLOAD) {
+        return big();
+    }
+    match files::keep(&home().join("uploads"), &q.name, body.into_data_stream(), files::MAX_UPLOAD).await {
+        Ok(Some(file)) => say(StatusCode::OK, serde_json::json!({ "paths": app.hub.grant(&q.panel, &cwd, &[file.to_string_lossy().into_owned()]) }).to_string()),
+        Ok(None) => big(),
+        Err(e) => say(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// What is left of a file, a piece at a time: never whole in memory.
+fn pieces(f: std::fs::File, left: u64) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> {
+    futures_util::stream::unfold(Some((f, left)), |at| async move {
+        let (mut f, left) = at.filter(|a| a.1 > 0)?;
+        let read = tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let mut b = vec![0; left.min(256 * 1024) as usize];
+            f.read_exact(&mut b).map(|_| (b, f))
+        });
+        Some(match read.await.unwrap_or_else(|e| Err(std::io::Error::other(e))) {
+            Ok((b, f)) => {
+                let left = left - b.len() as u64;
+                (Ok(b), Some((f, left)))
+            }
+            Err(e) => (Err(e), None),
+        })
+    })
 }
 
 /// Tickets for one file each, for a link opened in the computer's browser: the daemon's token
@@ -3057,16 +2777,20 @@ async fn file(AxState(app): AxState<Arc<App>>, Query(q): Query<FileQuery>, heade
         return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
     }
     let (start, end) = wanted.unwrap_or((0, len.saturating_sub(1)));
-    let end = end.min(start + FILE_PIECE - 1);
-    let partial = wanted.is_some() || end + 1 < len;
+    // A link opened or downloaded asks for no range, and takes only all of it.
+    let partial = wanted.is_some();
+    let end = if partial { end.min(start + FILE_PIECE - 1) } else { end };
     let path = full.clone();
-    let body = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+    let body = tokio::task::spawn_blocking(move || -> std::io::Result<axum::body::Body> {
         use std::io::{Read, Seek};
         let mut f = std::fs::File::open(path)?;
+        if !partial {
+            return Ok(axum::body::Body::from_stream(pieces(f, len)));
+        }
         f.seek(std::io::SeekFrom::Start(start))?;
-        let mut buf = vec![0; if len == 0 { 0 } else { (end - start + 1) as usize }];
+        let mut buf = vec![0; (end - start + 1) as usize];
         f.read_exact(&mut buf)?;
-        Ok(buf)
+        Ok(buf.into())
     })
     .await;
     let Ok(Ok(body)) = body else { return (StatusCode::INTERNAL_SERVER_ERROR, "unreadable").into_response() };
@@ -3075,13 +2799,23 @@ async fn file(AxState(app): AxState<Arc<App>>, Query(q): Query<FileQuery>, heade
         .header(header::CONTENT_TYPE, files::media_type(&full))
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "private, max-age=60")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         // The app's own page (tauri://, another origin) saves it piece by piece with fetch.
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Range, Content-Length");
     if partial {
         r = r.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    } else {
+        r = r.header(header::CONTENT_LENGTH, len);
     }
-    r.body(axum::body::Body::from(body)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    // A drawing in a tab of its own would run its scripts as this page, whose token they could read.
+    if files::image_type(&full) == Some("image/svg+xml") {
+        r = r.header(header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+    }
+    if q.save.is_some() {
+        r = r.header(header::CONTENT_DISPOSITION, files::attachment(&full));
+    }
+    r.body(body).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn ws(ws: WebSocketUpgrade, AxState(app): AxState<Arc<App>>, Query(q): Query<Auth>) -> impl IntoResponse {
@@ -3301,7 +3035,6 @@ async fn run() -> anyhow::Result<()> {
         started: workspace::now_ms(),
         usage_polled: Default::default(),
         home_asks: Default::default(),
-        trig_soon: Default::default(),
     });
     // Who is logged in where (emails, plans), without holding up the start.
     {
@@ -3333,7 +3066,6 @@ async fn run() -> anyhow::Result<()> {
     tokio::spawn(app.hub.clone().auto_loop());
     tokio::spawn(app.hub.clone().stuck_loop());
     // Workflows' triggers: each minute, the ones come due start a run in their chat.
-    tokio::spawn(app.clone().trigger_loop());
     // Debounced transcript saver.
     {
         let hub = app.hub.clone();
@@ -3456,7 +3188,7 @@ async fn run() -> anyhow::Result<()> {
     }
 
     let router = Router::new().route("/health", get(health)).route("/ws", get(ws))
-        .route("/mcp/{key}", post(docs::mcp).get(docs::mcp_get)).route("/file", get(file).options(file_preflight)).fallback(webui::serve).with_state(app.clone());
+        .route("/mcp/{key}", post(docs::mcp).get(docs::mcp_get)).route("/file", get(file).post(file_put).options(file_preflight)).fallback(webui::serve).with_state(app.clone());
     let shutdown = {
         let app = app.clone();
         async move {

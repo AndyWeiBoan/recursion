@@ -7,6 +7,7 @@ use crate::view::{shortcut, Act, Prefs, Window};
 use crate::icons;
 use cpui::{Response, Shortcut, Sizing, Ui};
 use serde_json::json;
+use std::collections::HashMap;
 
 /// How wide a divider takes the pointer; its line is in the middle.
 const EDGE: f32 = 5.0;
@@ -133,6 +134,7 @@ impl Window {
         let split = self.open.as_ref().and_then(|o| self.stage(o)).and_then(|w| Some((self.model.splits.get(w)?.clone(), w.to_string())));
         let Some((node, window)) = split else {
             self.panes.clear();
+            (self.files_to, self.parts) = (None, HashMap::new());
             let part = self.open.clone().map(|leaf| Part { leaf, top: true, lead: true, first: true });
             self.bar(ui, part.as_ref());
             if self.far_first(ui) {
@@ -145,6 +147,11 @@ impl Window {
             }
             return;
         };
+        // Files go to the part they are dropped on; on none, to the one in use.
+        let parts: Vec<String> = node.panels().into_iter().map(|p| self.shown_at(p)).filter(|p| self.is_terminal(p) || self.model.chats.contains_key(p)).collect();
+        self.parts.retain(|p, _| parts.contains(p));
+        let on = ui.pointer().and_then(|(x, y)| parts.iter().find(|p| self.parts.get(*p).is_some_and(|r| r.contains(x, y))));
+        self.files_to = on.or(parts.iter().find(|p| self.open.as_ref() == Some(*p))).or(parts.first()).cloned();
         let at = tops(&node);
         // The tabs are over the chat the window is of, where that is at the top.
         let lead = self.entry(at[0]).map(|e| e.lead.as_str()).filter(|l| at.contains(l)).unwrap_or(at[0]).to_string();
@@ -227,6 +234,7 @@ impl Window {
             }));
             self.landing(ui, &part.leaf, &area);
         });
+        self.parts.insert(panel.clone(), r.rect());
         let input = ui.input();
         if !used && r.hovered() && (input.pressed || input.secondary) || !used && input.pressed && r.pressed() {
             self.acts.push(Act::Use(panel.clone()));
@@ -389,6 +397,44 @@ mod tests {
         h.app.acts.push(Act::Tab("p".into()));
         h.settle();
         assert_eq!(h.app.open.as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn files_go_to_the_part_they_are_dropped_on_alone() {
+        let mut h = split();
+        let drop = |h: &mut Harness<Window>, at: (f32, f32)| {
+            h.app.sent.borrow_mut().clear();
+            h.move_to(at);
+            h.ctx.input.file_hover = true;
+            h.settle();
+            (h.ctx.input.file_hover, h.ctx.input.dropped) = (false, vec!["/tmp/a.txt".into()]);
+            h.frame();
+            h.settle();
+            let chats: Vec<Value> = sent(h, "files_grant").iter().map(|m| m["panel"].clone()).collect();
+            (chats, sent(h, "term_input").len())
+        };
+        let at = |h: &Harness<Window>, p: &str| (h.app.parts[p].x + 90.0, h.app.parts[p].y + 90.0);
+        assert_eq!(h.app.open.as_deref(), Some("p"));
+        let (p, q, t) = (at(&h, "p"), at(&h, "q"), at(&h, "t"));
+        assert_eq!(drop(&mut h, q), (vec![json!("q")], 0));
+        assert_eq!(drop(&mut h, p), (vec![json!("p")], 0));
+        // (It says it can't take them while another test has the window of another computer.)
+        assert_eq!(drop(&mut h, t).0, Vec::<Value>::new());
+        assert_eq!(h.app.files_to.as_deref(), Some("t"));
+        // Beside them all, the one in use.
+        h.app.open("p");
+        h.settle();
+        assert_eq!(drop(&mut h, (40.0, 500.0)), (vec![json!("p")], 0));
+        h.move_to(q);
+        h.ctx.input.file_hover = true;
+        h.settle();
+        picture(&mut h, "split-files-over");
+        // A login's terminal over them takes them all.
+        h.app.model.apply(json!({ "t": "setup_panel", "panel": "setup-login-x", "title": "登入" }));
+        h.settle();
+        assert!(h.app.setup.is_some());
+        assert_eq!(drop(&mut h, q).0, Vec::<Value>::new());
+        assert!(h.app.takes_files("setup-login-x") && !h.app.takes_files("q"));
     }
 
     #[test]

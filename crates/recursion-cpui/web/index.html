@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
+<title>Recursion</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+canvas { display: block; width: 100vw; height: 100dvh; outline: none; touch-action: none; }
+#wait:not([hidden]) { padding: 24px; background: Canvas; overflow-wrap: anywhere; position: fixed; inset: 0; display: grid; place-items: center; font: 14px system-ui, sans-serif; color: #888; }
+</style>
+</head>
+<body>
+<canvas id="cpui"></canvas>
+<div id="wait">Recursion…</div>
+<script type="module">
+// The window itself (src/main.rs, `begin`), built by scripts/build-web.sh. Names here are changed for those built.
+const wait = document.getElementById("wait");
+const query = new URLSearchParams(location.search);
+const dev = location.pathname === "/" && !!query.get("port");
+// A port override belongs only to the standalone development page.
+if (!dev && query.has("port")) {
+  query.delete("port");
+  history.replaceState(null, "", location.pathname + "?" + query);
+}
+let key = query.get("token");
+if (!dev && !key) {
+  try { key = localStorage.getItem("recursion.token"); } catch {}
+}
+const zh = navigator.language.startsWith("zh");
+async function authorized() {
+  // The separate development server doesn't host the daemon's auth endpoint.
+  if (key && /^[!-~]+$/.test(key)) {
+    if (dev) return true;
+    const {status} = await fetch("./auth", {
+      headers: {Authorization: "Bearer " + key}, cache: "no-store",
+    });
+    if (status === 204) return true;
+    if (status !== 401) throw new Error(zh ? "無法連上 Recursion，請重新整理。" : "Cannot reach Recursion. Reload the page.");
+  }
+  wait.hidden = false;
+  wait.textContent = zh
+    ? "網址缺少連線金鑰或金鑰已失效。請在執行 Recursion 的電腦查看 ~/.recursion/daemon.json，用其中的 port 和 token 開啟 http://主機:port/w/?token=金鑰。請勿分享這個網址。"
+    : "Missing or invalid token. On the computer running Recursion, find port and token in ~/.recursion/daemon.json and open http://HOST:PORT/w/?token=TOKEN. Keep this URL private.";
+  return false;
+}
+// A WebSocket failure alone can't tell a rejected key from a network outage.
+window.recursionAuthorized = async () => {
+  try { return await authorized(); } catch { return true; }
+};
+async function font(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("Font unavailable: " + url);
+  return new Uint8Array(await r.arrayBuffer());
+}
+try {
+  if (await authorized()) {
+    const {default: init, begin, more_font} = await import("./window.js");
+    const [fonts] = await Promise.all([
+      Promise.all(FONTS.map(font)),
+      init({ module_or_path: "./window.wasm" }),
+    ]);
+    begin(fonts);
+    wait.hidden = true;
+    requestAnimationFrame(() => requestAnimationFrame(() =>
+      font("./extra.otf").then(more_font).catch(console.warn)));
+  }
+} catch (e) {
+  wait.textContent = String(e);
+}
+</script>
+</body>
+</html>
