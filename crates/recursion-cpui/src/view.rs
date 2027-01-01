@@ -2574,20 +2574,67 @@ pub mod tests {
     fn what_runs_in_the_background_is_told_with_how_long_it_has() {
         let now = crate::look::now();
         let task = |id: &str, what: &str, since: u64| json!({ "id": id, "kind": "local_bash", "description": what, "since": since });
-        let state = |status: &str, bg: Value| json!({ "t": "ws_state", "panel": "p", "ws": { "members": [{ "id": "a", "alias": "claude", "kind": "claude", "status": status, "bg_tasks": bg }], "messages": [msg("1", 1, "you", "text", "跑測試")] } });
+        let agent = |id: &str, status: &str, bg: Value| json!({ "id": id, "alias": id, "kind": "claude", "status": status, "bg_tasks": bg });
+        let state = |all: Value| json!({ "t": "ws_state", "panel": "p", "ws": { "members": all, "messages": [msg("1", 1, "you", "text", "跑測試")] } });
+        let at = |h: &Harness<Window>, t: &str| h.all(Role::Label).iter().find(|e| e.name().is_some_and(|n| n.starts_with(t))).map(|e| e.rect());
+        let has = |h: &Harness<Window>, t: &str| h.all(Role::Label).iter().filter(|e| e.name().is_some_and(|n| n.contains(t))).count();
         let mut h = window(vec![msg("1", 1, "you", "text", "跑測試")]);
-        h.app.got(state("idle", json!([task("t", "跑視窗測試", now - 192_000), task("u", "", 0)])));
+        // Each on a line of its own; several are not named, and it is the first that tells how long.
+        h.app.got(state(json!([agent("claude", "idle", json!([task("u", "", 0), task("v", "打包", now), task("t", "跑視窗測試", now - 192_000)])), agent("codex", "idle", json!([task("w", "編譯", now)]))])));
         h.settle();
-        assert!(shows(&h, "@claude 背景：跑視窗測試") && shows(&h, "@claude 在背景工作"));
-        assert!(h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.starts_with("· 3 分 1"))));
+        let (one, two) = (at(&h, "@claude 背景執行中").unwrap(), at(&h, "@codex 背景：編譯").unwrap());
+        assert!(two.y - one.y > 20.0 && at(&h, "· 3 分 1").is_some() && has(&h, "打包") == 0);
         picture(&mut h, "background");
-        // At work again while it runs: both. A long name leaves room for the time.
-        h.app.got(state("thinking", json!([task("t", &"跑視窗測試".repeat(40), now - 3_700_000), task("u", "二", now), task("v", "三", now), task("w", "四", now)])));
+        // In a turn too: on the same line. Another who has nothing there is on the next.
+        h.app.got(state(json!([agent("claude", "thinking", json!([task("t", "跑視窗測試", now - 40_000)])), agent("codex", "thinking", json!([]))])));
         h.settle();
-        assert!(shows(&h, "@claude 思考中…") && shows(&h, "還有 1 個"));
-        let r = h.all(Role::Label).iter().find(|e| e.name() == Some("· 1 小時 1 分")).unwrap().rect();
-        assert!(r.h < 25.0 && r.right() < 1100.0, "on one line: {r:?}");
-        h.app.got(state("idle", json!([])));
+        let (on, back, other) = (at(&h, "@claude 思考中…").unwrap(), at(&h, "· 背景：跑視窗測試").unwrap(), at(&h, "@codex 思考中…").unwrap());
+        assert!((on.y - back.y).abs() < 2.0 && back.x > on.right() && other.y > on.y + 20.0, "{on:?} {back:?} {other:?}");
+        assert_eq!(has(&h, "esc 全部停止"), 1);
+        picture(&mut h, "background_turn");
+        // A long name leaves room for the time; how to stop is said there, if nobody else is at work.
+        h.app.got(state(json!([agent("claude", "thinking", json!([task("t", &"跑視窗測試".repeat(40), now - 3_700_000)]))])));
+        h.settle();
+        let r = at(&h, "· 1 小時 1 分").unwrap();
+        assert!(r.h < 25.0 && r.right() < 1100.0 && has(&h, " · esc 全部停止") == 1, "on one line: {r:?}");
+        // What the master asked another for turns where it was asked, not by the box; what that one
+        // began of itself afterwards is by the box.
+        let mut ask = msg("2", 2, "claude", "inquiry", "跑測試");
+        ask.as_object_mut().unwrap().extend(json!({ "whom": "codex", "state": "answered", "ts": now - 60_000, "ended": now - 30_000 }).as_object().unwrap().clone());
+        let did = |id: &str, seq: u64, ago: u64, ask: Value| {
+            let mut m = msg(id, seq, "codex", "tool", "");
+            m.as_object_mut().unwrap().extend(json!({ "ts": now - ago, "ask": ask }).as_object().unwrap().clone());
+            m
+        };
+        let with = |ask: &Value, status: &str, bg: Value| json!({ "t": "ws_state", "panel": "p", "ws": { "master": "claude", "members": [agent("claude", "idle", json!([])), agent("codex", status, bg)], "messages": [msg("1", 1, "you", "text", "跑測試"), ask, did("3", 3, 41_000, json!("2")), did("4", 4, 20_000, Value::Null)] } });
+        h.app.got(with(&ask, "idle", json!([task("t", "編譯", now - 40_000)])));
+        h.settle();
+        assert_eq!((has(&h, "背景執行中 · 4"), has(&h, "已回答"), has(&h, "@codex 背景")), (1, 0, 0));
+        picture(&mut h, "background_asked");
+        h.app.got(with(&ask, "idle", json!([task("t", "編譯", now - 10_000)])));
+        h.settle();
+        assert_eq!((has(&h, "已回答"), has(&h, "@codex 背景：編譯")), (1, 1));
+        // Not known since when: by the box. So is what it began before what it is asked now, which waits.
+        h.app.got(with(&ask, "idle", json!([task("t", "編譯", 0)])));
+        h.settle();
+        assert_eq!((has(&h, "已回答"), has(&h, "@codex 背景：編譯")), (1, 1));
+        ask["state"] = json!("waiting");
+        ask["ended"] = Value::Null;
+        h.app.got(with(&ask, "thinking", json!([task("t", "編譯", now - 10_000)])));
+        h.settle();
+        assert_eq!((has(&h, "排隊中"), has(&h, "@codex 思考中…"), has(&h, "· 背景：編譯")), (1, 1, 1));
+        // It asked to change more, and what it was asked waits again: what it began for it is by the box.
+        h.app.got(with(&ask, "idle", json!([task("t", "編譯", now - 40_000)])));
+        h.settle();
+        assert_eq!((has(&h, "排隊中"), has(&h, "@codex 背景：編譯")), (1, 1));
+        ask["state"] = json!("answering");
+        h.app.got(with(&ask, "thinking", json!([])));
+        h.settle();
+        assert_eq!((has(&h, "回答中"), has(&h, "@codex 思考中…")), (1, 0));
+        h.app.got(with(&ask, "waiting_permission", json!([])));
+        h.settle();
+        assert_eq!(has(&h, "@codex 等你核准…"), 1);
+        h.app.got(state(json!([agent("claude", "idle", json!([]))])));
         h.settle();
         assert!(!h.all(Role::Label).iter().any(|e| e.name().is_some_and(|n| n.contains("背景"))));
     }

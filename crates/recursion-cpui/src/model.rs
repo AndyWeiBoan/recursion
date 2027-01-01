@@ -599,13 +599,41 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// What runs in the background for the agents: whose, what, and since when (0: not told).
+    /// Who has something in the background, what it is (several are not named) and since when (ms; 0:
+    /// not known). Not what one began for the master: that is told where it was asked ([`Chat::behind`]).
     pub fn background(&self) -> Vec<(&Member, String, u64)> {
-        let text = |t: &Value, k: &str| t[k].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
-        self.members.iter().flat_map(|m| m.bg_tasks.iter().map(move |t| {
-            let what = text(t, "description");
-            (m, if what.is_empty() { tr!("在背景工作").into() } else { tr!("背景：{what}") }, t["since"].as_u64().unwrap_or(0))
-        })).collect()
+        let text = |t: &Value| t["description"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        self.members.iter().filter_map(|m| {
+            let own: Vec<&Value> = m.bg_tasks.iter().filter(|t| self.mode.parallel || self.ask_of(m, t).is_none()).collect();
+            let what = match own[..] {
+                [] => return None,
+                [t] if !text(t).is_empty() => { let what = text(t); tr!("背景：{what}") }
+                _ => tr!("背景執行中").into(),
+            };
+            Some((m, what, since(&own)))
+        }).collect()
+    }
+
+    /// What the master asked an agent that this, which it has in the background, was begun for: what
+    /// the agent was at then says it, the last it did or said before. Not known since when, not
+    /// for anything the master asked, or that waits (its line says so): none, and the box tells it.
+    fn ask_of(&self, m: &Member, task: &Value) -> Option<&Msg> {
+        let since = task["since"].as_u64().filter(|s| *s > 0)?;
+        let ask = self.messages.iter().rev().find(|x| x.from == m.id && x.ts <= since)?.ask.as_ref()?;
+        self.messages.iter().rev().find(|x| x.id == *ask && x.kind == "inquiry" && x.whom == m.id && x.state != "waiting")
+    }
+
+    /// Since when something runs in the background that was begun for what the master asked.
+    pub fn behind(&self, ask: &Msg) -> Option<u64> {
+        let m = self.members.iter().find(|m| m.id == ask.whom)?;
+        let its: Vec<&Value> = m.bg_tasks.iter().filter(|t| self.ask_of(m, t).is_some_and(|a| a.id == ask.id)).collect();
+        (!its.is_empty()).then(|| since(&its))
+    }
+
+    /// Whether what an agent is at is what the master asked: said there. That it waits for the
+    /// human's yes is said by the box all the same.
+    pub fn asked_of(&self, m: &Member) -> bool {
+        m.status != "waiting_permission" && self.messages.iter().rev().any(|x| x.kind == "inquiry" && x.whom == m.id && x.state == "answering")
     }
 
     /// What each agent in a turn is on, those doing the same together (BusyLine in
@@ -644,6 +672,11 @@ impl Chat {
             id => self.members.iter().find(|m| m.id == id).map(|m| m.alias.as_str()).or_else(|| self.former.get(id).map(String::as_str)).unwrap_or("agent"),
         }
     }
+}
+
+/// When the first of some background work began (ms; 0: not known).
+fn since(tasks: &[&Value]) -> u64 {
+    tasks.iter().filter_map(|t| t["since"].as_u64().filter(|s| *s > 0)).min().unwrap_or(0)
 }
 
 /// The number a message is called by, and who wrote it, for `> ↩#12` in a text.
