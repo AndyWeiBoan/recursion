@@ -557,10 +557,13 @@ pub struct Guide {
 }
 
 /// A chat or project closed, to open again.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Closed {
     pub id: String,
     pub what: String,
+    /// Of agents that left: the chat, and each one's name and kind.
+    pub chat: Option<String>,
+    pub agents: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -599,6 +602,11 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// Whether anything was said in it: that agents joined isn't yet.
+    pub fn begun(&self) -> bool {
+        self.older > 0 || !self.recaps.is_empty() || self.messages.iter().any(|m| m.kind != "system")
+    }
+
     /// Who has something in the background, what it is (several are not named) and since when (ms; 0:
     /// not known). Not what one began for the master: that is told where it was asked ([`Chat::behind`]).
     pub fn background(&self) -> Vec<(&Member, String, u64)> {
@@ -1316,7 +1324,9 @@ impl Model {
                     "agents" => tr!("{} 的 agent", c["chat_name"].as_str().unwrap_or(tr!("群聊"))),
                     _ => return None,
                 };
-                Some(Closed { id: c["id"].as_str()?.into(), what })
+                let agents = c["members"].as_array().into_iter().flatten().map(|m| (m["alias"].as_str().unwrap_or_default().to_string(), m["kind"].as_str().unwrap_or_default().to_string())).collect();
+                let chat = (c["kind"] == "agents").then(|| c["panel"].as_str().map(str::to_string)).flatten();
+                Some(Closed { id: c["id"].as_str()?.into(), what, chat, agents })
             })
             .collect();
     }

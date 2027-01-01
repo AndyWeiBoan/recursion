@@ -53,7 +53,7 @@ pub fn addressed(mut m: Value) -> Value {
 /// What is done from a card, but for what goes into its box, is done to its chat.
 fn at_home(a: &mut Act) {
     match a {
-        Act::Archive { panel, .. } | Act::Recap { panel, .. } | Act::Propose { panel, .. } | Act::Changes { panel, .. } | Act::Discuss { panel, .. } | Act::Doc { panel, .. } | Act::DocWindow { panel, .. } | Act::DocOutside { panel, .. } | Act::DocSave { panel, .. } | Act::FileSave { panel, .. } | Act::File { panel, .. } | Act::Picture { panel, .. } | Act::ChatSettings(panel, _) | Act::AgentSettings(panel, _) => *panel = real(panel).into(),
+        Act::Archive { panel, .. } | Act::Recap { panel, .. } | Act::Propose { panel, .. } | Act::Changes { panel, .. } | Act::Discuss { panel, .. } | Act::Doc { panel, .. } | Act::DocWindow { panel, .. } | Act::DocOutside { panel, .. } | Act::DocSave { panel, .. } | Act::FileSave { panel, .. } | Act::File { panel, .. } | Act::Picture { panel, .. } | Act::ChatSettings(panel) | Act::AgentSettings(panel, _) => *panel = real(panel).into(),
         _ => {}
     }
 }

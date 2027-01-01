@@ -774,7 +774,7 @@ impl Term {
 }
 
 /// The window's keys, that a terminal or a page doesn't get.
-const OWN: [&str; 7] = ["mod-,", "mod-=", "mod-shift-=", "mod-+", "mod--", "mod-0", "mod-shift-b"];
+const OWN: [&str; 8] = ["mod-,", "mod-shift-,", "mod-=", "mod-shift-=", "mod-+", "mod--", "mod-0", "mod-shift-b"];
 
 pub fn own(s: Shortcut) -> bool {
     OWN.iter().any(|o| crate::view::shortcut(o) == s) || crate::split::keys().contains(&s)

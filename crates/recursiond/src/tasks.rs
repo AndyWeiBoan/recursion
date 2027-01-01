@@ -54,10 +54,14 @@ fn done(messages: &[Message], recap: Option<u64>) -> Vec<Done> {
 /// The human's words to call a list by: not what they quote, nor whom they say it to. None if they
 /// say too little ("go on").
 pub fn own_words(text: &str) -> Option<String> {
+    own_words_up_to(text, 100)
+}
+
+pub fn own_words_up_to(text: &str, most: usize) -> Option<String> {
     let own = text.lines().filter(|l| !l.trim_start().starts_with('>')).flat_map(str::split_whitespace);
     let all: Vec<&str> = own.filter(|w| !w.starts_with("↩#") && !w.starts_with('@')).collect();
     let all = all.join(" ");
-    (all.chars().count() >= 5).then(|| all.chars().take(100).collect())
+    (all.chars().count() >= 5).then(|| all.chars().take(most).collect())
 }
 
 /// Where an agent's turn that has this message (none: its latest) begins and ends in `all`.

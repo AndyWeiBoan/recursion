@@ -284,7 +284,9 @@ enum In {
     WsFind { panel: String, query: String, #[serde(default)] who: Option<String>, #[serde(default)] tools: bool },
     /// What the human said in a chat and what came of it (`matters::map`).
     WsMap { panel: String },
-    WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode },
+    WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode, #[serde(default)] effort: Option<String>, #[serde(default)] prompt: String },
+    /// The agents of another chat (`from`) in this one that has none yet: new ones, set up as those are.
+    WsLike { panel: String, from: String },
     WsSetMode { panel: String, member: String, mode: workspace::PermMode },
     /// The roles an agent holds in its chat (roles.rs ids).
     WsMemberRoles { panel: String, member: String, roles: Vec<String> },
@@ -1982,8 +1984,13 @@ impl App {
                 self.hub.emit_accounts();
                 changed = false;
             }
-            WsAddAgent { panel, kind, alias, model, account, mode } => {
-                self.hub.add_agent(&panel, kind, alias, model, account, mode).await?;
+            WsAddAgent { panel, kind, alias, model, account, mode, effort, prompt } => {
+                self.hub.add_agent(&panel, kind, alias.clone(), model, account, mode).await?;
+                self.hub.add_more(&panel, &alias, effort, prompt);
+                changed = false;
+            }
+            WsLike { panel, from } => {
+                self.hub.add_like(&panel, &from);
                 changed = false;
             }
             WsCompact { panel, member } => {

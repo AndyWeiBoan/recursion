@@ -123,7 +123,7 @@ pub fn ink(l: Look, bg: Color, fg: Color, on: bool) -> (Color, Option<Color>) {
 impl Window {
     /// The search opened by its keys: for the chat in use, a terminal keeps them for itself.
     pub fn find_keys(&mut self, ui: &mut Ui<'_>) {
-        if !ui.shortcut_pressed(crate::view::shortcut("mod-f")) || self.in_term || !self.media.still() || self.set.chat.is_some() {
+        if !ui.shortcut_pressed(crate::view::shortcut("mod-f")) || self.in_term || !self.media.still() || self.set.project.is_some() {
             return;
         }
         if ["settings", "changes", "reading", "recap", "split", "poll", "archive"].iter().any(|d| ui.is_dialog_open(d)) {
