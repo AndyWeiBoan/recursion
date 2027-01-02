@@ -278,8 +278,9 @@ enum In {
     TermResize { panel: String, cols: u16, rows: u16 },
     TermRestart { panel: String, cols: u16, rows: u16 },
     WsAttach { panel: String },
-    /// Messages of a chat kept before those it was sent with (`Hub::messages_slice`).
-    WsMessages { panel: String, #[serde(default)] before: u64, #[serde(default)] from: Option<u64>, #[serde(default)] around: Option<String>, #[serde(default)] limit: Option<usize> },
+    /// Messages of a chat kept before those it was sent with (`Hub::messages_slice`); `last_of`:
+    /// from the latest reply of that agent on.
+    WsMessages { panel: String, #[serde(default)] before: u64, #[serde(default)] from: Option<u64>, #[serde(default)] around: Option<String>, #[serde(default)] last_of: Option<String>, #[serde(default)] limit: Option<usize> },
     /// Where words are in a chat (agents/find.rs): `who` said them (all if none), tool calls too.
     WsFind { panel: String, query: String, #[serde(default)] who: Option<String>, #[serde(default)] tools: bool },
     /// What the human said in a chat and what came of it (`matters::map`).
@@ -1616,7 +1617,8 @@ impl App {
                 self.hub.recap_resend(&panel);
                 changed = false;
             }
-            WsMessages { panel, before, from, around, limit } => {
+            WsMessages { panel, before, from, around, last_of, limit } => {
+                let around = around.or_else(|| self.hub.latest_reply(&panel, last_of.as_deref()?));
                 reply = Some(self.hub.messages_slice(&panel, before, from, around.as_deref(), limit.unwrap_or(300)).to_string());
                 changed = false;
             }

@@ -1698,5 +1698,7 @@
   "換了主機，原本的 key 不會沿用": "Another host: the saved key isn't used there",
   "重新檢查": "Check again",
   "{done}/{all} · 跳過 {n}": "{done}/{all} · {n} skipped",
-  "在聊天裡回覆它問的那一則，任務就會自己接下去。": "Answer its request in the chat and the task goes on by itself."
+  "在聊天裡回覆它問的那一則，任務就會自己接下去。": "Answer its request in the chat and the task goes on by itself.",
+  "到它最新的回覆": "Go to its latest reply",
+  "@{} 在這個聊天裡還沒有回覆": "@{} hasn't replied in this chat yet"
 }

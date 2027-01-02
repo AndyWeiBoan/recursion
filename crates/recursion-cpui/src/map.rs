@@ -249,7 +249,7 @@ impl Window {
             }
             self.mat.map.gone = Some(Gone { id: p.id.clone(), seq: p.seq, card: None });
             self.mat.map.reading = Some(p.seq);
-            self.find.jump = Some(Jump { panel: panel.into(), id: p.id.clone(), seq: p.seq, top: true, drawn: None });
+            self.find.jump = Some(Jump { panel: panel.into(), id: p.id.clone(), seq: p.seq, top: true, own: false, drawn: None });
             // The chat was drawn before it.
             ui.request_repaint();
         }

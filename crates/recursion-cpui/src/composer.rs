@@ -753,7 +753,7 @@ impl Window {
             }
         });
         let mut open = false;
-        ui.popover(&r).side(Side::Top).align(Align::End).w(268).children(|ui| {
+        ui.popover(&r).side(Side::Top).align(Align::End).w(296).children(|ui| {
             open = true;
             if self.mention.adding || none {
                 return self.quick_add(ui, panel);
@@ -787,6 +787,7 @@ impl Window {
         let fg = if m.muted { l.dim } else { ui.theme().foreground };
         let busy = !m.idle() || !m.bg_tasks.is_empty();
         let row = ui.row().w_fill().min_h(48).pl(6).pr(2).gap(8).items_center().rounded(7);
+        let mut to_latest = false;
         let (used, r) = row.hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
             face(ui, m);
             ui.column().w_fill().children(|ui| {
@@ -810,7 +811,10 @@ impl Window {
                 let r = tool_if(ui, icons::ZOOM_OUT.at(15.0), tr!("壓縮它的記憶"), false, can);
                 act(&mut self.acts, r.clicked(), json!({ "t": "ws_compact", "panel": panel, "member": m.id }));
             }
-            // After the one that comes with the pointer: it stays where it is.
+            // After the one that comes with the pointer: these stay where they are.
+            if tool(ui, icons::LATEST.at(15.0), tr!("到它最新的回覆"), false).clicked() {
+                to_latest = true;
+            }
             if let Some(is) = master {
                 let r = tool(ui, icons::FLAG.at(15.0), if is { tr!("取消 master") } else { tr!("設為 master：沒有 @ 的訊息只給它，由它找其他 agent") }, is);
                 act(&mut self.acts, r.clicked(), json!({ "t": "ws_master", "panel": panel, "member": (!is).then_some(&m.id) }));
@@ -830,7 +834,10 @@ impl Window {
             ui.request_repaint();
         }
         ui.local_mut("over", || false, |o| *o = now);
-        if r.clicked() && !used {
+        if to_latest {
+            ui.close_popover();
+            self.acts.push(Act::Latest { panel: panel.into(), member: m.id.clone() });
+        } else if r.clicked() && !used {
             ui.close_popover();
             self.acts.push(Act::AgentSettings(panel.into(), Some(m.id.clone())));
         }

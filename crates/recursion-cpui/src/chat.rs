@@ -332,7 +332,7 @@ fn put_away(lines: &mut Vec<Row>, chat: &Chat) {
 /// The line a message is on: its own, or the one its turn's tool calls are folded into.
 fn row_of(lines: &[Row], messages: &[Msg], id: &str) -> Option<usize> {
     let i = messages.iter().position(|m| m.id == id)?;
-    let own = lines.iter().position(|r| matches!(r, Row::Text { at, .. } | Row::Doc(at) | Row::Note(at) if *at == i));
+    let own = lines.iter().position(|r| matches!(r, Row::Text { at, .. } | Row::Doc(at) | Row::Note(at) | Row::Asked(at) if *at == i));
     let held = || lines.iter().position(|r| matches!(r, Row::Tools(c) | Row::Subs(c) | Row::Todo { calls: c, .. } if c.contains(&i)));
     // A document written again in its turn has one card, of its latest writing.
     let card = || lines.iter().position(|r| matches!(r, Row::Doc(at) if messages[*at].doc == messages[i].doc && *at > i && !messages[i].doc.is_empty()));
@@ -835,8 +835,32 @@ impl Window {
         }
     }
 
+    /// The latest reply of an agent to go to, once it is known which.
+    fn find_latest(&mut self, panel: &str) {
+        let Some((_, who, asked)) = self.find.latest.clone().filter(|l| l.0 == panel) else { return };
+        let chat = &self.model.chats[panel];
+        if let Some(m) = chat.latest(&who) {
+            if m.kind == "inquiry" {
+                self.unfolded.insert(format!("ask:{}", m.id));
+            }
+            self.find.jump = Some(crate::find::Jump { panel: panel.into(), id: m.id.clone(), seq: m.seq, top: true, own: true, drawn: None });
+        } else if chat.loading_older {
+            return;
+        } else if let Some(mut ask) = self.model.ask_older(panel).filter(|_| !asked) {
+            ask["last_of"] = json!(who);
+            self.find.fetched = Some(panel.into());
+            self.find.latest = Some((panel.into(), who, true));
+            self.send(ask);
+            return;
+        } else {
+            self.acts.push(Act::Say(tr!("@{} 在這個聊天裡還沒有回覆", self.model.chats[panel].name(&who))));
+        }
+        self.find.latest = None;
+    }
+
     /// The message searched for that is gone to: fetched, and unfolded, if it isn't there.
     pub fn find_line(&mut self, panel: &str) {
+        self.find_latest(panel);
         let Some(j) = self.find.jump.clone().filter(|j| j.panel == panel && j.drawn.is_none()) else { return };
         let chat = &self.model.chats[panel];
         let Some(i) = chat.messages.iter().position(|m| m.id == j.id) else {

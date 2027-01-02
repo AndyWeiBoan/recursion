@@ -1572,6 +1572,19 @@ impl Hub {
         })
     }
 
+    /// Where an agent last said something: a message of its own in the chat, or what it was asked by
+    /// another and answered (the window's `Chat::latest` is the same).
+    pub fn latest_reply(&self, panel: &str, member: &str) -> Option<String> {
+        self.with_ws(panel, |ws| {
+            let said = |m: &Message| match &m.body {
+                Body::Text { text } if m.from == member && m.ask.is_none() && m.run.is_none() && !text.trim().is_empty() => Some(m.ts),
+                Body::Inquiry { whom, answer, ended, .. } if whom == member && !answer.trim().is_empty() => Some(ended.unwrap_or(m.ts)),
+                _ => None,
+            };
+            ws.messages.iter().filter_map(|m| Some((said(m)?, m))).max_by_key(|(ts, m)| (*ts, m.seq)).map(|(_, m)| m.id.clone())
+        })
+    }
+
     /// Messages of a chat kept before #`before` (all of them before the first one sent when 0):
     /// from #`from` on, or around the one with id `around`, else the last `limit` of them. With how
     /// many are kept before the first one given.

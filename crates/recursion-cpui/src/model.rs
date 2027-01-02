@@ -840,6 +840,17 @@ impl Chat {
         self.members.iter().any(|m| m.id == list.from && !m.idle()) && list.going
     }
 
+    /// Where an agent last said something: a message of its own, or the card of what another asked
+    /// it and it answered (the daemon's `latest_reply` is the same).
+    pub fn latest(&self, member: &str) -> Option<&Msg> {
+        let said = |m: &Msg| match m.kind.as_str() {
+            "text" if m.from == member && m.ask.is_none() && m.run.is_none() && !m.text.trim().is_empty() => Some(m.ts),
+            "inquiry" if m.whom == member && !m.answer.trim().is_empty() => Some(m.ended.unwrap_or(m.ts)),
+            _ => None,
+        };
+        self.messages.iter().filter_map(|m| Some((said(m)?, m))).max_by_key(|(ts, m)| (*ts, m.seq)).map(|(_, m)| m)
+    }
+
     /// The chat's master, where it counts: not muted, and not in Parallel.
     pub fn chief(&self) -> Option<&Member> {
         self.members.iter().find(|m| self.master.as_ref() == Some(&m.id) && !m.muted && !self.mode.parallel)

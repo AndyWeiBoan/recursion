@@ -175,6 +175,22 @@ mod tests {
     use crate::agents::msg;
 
     #[test]
+    fn what_an_agent_said_last_may_be_an_answer_to_another() {
+        let (hub, panel) = (Hub::new(), crate::model::new_id());
+        let text = |t: &str| Body::Text { text: t.into() };
+        let at = |who: &str, body: Body, ts: u64| {
+            let mut m = msg(who, body, false);
+            m.ts = ts;
+            hub.push_msg(&panel, m).id
+        };
+        let asked: Body = serde_json::from_value(json!({ "kind": "inquiry", "whom": "b", "text": "看一下", "state": "answered", "answer": "看過了", "ended": 90 })).unwrap();
+        let (q, a) = (at("a", asked, 1), at("a", text("好"), 2));
+        at("b", text("先說的"), 3);
+        at("b", text(" "), 99);
+        assert_eq!((hub.latest_reply(&panel, "b"), hub.latest_reply(&panel, "a"), hub.latest_reply(&panel, "c")), (Some(q), Some(a), None));
+    }
+
+    #[test]
     fn words_are_found_in_the_chat_and_in_what_was_put_away() {
         let hub = Hub::new();
         let panel = crate::model::new_id();
