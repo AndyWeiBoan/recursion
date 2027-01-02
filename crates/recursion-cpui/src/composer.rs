@@ -604,7 +604,7 @@ impl Window {
             return;
         }
         let root = self.root_of(panel);
-        let mut gone = Vec::new();
+        let (mut gone, mut seek) = (Vec::new(), false);
         ui.flow().w_fill().px(6).gap(6).children(|ui| {
             let media = &mut self.media;
             let markup = &self.markup;
@@ -659,7 +659,11 @@ impl Window {
                         return !off;
                     }
                 }
-                !chip(ui, icons::ATTACH, f)
+                let stays = !chip(ui, icons::ATTACH, f);
+                if !stays {
+                    gone.push(f.clone());
+                }
+                stays
             });
             crate::markup::untie(d);
             // Drawn on an edition that is no longer the latest.
@@ -681,13 +685,16 @@ impl Window {
                 d.skill = None;
             }
             if marking > 0 {
-                ui.text(tr!("有 {marking} 頁還在標示，送出時會一起寄")).text_size(12).text_color(l.dim);
+                seek = ui.button(tr!("有 {marking} 頁還在標示，送出時會一起寄")).icon(icons::BOARD_PENCIL).ghost().small().clicked();
             }
             if let Some(path) = again.filter(|p| !gone.contains(p)) {
                 self.acts.push(Act::MarkAgain(path));
             }
         });
         gone.iter().for_each(|p| self.unmark(panel, p));
+        if seek {
+            self.acts.push(Act::MarkSeek(panel.into()));
+        }
     }
 
     /// The buttons under the words, as many as there is room for; of these, the two that open a list over the box.

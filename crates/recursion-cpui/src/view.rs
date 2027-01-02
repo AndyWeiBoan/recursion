@@ -31,6 +31,8 @@ pub enum Act {
     /// A document drawn on is on its way to this box; one in a box is drawn on again, by its path.
     Marked(String),
     MarkAgain(String),
+    /// To a page still being drawn on for this box.
+    MarkSeek(String),
     Send(Value),
     /// To the change of daemons (update.rs).
     Update(crate::update::Say),
@@ -170,10 +172,10 @@ impl Draft {
 
 /// What was sent, until it is seen in its chat: one that doesn't get there is given back.
 pub struct OnWay {
-    panel: String,
+    pub panel: String,
     pub draft: Draft,
     /// The message the chat was to begin again from.
-    from: Option<String>,
+    pub from: Option<String>,
     /// The human's messages there were, and a number the new one comes after.
     known: Vec<String>,
     after: u64,
@@ -940,7 +942,7 @@ impl Window {
     }
 
     /// What is there of a chat's askings, as far as nothing before it is still to come.
-    fn hand_out(&mut self, chat: &str) {
+    pub fn hand_out(&mut self, chat: &str) {
         while let Some(l) = self.letters.get_mut(chat).and_then(|all| all.pop_front_if(|l| l.came.is_some())) {
             self.let_in(l.to, l.came.unwrap_or_default());
         }
@@ -998,7 +1000,7 @@ impl Window {
         let left = self.files_coming(panel);
         if left > 0 || held().next().is_some() {
             s.waits = Some(left);
-            self.marks_taken(panel);
+            self.marks_taken(panel, s.from.as_deref());
         } else {
             self.send(s.message());
         }
@@ -1493,6 +1495,7 @@ impl Window {
                 self.open(&panel);
             }
             Act::MarkAgain(path) => self.mark_again(&path),
+            Act::MarkSeek(panel) => self.mark_seek(&panel),
             Act::Discuss { panel, msg, quote } => {
                 if self.open.as_ref() == Some(&panel) {
                     self.materials = Some(Tab::Threads);
