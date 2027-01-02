@@ -23,13 +23,13 @@ const BESIDE: f32 = 320.0;
 /// How many of what is done are in sight before the rest is asked for.
 const DONE: usize = 8;
 /// How long an answer given here stands for the daemon's word.
-const SENT: Duration = Duration::from_secs(8);
+pub(super) const SENT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Step {
-    text: String,
-    state: String,
+pub(super) struct Step {
+    pub(super) text: String,
+    pub(super) state: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -42,10 +42,10 @@ struct Goal {
 /// What it waits for, by whom and in which message.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-struct Needs {
+pub(super) struct Needs {
     text: String,
-    of: Vec<String>,
-    from: String,
+    pub(super) of: Vec<String>,
+    pub(super) from: String,
     msg: String,
 }
 
@@ -67,22 +67,24 @@ struct Round {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Matter {
-    key: String,
-    topic: String,
+    pub(super) key: String,
+    pub(super) topic: String,
     /// `you`, `doing`, `left`, `done` or `cut` (broken off).
-    state: String,
-    at: u64,
+    pub(super) state: String,
+    pub(super) at: u64,
     since: Option<u64>,
-    now: String,
-    from: Vec<String>,
-    closed: bool,
+    pub(super) now: String,
+    pub(super) from: Vec<String>,
+    pub(super) closed: bool,
+    /// Something shows that it was done: else it was only answered.
+    pub(super) proof: bool,
     goal: Option<Goal>,
-    needs: Option<Needs>,
+    pub(super) needs: Option<Needs>,
     last: Option<Needs>,
-    permits: Vec<Msg>,
-    steps: Vec<Step>,
-    done: usize,
-    of: usize,
+    pub(super) permits: Vec<Msg>,
+    pub(super) steps: Vec<Step>,
+    pub(super) done: usize,
+    pub(super) of: usize,
     count: usize,
     rounds: Vec<Round>,
 }
@@ -90,6 +92,7 @@ pub struct Matter {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum View {
     #[default]
+    Projects,
     List,
     Board,
     Agents,
@@ -103,6 +106,8 @@ pub struct Matters {
     picked: Option<(String, String)>,
     /// Rows whose steps are shown.
     open: HashSet<String>,
+    /// Projects whose chats are shown.
+    pub(super) unfolded: HashSet<String>,
     /// All that is done, not only the latest.
     all: bool,
     /// Those broken off too.
@@ -110,35 +115,35 @@ pub struct Matters {
     drafts: HashMap<String, String>,
     typing: bool,
     /// What was said here, by matter, and when.
-    said: HashMap<(String, String), (String, Instant)>,
+    pub(super) said: HashMap<(String, String), (String, Instant)>,
     /// The round opened in the details, by its message.
     round: Option<String>,
 }
 
 /// One, with where it is.
-struct At<'a> {
-    m: &'a Matter,
-    panel: &'a str,
-    names: &'a HashMap<String, Name>,
-    project: &'a str,
-    chat: &'a str,
+pub(super) struct At<'a> {
+    pub(super) m: &'a Matter,
+    pub(super) panel: &'a str,
+    pub(super) names: &'a HashMap<String, Name>,
+    pub(super) project: &'a str,
+    pub(super) chat: &'a str,
 }
 
 impl At<'_> {
-    fn id(&self) -> (String, String) {
+    pub(super) fn id(&self) -> (String, String) {
         (self.panel.to_string(), self.m.key.clone())
     }
-    fn alias(&self, id: &str) -> &str {
+    pub(super) fn alias(&self, id: &str) -> &str {
         self.names.get(id).map_or("", |n| &n.alias)
     }
-    fn gone(&self, id: &str) -> bool {
+    pub(super) fn gone(&self, id: &str) -> bool {
         self.names.get(id).is_none_or(|n| n.gone)
     }
-    fn kind(&self, id: &str) -> &str {
+    pub(super) fn kind(&self, id: &str) -> &str {
         self.names.get(id).map_or("", |n| &n.kind)
     }
     /// What there is to say of it now.
-    fn now(&self) -> String {
+    pub(super) fn now(&self) -> String {
         let m = self.m;
         match (m.state.as_str(), m.permits.first()) {
             (_, Some(p)) => tr!("等你允許：{}", p.tool),
@@ -227,7 +232,7 @@ fn label(ui: &mut Ui<'_>, l: Look, words: &str) {
 }
 
 /// What was done with what waits, or picked.
-enum Gave {
+pub(super) enum Gave {
     Pick,
     Say(String),
     Permit,
@@ -302,13 +307,17 @@ impl Window {
             (st.project, st.chat) = (None, None);
         }
         let waits = matters_in(&self.model.projects, st, report).iter().filter(|a| a.m.state == "you" && !st.matters.said.contains_key(&a.id())).count();
+        // A project's page has a head of its own.
+        if by && st.matters.view == View::Projects && st.page.is_some() {
+            return true;
+        }
         let room = ui.available_width();
         ui.row().w_fill().h(60).px(24).gap(10).items_center().children(|ui| {
             if room >= WIDE {
                 ui.text(tr!("任務")).text_size(17).font_semibold();
                 ui.row().w(4).children(|_| {});
             }
-            if by {
+            if by && st.matters.view != View::Projects {
                 let mut at = st.matters.you as usize;
                 let you = if waits > 0 { tr!("等你 {waits}") } else { tr!("等你").into() };
                 if ui.key("which", |ui| segments(ui, l, &[tr!("全部"), &you], &mut at)) {
@@ -316,7 +325,7 @@ impl Window {
                 }
             }
             ui.spacer();
-            if by {
+            if by && st.matters.view != View::Projects {
                 st.picking = false;
                 let count = |c: &[&super::Of]| c.iter().map(|c| c.runs.len()).sum::<usize>();
                 let names: Vec<(&str, &str, usize)> = all.iter().map(|(p, c)| (p.id.as_str(), p.name.as_str(), count(c))).collect();
@@ -331,10 +340,11 @@ impl Window {
                     }
                 }
             }
-            if !old && !st.matters.you {
+            // The projects are the page: the other ways to look are only reached by their tests, until they go.
+            if cfg!(test) && !old && !st.matters.you {
                 let mut at = st.matters.view as usize;
-                if ui.key("view", |ui| segments(ui, l, &[tr!("清單"), tr!("看板"), "Agent"], &mut at)) {
-                    st.matters.view = [View::List, View::Board, View::Agents][at];
+                if ui.key("view", |ui| segments(ui, l, &[tr!("one§專案"), tr!("清單"), tr!("看板"), "Agent"], &mut at)) {
+                    st.matters.view = [View::Projects, View::List, View::Board, View::Agents][at];
                     st.matters.picked = None;
                     st.elsewhere();
                 }
@@ -402,14 +412,16 @@ impl Window {
         }));
     }
 
-    fn answered(&mut self, st: &mut State, a: &At<'_>, did: Gave) {
+    pub(super) fn answered(&mut self, st: &mut State, a: &At<'_>, did: Gave) {
         let words = match did {
             Gave::Say(words) => {
                 let Some(of) = a.m.needs.as_ref().or(a.m.last.as_ref()) else { return };
                 // To one that left there is no telling it: then it is said to the chat.
                 let who = if a.gone(&of.from) { "" } else { a.alias(&of.from) };
                 let text = if who.is_empty() { words.clone() } else { format!("@{who} {words}") };
-                self.acts.push(Act::Send(json!({ "t": "ws_send", "panel": a.panel, "text": text, "reply_to": of.msg, "reply_quote": if of.text.is_empty() { &a.m.topic } else { &of.text } })));
+                // For it alone, whoever the words themselves name.
+                let to = (!who.is_empty()).then_some(&of.from);
+                self.acts.push(Act::Send(json!({ "t": "ws_send", "panel": a.panel, "text": text, "to": to, "reply_to": of.msg, "reply_quote": if of.text.is_empty() { &a.m.topic } else { &of.text } })));
                 words
             }
             Gave::Permit => tr!("已回答").to_string(),

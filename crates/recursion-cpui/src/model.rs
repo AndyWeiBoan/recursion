@@ -1159,6 +1159,7 @@ impl Model {
             }
             "tasks" => return self.tasks.report(&mut m),
             "task_turn" => return self.tasks.turn(&mut m),
+            "task_times" => return self.tasks.times(&mut m),
             "usage_report" => return self.reports.usage = Some((crate::look::now(), read(&mut m))),
             "stats_report" => return self.reports.stats = Some((crate::look::now(), read(&mut m))),
             "git_report" => return self.reports.git = Some((crate::look::now(), read(&mut m))),

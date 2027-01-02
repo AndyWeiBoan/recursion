@@ -601,6 +601,15 @@ pub fn markdown(r: &Recap, msgs: &[Message], threads: &[Thread], names: &HashMap
     out
 }
 
+/// Which day it is here, counted from 1970.
+pub fn day(ms: u64) -> i64 {
+    let secs = (ms / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r only writes into the struct it is given.
+    unsafe { libc::localtime_r(&secs, &mut tm) };
+    (secs as i64 + tm.tm_gmtoff as i64).div_euclid(86_400)
+}
+
 /// `12/03 21:44` in local time, as the chat shows it.
 pub fn clock(ms: u64) -> String {
     let secs = (ms / 1000) as libc::time_t;

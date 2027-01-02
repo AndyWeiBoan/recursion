@@ -2,6 +2,9 @@
 //! agent; at the right what the one picked did. What is told is the daemon's (recursiond's tasks.rs).
 
 mod matters;
+mod project;
+mod projects;
+mod times;
 
 use crate::chat::{decide, flip, report, sub_name};
 use crate::dash::segments;
@@ -51,6 +54,9 @@ const READ: f32 = 760.0;
 struct Name {
     alias: String,
     kind: String,
+    /// Empty: its maker's own pick.
+    #[serde(deserialize_with = "maybe")]
+    model: String,
     /// It left the chat.
     gone: bool,
 }
@@ -124,6 +130,12 @@ struct Of {
     done: Vec<Done>,
     /// None: from a daemon of before there were.
     matters: Option<Vec<matters::Matter>>,
+    /// How often its agents replied, by the day counted from 1970.
+    days: Vec<(i64, u32)>,
+}
+
+fn maybe<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -131,6 +143,15 @@ struct Of {
 struct Report {
     mark: String,
     chats: Vec<Of>,
+    gone: Vec<Gone>,
+}
+
+/// The replies of a project's closed chats, by the day.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Gone {
+    project: String,
+    days: Vec<(i64, u32)>,
 }
 
 /// One turn, with all it took; `of`: its chat, its agent and the message it was asked for by.
@@ -147,11 +168,20 @@ struct Turn {
 pub struct Told {
     report: Option<Report>,
     turn: Option<Turn>,
-    /// It is of before there was this page.
+    times: Option<times::Times>,
+    /// What of it was asked for last, and when.
+    asked: Option<(times::Asked, Instant)>,
+    /// It is of before there was this page; of before it told when who was on what.
     old: bool,
+    no_times: bool,
 }
 
 impl Told {
+    #[cfg(test)]
+    pub fn asked_for(&self) -> Option<times::Asked> {
+        self.asked.as_ref().map(|a| a.0.clone())
+    }
+
     pub fn report(&mut self, m: &mut Value) {
         if m["same"] != true {
             self.report = Some(read(m));
@@ -168,11 +198,20 @@ impl Told {
         self.turn = Some(Turn { mark, of, chat, asked });
     }
 
+    pub fn times(&mut self, m: &mut Value) {
+        if m["same"] != true {
+            let new: times::Times = read(m);
+            self.times = Some(new.with(self.times.take()));
+        }
+    }
+
     /// Whether an error only says that the daemon doesn't know this page.
     pub fn unknown(&mut self, error: &str) -> bool {
         let is = error.contains("unknown variant `tasks`") || error.contains("unknown variant `task_turn`");
         self.old |= is;
-        is
+        let times = error.contains("unknown variant `task_times`");
+        self.no_times |= times;
+        is || times
     }
 }
 
@@ -248,9 +287,29 @@ pub struct State {
     opened: Option<((String, String, String), Option<usize>)>,
     unfolded: HashSet<String>,
     matters: matters::Matters,
+    /// The project whose page is open.
+    page: Option<project::Page>,
 }
 
 impl State {
+    /// A project's page.
+    #[cfg(test)]
+    pub fn show(&mut self, project: &str, chat: Option<&str>) {
+        self.page = Some(project::Page::new(project.into(), chat.map(str::to_string)));
+    }
+
+    #[cfg(test)]
+    pub fn pick_there(&mut self, chat: &str, key: &str) {
+        if let Some(p) = &mut self.page {
+            (p.times, p.chat, p.sel) = (true, Some(chat.into()), Some(key.into()));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn scrolled(&self) -> f32 {
+        self.page.as_ref().map_or(0.0, |p| p.chart.off)
+    }
+
     /// Another project, chat or way to look.
     fn elsewhere(&mut self) {
         (self.sel, self.own, self.past, self.within) = (None, false, None, false);
@@ -726,7 +785,11 @@ impl Window {
         }
         ui.column().fill().children(|ui| {
             if self.matters_head(ui, l, &mut st, &report) {
-                self.matters_page(ui, l, &mut st, &report);
+                match st.matters.view {
+                    matters::View::Projects if st.page.is_some() => self.task_project(ui, l, &mut st, &report),
+                    matters::View::Projects => self.projects_page(ui, l, &mut st, &report),
+                    _ => self.matters_page(ui, l, &mut st, &report),
+                }
             } else {
                 self.agents_page(ui, l, &mut st, &report);
             }

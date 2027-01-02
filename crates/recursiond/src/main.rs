@@ -451,6 +451,9 @@ enum In {
     /// The Tasks page (tasks.rs): what those at work are on and what was done, in every open chat;
     /// `have`: the mark of the answer the page has, which isn't sent again.
     Tasks { #[serde(default)] have: String },
+    /// When the agents of a project's chats were on what, and every turn of one matter (`of`: its
+    /// chat and key).
+    TaskTimes { panels: Vec<String>, #[serde(default)] of: Option<(String, String)>, #[serde(default)] have: String },
     /// The human says a chat's matter (matters.rs) is over, or that it isn't.
     MatterClose { panel: String, key: String, over: bool },
     /// One turn of an agent's, by a message of it ("": its latest), `recap`: in a stretch put away.
@@ -1545,10 +1548,20 @@ impl App {
                 changed = false;
             }
             Tasks { have } => {
-                let panels: Vec<String> = self.every_chat().into_iter().filter(|c| c.4).map(|c| c.0).collect();
+                let (open, gone): (Vec<_>, Vec<_>) = self.every_chat().into_iter().partition(|c| c.4);
+                let panels: Vec<String> = open.into_iter().map(|c| c.0).collect();
+                let gone: Vec<(String, String)> = gone.into_iter().map(|c| (c.0, c.3)).collect();
                 let hub = self.hub.clone();
-                let report = tokio::task::spawn_blocking(move || tasks::report(&panels, &have, |p, f| hub.peek(p, f))).await.map_err(|e| e.to_string())?;
+                let report = tokio::task::spawn_blocking(move || tasks::report(&panels, &gone, &have, |p, f| hub.peek(p, f))).await.map_err(|e| e.to_string())?;
                 reply = Some(report.to_string());
+                changed = false;
+            }
+            TaskTimes { panels, of, have } => {
+                let known: std::collections::HashSet<String> = self.every_chat().into_iter().map(|c| c.0).collect();
+                let panels: Vec<String> = panels.into_iter().filter(|p| known.contains(p)).collect();
+                let hub = self.hub.clone();
+                let times = tokio::task::spawn_blocking(move || tasks::times(&panels, of, &have, |p, f| hub.peek(p, f))).await.map_err(|e| e.to_string())?;
+                reply = Some(times.to_string());
                 changed = false;
             }
             MatterClose { panel, key, over } => {
