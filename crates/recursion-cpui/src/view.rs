@@ -461,6 +461,11 @@ pub struct Window {
     pub setup: Option<(String, String, bool)>,
     /// A Claude token being entered.
     pub token: Option<crate::token::Entry>,
+    pub server: Option<crate::server::Entry>,
+    /// The CLIs were asked for.
+    pub clis_asked: bool,
+    /// A task being sent back, and with what words (stuck.rs).
+    pub sent_back: Option<(String, String)>,
     /// The project a window was asked for in, and those there before it.
     coming: Option<(String, Vec<String>)>,
     /// It is to be a chat, to be set up before the first words.
@@ -557,6 +562,9 @@ impl Window {
             renaming: Renaming::default(),
             set: Default::default(),
             token: None,
+            server: None,
+            clis_asked: false,
+            sent_back: None,
             ask: Default::default(),
             tasks: Default::default(),
             looked: None,
@@ -1635,6 +1643,7 @@ impl Window {
         self.changes(ui);
         self.setup(ui);
         self.token_dialog(ui);
+        self.server_dialog(ui);
         self.archive_dialog(ui);
         self.know_dialogs(ui);
         self.wiki_reader(ui);

@@ -126,6 +126,7 @@ impl Window {
         if !j.named && !j.sent {
             j.alias = self.free(panel, &j.kind);
         }
+        self.ask_clis();
         let (mut done, mut add, mut picked) = (false, false, None);
         ui.column().fill().children(|ui| {
             ui.scroll().fill().px(14).pb(20).gap(8).children(|ui| {
@@ -134,6 +135,9 @@ impl Window {
                         ui.icon(icons::WARN).size(15).text_color(l.warn);
                         ui.text(tr!("沒有加成功：{}。你選的都還在，可以再按一次。", j.fail.trim_end_matches(['。', '.']))).text_size(13).line_height(19).w_fill();
                     });
+                }
+                if let Some(act) = crate::settings::missing(ui, l, self.model.clis.as_ref(), &j.kind) {
+                    self.acts.push(act);
                 }
                 part(ui, l, tr!("基本"), |_| {});
                 card(ui, l, |ui| picked = self.join_rows(ui, l, &mut j, &of));

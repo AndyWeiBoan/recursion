@@ -453,6 +453,10 @@ impl Window {
                             ui.icon(icons::TODO_LIST).size(14).text_color(l.dim);
                             ui.text(&p.name).text_size(13.5).font_semibold().truncate();
                             ui.spacer();
+                            let n = crate::stuck::count(p);
+                            if n > 0 {
+                                ui.text(tr!("{n} 件等你")).text_size(11.5).text_color(l.warn);
+                            }
                             ui.text(format_args!("{}/{}", p.done(), p.items.len())).text_size(11.5).text_color(l.dim);
                             if over {
                                 quote::button(ui, &mut self.acts, panel, what.clone());
@@ -477,15 +481,25 @@ impl Window {
 
     fn plan(&mut self, ui: &mut Ui<'_>, panel: &str, chat: &Chat, plan: &Plan, l: Look) {
         ui.row().w_fill().px(4).gap(8).items_center().children(|ui| {
-            ui.spacer();
+            let runs = plan.auto.as_ref().is_some_and(|a| !a.paused);
+            // Why it stands still, unless a task of it says so itself.
+            let why = plan.auto.as_ref().map_or("", |a| a.why.as_str());
+            ui.text(if crate::stuck::count(plan) == 0 { why } else { "" }).text_size(12).text_color(l.warn).w_fill();
             quote::button(ui, &mut self.acts, panel, quote::of("todo", &plan.id, &plan.name));
-            if ui.button(tr!("自動執行")).icon(icons::AUTO).small().clicked() {
-                self.acts.push(Act::NotYet(tr!("自動執行")));
+            let left = plan.items.iter().any(|t| !t.archived && t.state != "done");
+            if left && (runs || plan.from.is_none()) {
+                let b = if runs { ui.button(tr!("暫停")).icon(icons::STOP) } else { ui.button(tr!("自動執行")).icon(icons::AUTO) };
+                if b.small().clicked() {
+                    self.acts.push(Act::Send(json!({ "t": "plan_auto", "panel": panel, "list": plan.id, "on": !runs })));
+                }
             }
         });
         ui.column().w_fill().px(4).pb(8).children(|ui| progress(ui, plan, l));
         for (i, t) in plan.items.iter().enumerate().filter(|(_, t)| !t.archived) {
-            ui.key(&t.id, |ui| self.task_line(ui, panel, chat, plan, i, t, l));
+            ui.key(&t.id, |ui| {
+                self.task_line(ui, panel, chat, plan, i, t, l);
+                ui.column().w_fill().pl(50).pr(10).children(|ui| crate::stuck::answers(ui, &mut self.acts, l, panel, plan, t, &mut self.sent_back));
+            });
         }
         let enter = ui.text_input(&mut self.mat.task).placeholder(tr!("新任務，Enter 加到最後")).small().w_fill().submitted();
         if enter && !self.mat.task.trim().is_empty() {

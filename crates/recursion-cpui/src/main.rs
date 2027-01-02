@@ -47,6 +47,8 @@ mod sys;
 mod split;
 mod term;
 mod themes;
+mod server;
+mod stuck;
 mod token;
 mod tabs;
 mod tasks;

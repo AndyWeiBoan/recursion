@@ -853,19 +853,20 @@ impl Window {
     pub fn setup(&mut self, ui: &mut Ui<'_>) {
         if let Some((panel, title)) = self.model.setup.take() {
             // Logged in before is no sign that it did so here.
-            let was = self.logged_in(&panel);
+            let was = self.reached(&panel);
             self.terms.remove(&panel);
             self.setup = Some((panel, title, was));
             ui.open_dialog("setup");
             ui.request_repaint();
         }
         let Some((panel, title, was)) = self.setup.clone() else { return };
-        let done = !was && self.logged_in(&panel);
+        let done = !was && self.reached(&panel);
+        let install = panel.starts_with("setup-install-");
         let l = look(ui);
         ui.dialog("setup").pane(780.0, 540.0).children(|ui| {
             ui.column().fill().p(20).gap(10).children(|ui| {
                 ui.text(&title).text_size(16).font_bold();
-                let hint = if done { tr!("登入好了，可以關掉這個視窗。") } else { tr!("照終端裡的步驟做：在瀏覽器裡登入，需要的話把代碼貼回來。登入好這裡會自己知道。") };
+                let hint = if done && install { tr!("裝好了，可以關掉這個視窗，再登入帳號。") } else if install { tr!("正在跑官方的安裝程式。裝好這裡會自己知道。") } else if done { tr!("登入好了，可以關掉這個視窗。") } else { tr!("照終端裡的步驟做：在瀏覽器裡登入，需要的話把代碼貼回來。登入好這裡會自己知道。") };
                 ui.text(hint).text_size(12.5).text_color(if done { l.ok } else { l.dim }).w_fill();
                 ui.column().fill().rounded(8).border(1, l.line).overflow_hidden().children(|ui| self.terminal(ui, &panel));
                 ui.row().w_fill().justify_end().children(|ui| {
@@ -881,10 +882,17 @@ impl Window {
             self.terms.remove(&panel);
             self.acts.push(Act::Quiet(json!({ "t": "setup_close", "panel": panel })));
             self.acts.push(Act::Quiet(json!({ "t": "accounts_refresh" })));
+            if install {
+                self.acts.push(Act::Quiet(json!({ "t": "cli_status", "fresh": true })));
+            }
         }
     }
 
-    fn logged_in(&self, panel: &str) -> bool {
+    /// What the terminal is there for is so: logged in, or the CLI on the machine.
+    fn reached(&self, panel: &str) -> bool {
+        if let Some(kind) = panel.strip_prefix("setup-install-") {
+            return self.model.clis.as_ref().is_some_and(|c| !c[kind].is_null());
+        }
         let id = panel.strip_prefix("setup-login-").unwrap_or_default();
         self.model.accounts.iter().flatten().any(|a| a.id == id && a.logged_in)
     }

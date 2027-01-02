@@ -347,6 +347,30 @@ pub struct Task {
     pub state: String,
     pub worker: String,
     pub archived: bool,
+    /// What it waits for the human to decide, why it failed, and who let it go then.
+    pub wait: String,
+    pub error: String,
+    pub ignored: Option<Value>,
+    pub ask: Option<TaskAsk>,
+    pub log: Vec<TaskEvent>,
+}
+
+/// A question of a task's, with choices.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TaskAsk {
+    pub q: String,
+    pub why: String,
+    pub options: Vec<String>,
+    /// The choice shown first of all.
+    pub main: usize,
+    pub answer: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TaskEvent {
+    pub what: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -356,7 +380,18 @@ pub struct Plan {
     pub num: u64,
     pub name: String,
     pub items: Vec<Task>,
-    pub auto: Option<Value>,
+    /// Recursion hands its tasks out itself.
+    pub auto: Option<Auto>,
+    /// Made by a run, which isn't started again.
+    pub from: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Auto {
+    pub paused: bool,
+    /// Why it goes no further.
+    pub why: String,
 }
 
 impl Plan {
@@ -996,6 +1031,10 @@ pub struct Model {
     pub setup: Option<(String, String)>,
     /// Answers about a Claude token being entered (token.rs).
     pub token_news: Vec<Value>,
+    /// What the daemon said of a server being written (server.rs).
+    pub server_news: Vec<Value>,
+    /// Which CLIs are on the daemon's machine, by kind: its version, or null. None: not asked yet.
+    pub clis: Option<Value>,
     pub skills: HashMap<String, Vec<Spell>>,
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
@@ -1136,6 +1175,8 @@ impl Model {
                 return self.accounts = Some(list(&mut m["accounts"]));
             }
             "claude_token" => return self.token_news.push(m),
+            "server_test" | "server_saved" => return self.server_news.push(m),
+            "cli_status" => return self.clis = Some(m),
             "setup_panel" => return self.setup = Some((m["panel"].as_str().unwrap_or_default().into(), m["title"].as_str().unwrap_or_default().into())),
             "replay" | "out" | "exit" => {
                 use crate::term::News;
