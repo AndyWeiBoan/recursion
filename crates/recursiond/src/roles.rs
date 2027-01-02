@@ -173,10 +173,6 @@ fn is_home(cwd: &str) -> bool {
     dirs::home_dir().is_some_and(|h| Path::new(cwd) == h)
 }
 
-fn dir_of(cwd: &str, scope: &str) -> PathBuf {
-    if scope == "shared" || is_home(cwd) { shared_dir() } else { project_dir(cwd) }
-}
-
 fn read_dir(dir: &Path, scope: &str) -> Vec<Role> {
     let mut out: Vec<Role> = std::fs::read_dir(dir)
         .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| serde_json::from_slice::<Role>(&std::fs::read(e.path()).ok()?).ok()).collect())
@@ -199,101 +195,6 @@ fn list_unlocked(cwd: &str) -> Vec<Role> {
 pub fn list(cwd: &str) -> Vec<Role> {
     let _l = lock();
     list_unlocked(cwd)
-}
-
-/// What changed from `a` to `b`, as `Change` keys.
-fn diff(a: &Role, b: &Role) -> Vec<String> {
-    let mut out = vec![];
-    for (k, x, y) in [("name", &a.name, &b.name), ("duty", &a.duty, &b.duty), ("brief", &a.brief, &b.brief), ("prefer", &a.prefer, &b.prefer)] {
-        if x != y {
-            out.push(k.to_string());
-        }
-    }
-    if a.instructions != b.instructions {
-        out.push("instructions".into());
-    }
-    for (k, x, y) in [("skill", &a.skills, &b.skills)] {
-        for v in y.iter().filter(|v| !x.contains(v)) {
-            out.push(format!("{k}:{v}:on"));
-        }
-        for v in x.iter().filter(|v| !y.contains(v)) {
-            out.push(format!("{k}:{v}:off"));
-        }
-    }
-    if a.pick != b.pick {
-        out.push(format!("pick:{}", serde_json::to_value(b.pick).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()));
-    }
-    for g in ["read", "materials", "tasks", "browser", "manage", "talk"] {
-        if a.perms.on(g) != b.perms.on(g) {
-            out.push(format!("{g}:{}", if b.perms.on(g) { "on" } else { "off" }));
-        }
-    }
-    for t in b.perms.off.iter().filter(|t| !a.perms.off.contains(t)) {
-        out.push(format!("tool:{t}:off"));
-    }
-    for t in a.perms.off.iter().filter(|t| !b.perms.off.contains(t)) {
-        out.push(format!("tool:{t}:on"));
-    }
-    if a.perms.files != b.perms.files {
-        out.push(format!("files:{}", serde_json::to_value(b.perms.files).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()));
-    }
-    if a.scope != b.scope {
-        out.push(format!("scope:{}", b.scope));
-    }
-    out
-}
-
-/// The human saves a role (new without an id), in `scope` ("project" or "shared").
-pub fn save(cwd: &str, mut r: Role, scope: &str) -> Result<Role, String> {
-    r.name = r.name.trim().to_string();
-    r.duty = r.duty.trim().to_string();
-    r.brief = r.brief.trim().to_string();
-    r.instructions = r.instructions.trim().to_string();
-    if r.name.is_empty() {
-        return Err(crate::tr!("role.err.noName"));
-    }
-    let _l = lock();
-    let all = list_unlocked(cwd);
-    if all.iter().any(|x| x.id != r.id && x.name.eq_ignore_ascii_case(&r.name)) {
-        return Err(crate::tr!("role.err.taken", name = r.name));
-    }
-    let now = crate::workspace::now_ms();
-    r.scope = if scope == "shared" || is_home(cwd) { "shared".into() } else { "project".into() };
-    let old = all.into_iter().find(|x| x.id == r.id && !r.id.is_empty());
-    match &old {
-        Some(o) => {
-            let what = diff(o, &r);
-            if what.is_empty() {
-                return Ok(o.clone());
-            }
-            r.log = o.log.clone();
-            r.log.push(Change { at: now, what });
-            r.created = o.created;
-        }
-        None => {
-            r.id = crate::model::new_id();
-            r.log = vec![Change { at: now, what: vec!["created".into()] }];
-            r.created = now;
-        }
-    }
-    r.updated = now;
-    let dir = dir_of(cwd, &r.scope);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{}.json", r.id));
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&r).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    // Moved between this project and every project's: not in both.
-    if let Some(o) = old.filter(|o| o.scope != r.scope) {
-        let _ = std::fs::remove_file(dir_of(cwd, &o.scope).join(format!("{}.json", o.id)));
-    }
-    Ok(r)
-}
-
-pub fn remove(cwd: &str, id: &str) -> Result<(), String> {
-    let _l = lock();
-    let r = list_unlocked(cwd).into_iter().find(|r| r.id == id).ok_or_else(|| crate::tr!("role.err.gone"))?;
-    std::fs::remove_file(dir_of(cwd, &r.scope).join(format!("{id}.json"))).map_err(|e| e.to_string())
 }
 
 /// What an agent holding `roles` is told the whole time (again whenever it changes): each role's
@@ -328,18 +229,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roles_allow_what_any_of_them_allows_and_log_what_changed() {
+    fn roles_allow_what_any_of_them_allows() {
         let cwd = std::env::temp_dir().join(format!("recursiond-test-roleproj-{}", std::process::id()));
         let cwd = cwd.to_string_lossy().to_string();
-        let mut rev = save(&cwd, Role { name: "審查".into(), perms: Perms { files: Files::ReadOnly, tasks: false, ..Default::default() }, ..Default::default() }, "project").unwrap();
-        assert_eq!(rev.log[0].what, vec!["created"]);
-        assert!(save(&cwd, Role { name: "審查".into(), ..Default::default() }, "project").is_err(), "names are one each");
-        rev.perms.browser = false;
-        rev.perms.off.push("doc_write".into());
-        rev.skills.push("review".into());
-        rev.instructions = "Cite file:line.".into();
-        let rev = save(&cwd, rev, "project").unwrap();
-        assert_eq!(rev.log.last().unwrap().what, vec!["instructions", "skill:review:on", "browser:off", "tool:doc_write:off"]);
+        let perms = Perms { files: Files::ReadOnly, tasks: false, browser: false, off: vec!["doc_write".into()], ..Default::default() };
+        let rev = Role { id: "r1".into(), name: "審查".into(), instructions: "Cite file:line.".into(), perms, ..Default::default() };
+        std::fs::create_dir_all(project_dir(&cwd)).unwrap();
+        std::fs::write(project_dir(&cwd).join("r1.json"), serde_json::to_vec(&rev).unwrap()).unwrap();
         let told = standing(&[rev.clone(), Role { name: "x".into(), ..Default::default() }]);
         assert!(told.contains("As 審查") && told.contains("Cite file:line.") && !told.contains("As x"), "{told}");
         assert_eq!(list(&cwd).iter().find(|r| r.name == "審查").map(|r| r.id.clone()), Some(rev.id.clone()));
@@ -348,8 +244,6 @@ mod tests {
         assert!(!allows(&[rev.clone()], "task_add") && !allows(&[rev.clone()], "doc_write") && !allows(&[rev.clone()], "browse_open"));
         assert!(allows(&[rev.clone(), build.clone()], "task_add"), "any role allowing it is enough");
         assert!(read_only(&[rev.clone()]) && !read_only(&[rev.clone(), build]) && !read_only(&[]));
-        remove(&cwd, &rev.id).unwrap();
-        assert!(list(&cwd).iter().all(|r| r.id != rev.id));
         let _ = std::fs::remove_dir_all(cwd);
     }
 }

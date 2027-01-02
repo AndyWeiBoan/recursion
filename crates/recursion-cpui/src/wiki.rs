@@ -1,5 +1,5 @@
 //! A project's Wiki: the decisions its chats' recaps brought to it, by chapter, each with how it
-//! came to be, and its terms (ui/src/WikiViews.tsx).
+//! came to be, and its terms.
 
 use crate::quote;
 use crate::books::{Decision, Run, Sorting, Wiki, WikiTerm};

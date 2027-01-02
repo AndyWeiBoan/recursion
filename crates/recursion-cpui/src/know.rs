@@ -1,5 +1,5 @@
-//! Knowledge: its page (ui/src/Knowledge.tsx), a chat's part of it in Materials
-//! (KnowledgePane.tsx), and what an agent would change of it, in the chat (KnowledgeChange.tsx).
+//! Knowledge: its page, a chat's part of it in Materials,
+//! and what an agent would change of it, in the chat.
 
 use crate::quote;
 use crate::books::{Books, Change, Field, Happened, Item, Knowledge, Lesson, Listed, MemoryRow, Version, WikiRow};

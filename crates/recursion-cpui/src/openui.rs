@@ -399,7 +399,7 @@ pub fn show(ui: &mut Ui<'_>, blocks: &[Block], size: f32, chat: &Chat, m: &Msg, 
     markdown::show(ui, &blocks[start..], size).or(link)
 }
 
-/// The colour of a card's lines (`--line-mid` in ui/src/themes.ts).
+/// The colour of a card's lines.
 fn edge(l: Look) -> Color {
     l.line_strong.alpha(l.line_strong.a * 0.55)
 }
@@ -996,7 +996,7 @@ fn form(ui: &mut Ui<'_>, args: &Value, ask: bool, kept: &mut Kept, at: &str, l: 
     press(ui, submit, &format!("{submit}{}", if ask { label("回答", " answers") } else { "" }), false, live && ready && !lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// The charts' colours, in their order (`--chart-*` in ui/src/look-claude.css).
+/// The charts' colours, in their order.
 fn hue(dark: bool, i: usize) -> Color {
     const ON_DARK: [u32; 8] = [0x3987e5, 0xd95926, 0x199e70, 0xc98500, 0xd55181, 0x008300, 0x9085e9, 0xe66767];
     const ON_LIGHT: [u32; 8] = [0x2a78d6, 0xeb6834, 0x1baf7a, 0xeda100, 0xe87ba4, 0x008300, 0x6250d6, 0xe34948];

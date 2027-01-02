@@ -1,5 +1,5 @@
-//! A chat's whiteboard, drawn on with the hand or by an agent: the app's (ui/src/ChatCanvas.tsx and
-//! ui/src/canvasEditor.html) made with CPUI, on a card over the chat that is dragged by its handle
+//! A chat's whiteboard, drawn on with the hand or by an agent: the app's
+//! made with CPUI, on a card over the chat that is dragged by its handle
 //! and resized from its corner. The daemon keeps it (crates/recursiond/src/canvas.rs).
 
 use crate::icons;

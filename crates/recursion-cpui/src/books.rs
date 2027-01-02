@@ -1,6 +1,6 @@
 //! What is kept of the chats and beside them (Knowledge): recaps, a project's Wiki and its memory,
-//! data sources, connections and notes; and what the daemon says of them (ui/src/recaps.ts,
-//! decisions.ts, memoryStore.ts and knowledgeStore.ts). Each is asked for as something shows it,
+//! data sources, connections and notes; and what the daemon says of them.
+//! Each is asked for as something shows it,
 //! and let go of once nothing does.
 
 use crate::model::{list, read, Msg};

@@ -1,4 +1,4 @@
-//! What the window's parts have in common: its colours (ui/src/styles.css) and small controls.
+//! What the window's parts have in common: its colours and small controls.
 
 use crate::themes::{Palette, FAMILIES, THEMES};
 use cpui::{Bitmap, Color, FontSpec, IconSource, IconStep, Response, Theme, Ui};
@@ -25,7 +25,7 @@ pub struct Look {
     pub err: Color,
 }
 
-/// The app's own two have colours of their own (ui/src/styles.css).
+/// The app's own two have colours of their own.
 const DARK: Look = Look {
     side: Color::hex(0x26272c),
     raised: Color::hex(0x2b2c32),
@@ -70,7 +70,7 @@ impl Look {
         self.sel.alpha(self.sel.a * part)
     }
 
-    /// A theme's, worked out of its few colours as `tokens` in ui/src/themes.ts does.
+    /// A theme's, worked out of its few colours.
     fn of(p: &Palette) -> Look {
         match p.id {
             "default-dark" => return DARK,
@@ -196,7 +196,7 @@ pub fn still() -> bool {
     })
 }
 
-/// The colour an agent's name is written in (colorFor in ui/src/WorkspaceView.tsx).
+/// The colour an agent's name is written in.
 pub fn color_of(id: &str) -> Color {
     const COLORS: [u32; 8] = [0xe8714a, 0x3fb8a8, 0x6a8cff, 0xc792ea, 0xe0a83a, 0x4ab36b, 0xe05d8c, 0x4aa3d9];
     let h = id.encode_utf16().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c.into()));
@@ -329,7 +329,7 @@ pub fn refresh_fonts(ui: &mut Ui<'_>, own: &str, mono: &str) {
 }
 
 /// What the window writes in: the fonts chosen first, then the app's, then the system's for what
-/// those lack (ui/src/appearance.ts). Pictures of whiteboards are written in the same.
+/// those lack. Pictures of whiteboards are written in the same.
 pub fn fonts(own: &str, mono: &str) -> cpui::FontSet {
     let there = |f: &str| !f.is_empty() && FontSpec::Name(f.into()).check().is_ok();
     let mut set = cpui::FontSet::default();

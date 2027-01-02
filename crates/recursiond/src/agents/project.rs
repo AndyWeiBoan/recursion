@@ -333,11 +333,6 @@ impl Hub {
 
 
 
-    /// A task's title, by its plan's and its own id: what its chat is named.
-    pub fn task_title(&self, panel: &str, list: &str, task: &str) -> Option<String> {
-        self.with_ws(panel, |ws| ws.todo_lists.iter().find(|l| l.id == list)?.items.iter().find(|t| t.id == task).map(|t| t.text.clone()))
-    }
-
     pub(crate) fn frozen(&self, panel: &str) -> bool {
         self.with_ws(panel, |ws| ws.frozen.is_some())
     }

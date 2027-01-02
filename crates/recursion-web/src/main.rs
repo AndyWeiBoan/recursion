@@ -47,8 +47,8 @@ mod linux {
     /// What is under a page, blue first: no page's own.
     const UNDER: [u8; 3] = [253, 2, 251];
     const BRIDGE: &str = include_str!("bridge.html");
-    /// Around a document: its own page in a sandbox, as the app has it (DocBody in
-    /// ui/src/Layout.tsx), whose messages are passed on.
+    /// Around a document: its own page in a sandbox, as the app has it,
+    /// whose messages are passed on.
     const AROUND: &str = include_str!("around.html");
 
     pub struct Page {
@@ -169,7 +169,7 @@ mod linux {
         }
     }
 
-    /// The bridge first in its <head>, a doctype before it kept (withBridge in ui/src/Layout.tsx).
+    /// The bridge first in its <head>, a doctype before it kept.
     fn bridged(html: &str) -> String {
         let low = html.to_ascii_lowercase();
         let after = |tag: &str| {

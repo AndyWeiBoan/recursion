@@ -118,4 +118,4 @@ bash scripts/vendor-cpui.sh
 cargo test --manifest-path crates/recursion-cpui/Cargo.toml
 ```
 
-Run `pnpm test` for the daemon and the page it serves to browsers. See [SPEC.md](SPEC.md) for how the parts fit together.
+Run `pnpm test` for the daemon. See [SPEC.md](SPEC.md) for how the parts fit together.

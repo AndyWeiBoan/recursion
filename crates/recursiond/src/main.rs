@@ -42,7 +42,6 @@ mod recaps;
 mod single;
 mod decisions;
 mod gitstats;
-mod gitbase;
 mod servers;
 mod repos;
 mod termtool;
@@ -187,8 +186,6 @@ fn title_from(text: &str) -> String {
 #[serde(tag = "t", rename_all = "snake_case")]
 enum In {
     SessionCreate { name: String, cwd: String, kind: Option<PanelKind> },
-    /// Show one of Home's pages (Welcome, Dashboard), opening it again if it was closed.
-    HomePage { kind: PanelKind },
     /// Home's Welcome sent a question: a new chat in Home with these agents, the question its
     /// first message. Answers `home_chat` with the chat's panel; nothing is left if it fails.
     /// `images`: pictures pasted into Home's box, sent with the question (its chat doesn't exist yet).
@@ -200,16 +197,8 @@ enum In {
     /// Delete a closed session or chat for good, with its chats' files and docs.
     ClosedDelete { id: String },
     SessionRename { session: String, name: String },
-    SessionGroup { session: String, group: String },
     /// A session's project folder and the defaults for agents added to it.
     SessionSettings { session: String, cwd: String, #[serde(default)] defaults: model::AgentDefaults, #[serde(default)] mcp: Option<Vec<String>>, #[serde(default)] prompt: Option<String>, #[serde(default)] guides: Option<Vec<String>>, #[serde(default)] skills: Option<Vec<String>>, #[serde(default)] rules: Option<Vec<String>> },
-    /// Each chat's own changes to its project's files, servers, Skills and rules (for the project's settings).
-    ChatLayers { session: String },
-    /// The layer above changed a row for everyone, these too: a chat's own setting (no `member`)
-    /// or an agent's of `names` in `field` goes.
-    LayerClear { panel: String, #[serde(default)] member: Option<String>, field: String, names: Vec<String> },
-    /// Set a chat's or an agent's own on/off for some of a list's rows (from the layer above's form).
-    LayerSet { panel: String, #[serde(default)] member: Option<String>, field: String, set: workspace::Overrides },
     /// Recursion's Skills or rules (library.rs): what is in it, and what can be imported.
     LibraryList { kind: library::Kind },
     /// `own`: from a folder the human picked, copied once to be Recursion's own.
@@ -233,8 +222,6 @@ enum In {
     LibraryRepoApply { repo: String, picks: Vec<reposcan::Pick>, #[serde(default)] index: Vec<String> },
     /// One's text, for its preview: in the library (`name`) or found on this computer (`path`).
     LibraryRead { kind: library::Kind, #[serde(default)] name: Option<String>, #[serde(default)] path: Option<String> },
-    /// What one agent works with, for its info card (see agents/info.rs).
-    AgentInfo { panel: String, member: String },
     /// The guidance files found in a session's folder, and which are ticked (see guides.rs).
     GuidesList { session: String },
     /// One of them, to preview.
@@ -250,27 +237,17 @@ enum In {
     McpTest { name: String },
     /// A chat's name, rules and usage limit.
     WsSettings { panel: String, settings: workspace::ChatSettings },
-    SessionSelect { session: String },
     /// `from`: a chat; the new window is its sub-window.
     WindowCreate { session: String, kind: Option<PanelKind>, #[serde(default)] from: Option<String> },
-    WindowSelect { session: String, window: String },
-    WindowRename { session: String, window: String, name: String },
     WindowClose { session: String, window: String },
     PanelSplit { panel: String, dir: Dir, kind: Option<PanelKind> },
     PanelClose { panel: String },
     PanelMove { panel: String, target: String, side: model::Side },
     /// Order by dragging in the sidebar or the tab bar: a project, a window, a window's panels, a chat's agents.
     SessionMove { session: String, to: usize },
-    WindowMove { session: String, window: String, to: usize },
-    PanelOrder { window: String, panels: Vec<String> },
-    WsMoveAgent { panel: String, member: String, to: usize },
     PanelToWindow { panel: String, window: Option<String> },
-    /// A chat's sub-window becomes a window of its own (it no longer goes with the chat).
-    PanelDetach { panel: String },
-    PanelFocus { panel: String },
     /// Name a panel in the sidebar ("" = back to its default, e.g. "Chat 2").
     PanelRename { panel: String, name: String },
-    PanelKind { panel: String, kind: PanelKind },
     PanelUrl { panel: String, url: String },
     LayoutResize { window: String, split: String, sizes: Vec<f32> },
     TermAttach { panel: String, cols: u16, rows: u16 },
@@ -278,8 +255,9 @@ enum In {
     TermResize { panel: String, cols: u16, rows: u16 },
     TermRestart { panel: String, cols: u16, rows: u16 },
     WsAttach { panel: String },
-    /// Messages of a chat kept before those it was sent with (`Hub::messages_slice`).
-    WsMessages { panel: String, #[serde(default)] before: u64, #[serde(default)] from: Option<u64>, #[serde(default)] around: Option<String>, #[serde(default)] limit: Option<usize> },
+    /// Messages of a chat kept before those it was sent with (`Hub::messages_slice`); `last_of`:
+    /// from the latest reply of that agent on.
+    WsMessages { panel: String, #[serde(default)] before: u64, #[serde(default)] from: Option<u64>, #[serde(default)] around: Option<String>, #[serde(default)] last_of: Option<String>, #[serde(default)] limit: Option<usize> },
     /// Where words are in a chat (agents/find.rs): `who` said them (all if none), tool calls too.
     WsFind { panel: String, query: String, #[serde(default)] who: Option<String>, #[serde(default)] tools: bool },
     /// What the human said in a chat and what came of it (`matters::map`).
@@ -287,14 +265,6 @@ enum In {
     WsAddAgent { panel: String, kind: AgentKind, alias: String, model: Option<String>, account: Option<String>, #[serde(default)] mode: workspace::PermMode, #[serde(default)] effort: Option<String>, #[serde(default)] prompt: String },
     /// The agents of another chat (`from`) in this one that has none yet: new ones, set up as those are.
     WsLike { panel: String, from: String },
-    WsSetMode { panel: String, member: String, mode: workspace::PermMode },
-    /// The roles an agent holds in its chat (roles.rs ids).
-    WsMemberRoles { panel: String, member: String, roles: Vec<String> },
-    /// The human writes a role (new without an id), for this chat's project or every project.
-    RoleSave { panel: String, role: roles::Role, #[serde(default)] scope: String },
-    RoleDelete { panel: String, id: String },
-    /// The files in a run's folder (what its steps made).
-    RunFiles { panel: String, plan: String },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
@@ -314,8 +284,6 @@ enum In {
     /// Put the latest recap back into the chat and drop its card.
     RecapRestore { panel: String, id: u64 },
     RecapCancel { panel: String },
-    /// The human doubts an agent's message (agents/doubt.rs): checked in the background.
-    DoubtMark { panel: String, msg: String, #[serde(default)] quote: String, #[serde(default)] note: String },
     DoubtClear { panel: String, msg: String },
     /// 👍 (up true), 👎 (up false, with what is wrong) or neither (no up) on an agent's answer (agents/rate.rs).
     MsgRate { panel: String, msg: String, #[serde(default)] up: Option<bool>, #[serde(default)] note: String },
@@ -339,8 +307,6 @@ enum In {
     RecapIndex { panel: String },
     /// One recap's messages, whole, for the read-only view.
     RecapMessages { panel: String, id: u64 },
-    /// Which recap a message (by id) went into, to show it there: a side thread's original, an old link.
-    RecapFind { panel: String, msg: String },
     /// Knowledge (knowledge.rs): every item and recap, the groups each project sees, what chats reference.
     KnowledgeList,
     /// A project's memory (memory.rs): its lessons, latest events and terms with their other names.
@@ -403,28 +369,16 @@ enum In {
     /// Start the chat again from the human's message `msg`: it and everything after are deleted,
     /// the agents' conversations go back to before it, and `text` is sent in its place.
     WsRewind { panel: String, msg: String, text: String, #[serde(default)] reply_to: Option<String>, #[serde(default)] files: Vec<String>, #[serde(default)] refs: Vec<workspace::OutputRef>, #[serde(default)] asks: Vec<String>, #[serde(default)] skill: Option<String>, #[serde(default)] spells: Vec<workspace::SpellUse>, #[serde(default)] to: Option<String> },
-    /// The project's files, for the 📎 picker.
-    FilesList { panel: String },
     /// The Skills this chat's agents have, for the composer's Skill menu.
     WsSkills { panel: String },
-    /// One project file's content, for the viewer.
-    FileGet { panel: String, path: String },
-    /// A picture made small for a list's thumbnail (`px` on its longer side): answers `file_thumb`.
-    FileThumb { panel: String, path: String, px: u32 },
     /// A link to one file for the computer's browser, without the daemon's token in it: answers `file_ticket`.
     FileTicket { panel: String, path: String },
-    /// Show a project file next to a panel.
-    FileOpen { panel: String, path: String },
-    /// A file in a new window (tab) of its own.
-    FileOpenWindow { panel: String, path: String },
     /// Files the human picked from their computer: this chat may use them.
     FilesGrant { panel: String, paths: Vec<String> },
     /// A picture pasted into the composer (base64): kept, granted to the chat, path sent back.
     ImagePaste { panel: String, data: String, mime: String },
     WsPerm { request_id: String, decision: String },
     WsStop { panel: String },
-    /// The human is typing in a chat's box (sent every half second or so while they do).
-    WsTyping { panel: String },
     /// Start a poll; `vote` is the human's own pick (option index), if any.
     PollCreate { panel: String, question: String, #[serde(default)] description: String, options: Vec<String>, #[serde(default)] vote: Option<usize> },
     PollVote { panel: String, poll: String, option: usize },
@@ -437,15 +391,9 @@ enum In {
     TodoAdd { panel: String, list: String, text: String, #[serde(default)] detach: bool },
     /// Only what's given changes.
     TodoUpdate { panel: String, list: String, id: String, #[serde(flatten)] patch: agents::TaskPatch },
-    /// These tasks become one step, run alongside; or each leaves its step.
-    TodoGroup { panel: String, list: String, ids: Vec<String> },
-    TodoUngroup { panel: String, list: String, ids: Vec<String> },
     TodoIgnore { panel: String, list: String, id: String },
     /// The human ticks a task done (or back), or takes one to do themselves (or lets it go).
     TodoTick { panel: String, list: String, ids: Vec<String>, done: bool },
-    /// Into a todo list's 完成區, or out of it to `index`.
-    TodoArchive { panel: String, list: String, ids: Vec<String>, put: bool, #[serde(default)] index: Option<usize> },
-    TodoHold { panel: String, list: String, id: String, on: bool },
     /// A plan runs by itself (Recursion hands its tasks out and wakes the agents), or pauses.
     PlanAuto { panel: String, list: String, on: bool },
     /// A task waiting for the human is handed out again.
@@ -456,38 +404,21 @@ enum In {
     PlanTaskSkip { panel: String, list: String, id: String },
     /// A run ended by the human: failed, the rest skipped.
     PlanEnd { panel: String, list: String },
-    /// Home's 自動化: every project's workflows, the plans running (or waiting) in the chats open,
-    /// and the switch. Answers `auto_overview`.
-    AutoOverview,
     /// The switch for every plan running by itself.
     AutoOff { off: bool },
     /// When running plans stop waking an agent.
     AutoLimits { limits: model::AutoLimits },
-    /// The roles of a chat's project (its own, then shared): answers `roles`.
-    RolesList { panel: String },
     /// The human passes a gated task its agent finished, or sends it back (saying what to change).
     PlanGate { panel: String, list: String, id: String, pass: bool, #[serde(default)] note: String },
-    /// A task of a running plan given to someone else.
-    PlanTaskAssign { panel: String, list: String, id: String, assign: workspace::Assign },
     /// Project mode (agents/project.rs): the human appoints the project's agent (an agent of this
     /// kind and model in a chat of its own, or the one taken back before), or takes it back.
     /// A project's limits on workers.
     ProjectLimitsSet { session: String, limits: model::ProjectLimits },
     /// The human picks one of the choices of a project task's question.
     TaskAnswer { panel: String, list: String, id: String, choice: usize },
-    /// Project mode: a task's chat, out of the project agent's chat, as its sub-window.
-    TaskChatOpen { panel: String, list: String, task: String },
-    /// How much memory this machine uses, for the summary's Worker tab (answered as `sys_mem`).
-    SysMem,
-    /// A todo list's task dragged to `index`; a workflow's, before it starts, into a step's group or
-    /// as a step of its own.
-    TodoMove { panel: String, list: String, id: String, index: usize },
-    TodoPlace { panel: String, list: String, id: String, step: usize, #[serde(default)] into: Option<usize> },
     TodoRemove { panel: String, list: String, ids: Vec<String> },
     /// Stop one agent's reply; the rest of the round goes on.
     WsStopAgent { panel: String, member: String },
-    /// A project file as git's last commit has it and as it is now, for the diff viewer: answers `git_diff`.
-    GitDiffRead { panel: String, path: String, #[serde(default)] base: Option<String> },
     /// A changes card's two sides (changes.rs), for the diff viewer: answers `changes`.
     ChangesRead { panel: String, id: String },
     /// Open a file of the chat's project at a line, from a location tag: in Neovim (a new tab) or VS Code.
@@ -505,13 +436,8 @@ enum In {
     WsUnqueue { panel: String, msg: String },
     /// `refresh`: ask the CLI again rather than answer from what was asked lately.
     ModelsList { kind: AgentKind, #[serde(default)] refresh: bool },
-    DocOpen { panel: String, doc: String },
     /// A document in a new window (tab) of its own.
     DocOpenWindow { panel: String, doc: String },
-    /// A chat's settings (its own, its agents', its project's, their extensions) in a sub-window.
-    SettingsOpenWindow { panel: String },
-    /// Open an entry of a chat's 產出 list: a document in its panel, a page in the agent's browser.
-    ArtifactOpen { panel: String, artifact: String },
     WsRoster,
     /// The chats last talked in, across Home and every project, for Home's Welcome; and how often
     /// the human cast each spell in them, for the composer's menu.
@@ -537,14 +463,9 @@ enum In {
     /// Remove a worktree's build output (`target/`, `node_modules/`…): the worktree stays.
     WorktreeCleanBuild { repo: String, path: String },
     WorktreeLock { repo: String, path: String, on: bool },
-    /// The human opened something counted there (a Knowledge item): `kind` "know", `name` its id.
-    StatsView { kind: String, name: String },
     ThreadOpen { panel: String, msg: String, quote: String, text: String },
     /// Translate a part of a message for the human (English↔Chinese), shown under it.
     WsTranslate { panel: String, msg: String, quote: String },
-    WsUntranslate { panel: String, msg: String, quote: String },
-    /// Translate a whole message sentence by sentence into `to` ("en" or "zh-TW"), each shown under its own.
-    WsTranslateSentences { panel: String, msg: String, to: String, sentences: Vec<String> },
     ThreadSend { panel: String, thread: String, text: String },
     /// Start a thread again from the human's message at index `at` (see `Hub::thread_rewind`).
     ThreadRewind { panel: String, thread: String, at: usize, text: String },
@@ -579,9 +500,11 @@ enum In {
     ClaudeTokenTest { token: String, #[serde(default)] rid: String },
     /// Keep the token just tested: a new account, or in place of the one `account` had.
     ClaudeTokenSave { token: String, #[serde(default)] account: Option<String>, #[serde(default)] name: String, #[serde(default)] rid: String },
-    /// A local model server, new (no `account`) or changed. `key`: none keeps it, "" removes it.
-    ServerSave { #[serde(default)] account: Option<String>, name: String, url: String, #[serde(default)] key: Option<String> },
-    /// Ask a server for its models before it is saved (`key`, else the one kept for `account`).
+    /// A local model server, new (no `account`) or changed. `key`: none keeps it (on the same
+    /// host), "" removes it. `rid` comes back with the answer.
+    ServerSave { #[serde(default)] account: Option<String>, name: String, url: String, #[serde(default)] key: Option<String>, #[serde(default)] rid: Option<String> },
+    /// Ask a server for its models before it is saved (`key`, else the one kept for `account`, on
+    /// the same host).
     ServerTest { url: String, #[serde(default)] key: Option<String>, #[serde(default)] account: Option<String>, #[serde(default)] rid: Option<String> },
     /// A saved server's models, for the add-agent form.
     ServerModels { account: String },
@@ -741,41 +664,6 @@ impl App {
     fn cwd_of(&self, panel: &str) -> Result<String, String> {
         let st = self.state.lock().unwrap();
         st.session_of_panel(panel).or_else(|| st.sessions.iter().find(|s| s.id == panel)).map(|s| s.cwd.clone()).ok_or_else(|| "This chat is no longer open.".to_string())
-    }
-
-    /// The folder a chat works in, or a project by its id.
-    fn work_dir(&self, panel: &str) -> Result<String, String> {
-        let own = self.state.lock().unwrap().panel_cwd(panel);
-        own.map_or_else(|| self.cwd_of(panel), Ok)
-    }
-
-    fn auto_overview(&self) -> String {
-        let (sessions, off): (Vec<(String, String, String, bool, Vec<String>)>, bool) = {
-            let st = self.state.lock().unwrap();
-            (st.sessions.iter().map(|s| (s.id.clone(), s.name.clone(), s.cwd.clone(), s.home, s.windows.iter().flat_map(|w| w.panel_ids()).filter(|p| st.panels.get(p).is_some_and(|x| x.kind == PanelKind::Workspace)).collect())).collect(), st.auto_off)
-        };
-        let plans = self.hub.all_plans();
-        // A chat's name as the sidebar shows it: its title, else its own name.
-        let titles: HashMap<String, String> = self.state.lock().unwrap().panels.iter().map(|(id, p)| (id.clone(), p.title.clone())).collect();
-        let projects: Vec<serde_json::Value> = sessions
-            .iter()
-            .map(|(id, name, cwd, home, chats)| {
-                // The shared ones once, under Home.
-                let rls: Vec<serde_json::Value> = roles::list(cwd).into_iter().filter(|r| !(r.scope == "shared" && !home)).map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
-                let name_of = |c: &String| titles.get(c).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| self.hub.chat_name(c));
-                let mine: Vec<serde_json::Value> = plans.iter().filter(|(p, _)| chats.contains(p)).map(|(p, l)| serde_json::json!({ "panel": p, "chat": name_of(p), "plan": l })).collect();
-                let named: Vec<serde_json::Value> = chats.iter().map(|c| serde_json::json!({ "id": c, "name": name_of(c), "members": self.hub.members_of(c) })).collect();
-                serde_json::json!({ "id": id, "name": name, "home": home, "cwd": cwd, "chats": chats, "named": named, "roles": rls, "plans": mine })
-            })
-            .collect();
-        let limits = *self.hub.auto_limits.lock().unwrap();
-        serde_json::json!({ "t": "auto_overview", "off": off, "limits": limits, "projects": projects }).to_string()
-    }
-
-    fn roles_reply(&self, panel: &str) -> Result<String, String> {
-        let cwd = self.cwd_of(panel)?;
-        let rls: Vec<serde_json::Value> = roles::list(&cwd).into_iter().map(|r| { let mut v = serde_json::to_value(&r).unwrap_or_default(); v["scope"] = r.scope.clone().into(); v }).collect();
-        Ok(serde_json::json!({ "t": "roles", "panel": panel, "roles": rls }).to_string())
     }
 
     /// Recaps changed from Knowledge: their chats' lists, and Knowledge itself.
@@ -1205,9 +1093,6 @@ impl App {
                     }
                 }
             }
-            HomePage { kind } => {
-                self.state.lock().unwrap().open_home_page(kind).map_err(e)?;
-            }
             HomeChat { text, agents, rid, images } => {
                 // Sent before, by the same question: show its chat.
                 if let Some(panel) = rid.as_ref().and_then(|r| self.home_asks.lock().unwrap().get(r).cloned()) {
@@ -1321,7 +1206,6 @@ impl App {
                     self.hub.broadcast(serde_json::json!({ "t": "knowledge_changed" }));
                 }
             }
-            SessionGroup { session, group } => self.state.lock().unwrap().set_group(&session, group).map_err(e)?,
             SessionSettings { session, cwd, defaults, mcp, prompt, guides, skills, rules } => {
                 let cwd = cwd.trim().to_string();
                 if !std::path::Path::new(&cwd).is_dir() {
@@ -1353,10 +1237,6 @@ impl App {
                     st.sessions.iter_mut().filter(|s| s.id == session).for_each(|s| s.mcp = names.clone());
                 }
             }
-            AgentInfo { panel, member } => {
-                reply = Some(self.hub.agent_info(&panel, &member).ok_or_else(|| i18n::tr!("err.noMember"))?.to_string());
-                changed = false;
-            }
             GuidesList { session } => {
                 let s = self.state.lock().unwrap().sessions.iter().find(|s| s.id == session).cloned().ok_or_else(|| i18n::tr!("err.noSession"))?;
                 let found = tokio::task::spawn_blocking(move || {
@@ -1367,20 +1247,6 @@ impl App {
                 .await
                 .map_err(|e| e.to_string())?;
                 reply = Some(serde_json::json!({ "t": "guides", "session": session, "found": found.0, "picks": found.1 }).to_string());
-                changed = false;
-            }
-            ChatLayers { session } => {
-                let chats = self.state.lock().unwrap().chats_of(&session);
-                let list: Vec<serde_json::Value> = chats.iter().map(|p| self.hub.chat_overrides(p)).collect();
-                reply = Some(serde_json::json!({ "t": "chat_layers", "session": session, "chats": list }).to_string());
-                changed = false;
-            }
-            LayerClear { panel, member, field, names } => {
-                self.hub.clear_overrides(&panel, member.as_deref(), &field, &names, &Default::default())?;
-                changed = false;
-            }
-            LayerSet { panel, member, field, set } => {
-                self.hub.clear_overrides(&panel, member.as_deref(), &field, &[], &set)?;
                 changed = false;
             }
             LibraryList { kind } => {
@@ -1481,7 +1347,6 @@ impl App {
                 self.state.lock().unwrap().set_panel_title(&panel, settings.name.trim().to_string()).map_err(e)?;
                 self.hub.set_chat_settings(&panel, settings);
             }
-            SessionSelect { session } => self.state.lock().unwrap().select_session(&session).map_err(e)?,
             WindowCreate { session, kind, from } => {
                 let kind = kind.unwrap_or(model::PanelKind::Terminal);
                 let mut st = self.state.lock().unwrap();
@@ -1500,10 +1365,6 @@ impl App {
                         }
                     }
                 }
-            }
-            WindowSelect { session, window } => self.state.lock().unwrap().select_window(&session, &window).map_err(e)?,
-            WindowRename { session, window, name } => {
-                self.state.lock().unwrap().rename_window(&session, &window, name).map_err(e)?
             }
             WindowClose { session, window } => {
                 let (removed, chats) = {
@@ -1532,12 +1393,6 @@ impl App {
             }
             PanelMove { panel, target, side } => self.state.lock().unwrap().move_panel(&panel, &target, side).map_err(e)?,
             SessionMove { session, to } => self.state.lock().unwrap().move_session(&session, to).map_err(e)?,
-            WindowMove { session, window, to } => self.state.lock().unwrap().move_window(&session, &window, to).map_err(e)?,
-            PanelOrder { window, panels } => self.state.lock().unwrap().order_panels(&window, &panels).map_err(e)?,
-            WsMoveAgent { panel, member, to } => {
-                self.hub.move_agent(&panel, &member, to);
-                changed = false;
-            }
             PanelToWindow { panel, window } => {
                 let mut st = self.state.lock().unwrap();
                 // Out of a split into a window of its own: a window, never a chat's sub-window (those
@@ -1547,8 +1402,6 @@ impl App {
                 }
                 st.panel_to_window(&panel, window.as_deref()).map_err(e)?;
             }
-            PanelDetach { panel } => self.state.lock().unwrap().detach(&panel),
-            PanelFocus { panel } => self.state.lock().unwrap().focus_panel(&panel).map_err(e)?,
             PanelRename { panel, name } => {
                 let chat = {
                     let mut st = self.state.lock().unwrap();
@@ -1558,25 +1411,6 @@ impl App {
                 // A chat's name is in its settings too; keep them the same, or saving the settings puts the old one back.
                 if chat {
                     self.hub.rename_chat(&panel, name.trim());
-                }
-            }
-            PanelKind { panel, kind } => {
-                {
-                    let mut st = self.state.lock().unwrap();
-                    let was = st.panels.get(&panel).map(|p| p.kind);
-                    st.set_panel_kind(&panel, kind).map_err(e)?;
-                    if let Some(was) = was.filter(|w| *w != kind) {
-                        if let Err(err) = own_folder(&mut st, &panel) {
-                            let _ = st.set_panel_kind(&panel, was);
-                            return Err(err);
-                        }
-                    }
-                }
-                if kind != model::PanelKind::Terminal {
-                    self.terms.kill(&panel);
-                }
-                if kind != model::PanelKind::Workspace {
-                    self.hub.close_panel(&panel, false).await;
                 }
             }
             PanelUrl { panel, url } => self.state.lock().unwrap().set_panel_url(&panel, url).map_err(e)?,
@@ -1614,7 +1448,9 @@ impl App {
                 self.hub.recap_resend(&panel);
                 changed = false;
             }
-            WsMessages { panel, before, from, around, limit } => {
+            WsMessages { panel, before, from, around, last_of, limit } => {
+                // None of it before those there are: nothing more is sent.
+                let around = around.or_else(|| Some(self.hub.latest_reply(&panel, last_of.as_deref()?).unwrap_or_default()));
                 reply = Some(self.hub.messages_slice(&panel, before, from, around.as_deref(), limit.unwrap_or(300)).to_string());
                 changed = false;
             }
@@ -1629,14 +1465,6 @@ impl App {
             }
             WsTranslate { panel, msg, quote } => {
                 self.hub.translate(&panel, &msg, &quote)?;
-                changed = false;
-            }
-            WsTranslateSentences { panel, msg, to, sentences } => {
-                self.hub.translate_sentences(&panel, &msg, &to, sentences)?;
-                changed = false;
-            }
-            WsUntranslate { panel, msg, quote } => {
-                self.hub.untranslate(&panel, &msg, &quote);
                 changed = false;
             }
             ThreadOpen { panel, msg, quote, text } => {
@@ -1759,10 +1587,6 @@ impl App {
                 gitstats::lock(&repo, &path, on)?;
                 changed = false;
             }
-            StatsView { kind, name } => {
-                stats::record(stats::Event { at: workspace::now_ms(), who: "you".into(), kind, name, act: "view".into(), ok: Some(true), ..Default::default() });
-                changed = false;
-            }
             RecentChats => {
                 let panels: Vec<String> = {
                     let st = self.state.lock().unwrap();
@@ -1771,39 +1595,14 @@ impl App {
                 reply = Some(serde_json::json!({ "t": "recent_chats", "chats": self.hub.recent(&panels, 3), "spells": self.hub.spell_uses(&panels) }).to_string());
                 changed = false;
             }
-            DocOpen { panel, doc } => {
-                self.state.lock().unwrap().open_doc(&panel, &doc, true).map_err(e)?;
-            }
             DocOpenWindow { panel, doc } => {
                 self.state.lock().unwrap().open_doc_window(&panel, &doc).map_err(e)?;
-            }
-            SettingsOpenWindow { panel } => {
-                self.state.lock().unwrap().open_settings_window(&panel).map_err(e)?;
-            }
-            ArtifactOpen { panel, artifact } => {
-                let a = self.hub.artifact(&panel, &artifact).ok_or_else(|| tr!("err.noOutput"))?;
-                let mut st = self.state.lock().unwrap();
-                match a.kind {
-                    workspace::ArtifactKind::Doc | workspace::ArtifactKind::Diagram => {
-                        st.open_doc(&panel, &a.target, true).map_err(e)?;
-                    }
-                    workspace::ArtifactKind::File => {
-                        drop(st);
-                        self.usable_file(&panel, &a.target).ok_or_else(|| i18n::t("file.err.outside"))?;
-                        self.state.lock().unwrap().open_file(&panel, &a.target, true).map_err(e)?;
-                    }
-                    workspace::ArtifactKind::Page => {
-                        let (p, _) = st.agent_browser(&panel, &a.by).map_err(e)?;
-                        st.set_panel_url(&p, a.target).map_err(e)?;
-                        st.focus_panel(&p).map_err(e)?;
-                    }
-                }
             }
             DocAction { session, doc, action, data } => {
                 self.doc_action(&session, &doc, &action, &data).await?;
                 changed = false;
             }
-            BrowserHost | ModelsList { .. } | FileThumb { .. } | FileTicket { .. } => changed = false, // handled per connection in `client`
+            BrowserHost | ModelsList { .. } | FileTicket { .. } => changed = false, // handled per connection in `client`
             BrowseResult { id, ok, result, error } => {
                 let r = if ok { Ok(result.unwrap_or_default()) } else { Err(error.unwrap_or_else(|| "browser error".into())) };
                 self.browser.resolve(id, r);
@@ -1924,20 +1723,15 @@ impl App {
                 }
                 changed = false;
             }
-            ServerSave { account, name, url, key } => {
-                let a = self.hub.accounts.save_server(account.as_deref(), &name, &url)?;
-                match key.as_deref() {
-                    Some("") => servers::key_del(&a.id),
-                    Some(k) => servers::key_set(&a.id, k.trim())?,
-                    None => {}
-                }
+            ServerSave { account, name, url, key, rid } => {
+                let a = self.hub.accounts.save_server(account.as_deref(), &name, &url, key.as_deref())?;
                 self.hub.emit_accounts();
                 self.hub.refresh_accounts(Some(&a.id)).await;
-                reply = Some(serde_json::json!({ "t": "server_saved", "account": a.id }).to_string());
+                reply = Some(serde_json::json!({ "t": "server_saved", "account": a.id, "rid": rid }).to_string());
                 changed = false;
             }
             ServerTest { url, key, account, rid } => {
-                let key = key.filter(|k| !k.is_empty()).or_else(|| account.as_deref().and_then(servers::key_get));
+                let key = self.hub.accounts.test_key(&url, key, account.as_deref());
                 let r = match servers::normalize(&url) {
                     Ok(u) => servers::models(&u, key.as_deref()).await,
                     Err(e) => Err(e),
@@ -1949,9 +1743,9 @@ impl App {
                 changed = false;
             }
             ServerModels { account } => {
-                let a = self.hub.accounts.get(&account).filter(|a| a.url.is_some()).ok_or_else(|| tr!("err.noAccount"))?;
-                let r = servers::models(a.url.as_deref().unwrap_or_default(), servers::key_get(&account).as_deref()).await;
-                if self.hub.accounts.server_seen(&account, &r) {
+                let (url, key) = self.hub.accounts.server(&account).ok_or_else(|| tr!("err.noAccount"))?;
+                let r = servers::models(&url, key.as_deref()).await;
+                if self.hub.accounts.server_seen(&account, &url, &r) {
                     self.hub.emit_accounts();
                 }
                 reply = Some(match r {
@@ -2050,10 +1844,6 @@ impl App {
                 self.hub.recap_cancel(&panel);
                 changed = false;
             }
-            DoubtMark { panel, msg, quote, note } => {
-                self.hub.doubt_mark(&panel, &msg, &quote, &note, None)?;
-                changed = false;
-            }
             DoubtClear { panel, msg } => {
                 self.hub.doubt_clear(&panel, &msg);
                 changed = false;
@@ -2106,15 +1896,6 @@ impl App {
                 let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?;
                 let messages = recaps::messages(&project, id)?;
                 reply = Some(serde_json::json!({ "t": "recap_messages", "panel": panel, "id": id, "messages": &*messages }).to_string());
-                changed = false;
-            }
-            RecapFind { panel, msg } => {
-                let project = self.state.lock().unwrap().session_of_panel(&panel).map(|s| s.id.clone()).ok_or("panel not found")?;
-                let at = recaps::index(&project).iter().rev().find_map(|r| recaps::messages(&project, r.id).ok()?.iter().find(|m| m.id == msg).map(|m| (r.id, m.seq)));
-                reply = Some(match at {
-                    Some((id, seq)) => serde_json::json!({ "t": "recap_found", "panel": panel, "msg": msg, "id": id, "seq": seq }),
-                    None => serde_json::json!({ "t": "recap_found", "panel": panel, "msg": msg, "id": null }),
-                }.to_string());
                 changed = false;
             }
             KnowledgeList => {
@@ -2295,48 +2076,6 @@ impl App {
                 agenttools::set_off(&off);
                 self.state.lock().unwrap().tools_off = off;
             }
-            WsSetMode { panel, member, mode } => {
-                self.hub.set_mode(&panel, &member, mode).await?;
-                changed = false;
-            }
-            WsMemberRoles { panel, member, roles } => {
-                self.hub.set_roles(&panel, &member, roles)?;
-                changed = false;
-            }
-            RoleSave { panel, role, scope } => {
-                let r = roles::save(&self.cwd_of(&panel)?, role, &scope)?;
-                reply = Some(serde_json::json!({ "t": "role_saved", "panel": panel, "id": r.id }).to_string());
-                self.hub.broadcast(serde_json::json!({ "t": "auto_changed" }));
-                changed = false;
-            }
-            RunFiles { panel, plan } => {
-                let cwd = self.work_dir(&panel)?;
-                let dir = agents::run_dir(&cwd, &plan);
-                let mut files = vec![];
-                // Every file under it, by path from the project folder (as file_open takes them).
-                let mut todo = vec![dir.clone()];
-                while let Some(d) = todo.pop() {
-                    for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                        let (p, meta) = (e.path(), e.metadata().ok());
-                        if meta.as_ref().is_some_and(|m| m.is_dir()) {
-                            todo.push(p);
-                        } else if let Some(m) = meta {
-                            let rel = p.strip_prefix(&cwd).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
-                            let name = p.strip_prefix(&dir).map(|r| r.to_string_lossy().to_string()).unwrap_or_default();
-                            let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
-                            files.push(serde_json::json!({ "path": rel, "name": name, "size": m.len(), "at": at }));
-                        }
-                    }
-                }
-                files.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-                reply = Some(serde_json::json!({ "t": "run_files", "panel": panel, "plan": plan, "files": files }).to_string());
-                changed = false;
-            }
-            RoleDelete { panel, id } => {
-                roles::remove(&self.cwd_of(&panel)?, &id)?;
-                self.hub.broadcast(serde_json::json!({ "t": "auto_changed" }));
-                changed = false;
-            }
             WsAgentSettings { panel, member, alias, model, effort, prompt, mode, guides, mcp, skills, rule_picks } => {
                 self.hub.agent_settings(&panel, &member, &alias, model, effort, prompt, mode, workspace::Uses { guides, mcp, skills, rule_picks }).await?;
                 changed = false;
@@ -2401,15 +2140,6 @@ impl App {
                 reply = Some(serde_json::json!({ "t": "ws_skills", "panel": panel, "skills": self.hub.chat_skills(&panel) }).to_string());
                 changed = false;
             }
-            FilesList { panel } => {
-                let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                reply = Some(serde_json::json!({ "t": "files", "panel": panel, "files": files::list(&cwd).await }).to_string());
-                changed = false;
-            }
-            FileGet { panel, path } => {
-                reply = Some(serde_json::json!({ "t": "file", "panel": panel, "path": path, "file": files::read(self.usable_file(&panel, &path)) }).to_string());
-                changed = false;
-            }
             FilesGrant { panel, paths } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 reply = Some(serde_json::json!({ "t": "files_granted", "panel": panel, "paths": self.hub.grant(&panel, &cwd, &paths) }).to_string());
@@ -2422,24 +2152,12 @@ impl App {
                 reply = Some(serde_json::json!({ "t": "files_granted", "panel": panel, "paths": paths }).to_string());
                 changed = false;
             }
-            FileOpen { panel, path } => {
-                self.usable_file(&panel, &path).ok_or_else(|| i18n::t("file.err.outside"))?;
-                self.state.lock().unwrap().open_file(&panel, &path, true).map_err(e)?;
-            }
-            FileOpenWindow { panel, path } => {
-                self.usable_file(&panel, &path).ok_or_else(|| i18n::t("file.err.outside"))?;
-                self.state.lock().unwrap().open_file_window(&panel, &path).map_err(e)?;
-            }
             WsPerm { request_id, decision } => {
                 self.hub.decide(&request_id, &decision).await?;
                 changed = false;
             }
             WsStop { panel } => {
                 self.hub.stop(&panel).await;
-                changed = false;
-            }
-            WsTyping { panel } => {
-                self.hub.typing(&panel);
                 changed = false;
             }
             PollCreate { panel, question, description, options, vote } => {
@@ -2475,28 +2193,12 @@ impl App {
                 self.hub.todo_update(&panel, &list, &id, patch)?;
                 changed = false;
             }
-            TodoGroup { panel, list, ids } => {
-                self.hub.todo_group(&panel, &list, &ids)?;
-                changed = false;
-            }
-            TodoUngroup { panel, list, ids } => {
-                self.hub.todo_ungroup(&panel, &list, &ids)?;
-                changed = false;
-            }
             TodoIgnore { panel, list, id } => {
                 self.hub.todo_ignore(&panel, &list, &id, "you", "")?;
                 changed = false;
             }
             TodoTick { panel, list, ids, done } => {
                 self.hub.todo_tick(&panel, &list, &ids, done)?;
-                changed = false;
-            }
-            TodoArchive { panel, list, ids, put, index } => {
-                self.hub.todo_archive(&panel, &list, &ids, put, index)?;
-                changed = false;
-            }
-            TodoHold { panel, list, id, on } => {
-                self.hub.todo_hold(&panel, &list, &id, on)?;
                 changed = false;
             }
             PlanAuto { panel, list, on } => {
@@ -2519,10 +2221,6 @@ impl App {
                 self.hub.plan_end(&panel, &list)?;
                 changed = false;
             }
-            AutoOverview => {
-                reply = Some(self.auto_overview());
-                changed = false;
-            }
             AutoLimits { limits } => {
                 let limits = limits.clamped();
                 *self.hub.auto_limits.lock().unwrap() = limits;
@@ -2538,16 +2236,8 @@ impl App {
                 self.state.lock().unwrap().auto_off = off;
                 self.hub.broadcast(serde_json::json!({ "t": "auto_changed" }));
             }
-            RolesList { panel } => {
-                reply = Some(self.roles_reply(&panel)?);
-                changed = false;
-            }
             PlanGate { panel, list, id, pass, note } => {
                 self.hub.plan_gate(&panel, &list, &id, pass, &note)?;
-                changed = false;
-            }
-            PlanTaskAssign { panel, list, id, assign } => {
-                self.hub.plan_task_assign(&panel, &list, &id, assign)?;
                 changed = false;
             }
             ProjectLimitsSet { session, limits } => {
@@ -2570,25 +2260,8 @@ impl App {
                     self.hub.kick(&c);
                 }
             }
-            SysMem => {
-                let lim = *self.hub.auto_limits.lock().unwrap();
-                self.hub.broadcast(serde_json::json!({ "t": "sys_mem", "pct": agents::project::mem_used_pct(), "mem_max": lim.mem_pct, "workers_max": lim.max_workers }));
-                changed = false;
-            }
-            TaskChatOpen { panel, list, task } => {
-                let title = self.hub.task_title(&panel, &list, &task).ok_or_else(|| tr!("project.err.noTask"))?;
-                self.state.lock().unwrap().open_task_chat(&panel, &list, &task, title).map_err(e)?;
-            }
             TaskAnswer { panel, list, id, choice } => {
                 self.hub.task_answer(&panel, &list, &id, choice)?;
-                changed = false;
-            }
-            TodoMove { panel, list, id, index } => {
-                self.hub.todo_move(&panel, &list, &id, index)?;
-                changed = false;
-            }
-            TodoPlace { panel, list, id, step, into } => {
-                self.hub.todo_place(&panel, &list, &id, step, into)?;
                 changed = false;
             }
             TodoRemove { panel, list, ids } => {
@@ -2597,17 +2270,6 @@ impl App {
             }
             WsStopAgent { panel, member } => {
                 self.hub.stop_member(&panel, &member).await;
-                changed = false;
-            }
-            GitDiffRead { panel, path, base } => {
-                let root = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
-                let file = std::path::Path::new(&root).join(&path);
-                let real = file.canonicalize().ok().filter(|p| std::path::Path::new(&root).canonicalize().is_ok_and(|r| p.starts_with(r)));
-                let after = real.as_deref().and_then(changes::read).unwrap_or_default();
-                // As the last commit has it, or where its branch started ("" for a file new since), in its own repo.
-                let base = base.unwrap_or_else(|| "head".into());
-                let (before, name, at) = if path.split('/').any(|c| c == "..") { (String::new(), None, None) } else { gitbase::before(&file, &base) };
-                reply = Some(serde_json::json!({ "t": "git_diff", "panel": panel, "path": path, "base": base, "before": before, "after": after, "name": name, "at": at }).to_string());
                 changed = false;
             }
             ChangesRead { panel, id } => {
@@ -2924,18 +2586,6 @@ async fn client(socket: WebSocket, app: Arc<App>) {
             Ok(In::FileTicket { panel, path }) => {
                 let ticket = app.usable_file(&panel, &path).map(|f| new_ticket(f));
                 Some(serde_json::json!({ "t": "file_ticket", "panel": panel, "path": path, "ticket": ticket }).to_string())
-            }
-            Ok(In::FileThumb { panel, path, px }) => {
-                // Decoding a big picture takes a while: the socket goes on meanwhile. A few at a
-                // time, so scrolling past many pictures doesn't hold them all decoded at once.
-                static DECODING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
-                let (file, out_tx) = (app.usable_file(&panel, &path), out_tx.clone());
-                tokio::spawn(async move {
-                    let Ok(_turn) = DECODING.acquire().await else { return };
-                    let thumb = tokio::task::spawn_blocking(move || files::thumb(file, px.clamp(16, 512))).await.ok().flatten();
-                    let _ = out_tx.send(serde_json::json!({ "t": "file_thumb", "panel": panel, "path": path, "px": px, "thumb": thumb }).to_string());
-                });
-                None
             }
             Ok(cmd) => app.handle(cmd).await.unwrap_or_else(|e| Some(serde_json::to_string(&Out::Error { msg: e }).unwrap())),
             Err(e) => Some(serde_json::to_string(&Out::Error { msg: format!("bad message: {e}") }).unwrap()),

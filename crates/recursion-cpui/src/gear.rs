@@ -311,6 +311,7 @@ impl Window {
 
     fn agent_row(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, begun: bool, master: bool, l: Look) {
         let busy = !m.idle() || !m.bg_tasks.is_empty();
+        let mut latest = false;
         let (done, r) = ui.row().w_fill().min_h(58).pl(10).pr(if begun { 14 } else { 6 }).gap(10).items_center().hover(|s| s.bg(l.lit(0.35))).children_with_response(|ui| {
             face(ui, m);
             ui.column().w_fill().gap(1).children(|ui| {
@@ -329,6 +330,9 @@ impl Window {
             }
             let mut done = None;
             ui.row().gap(2).items_center().children(|ui| {
+                if begun && tool(ui, icons::LATEST.at(15.0), tr!("到它最新的回覆"), false).clicked() {
+                    latest = true;
+                }
                 if tool_if(ui, icons::ZOOM_OUT.at(15.0), tr!("壓縮它的記憶"), false, !busy && !m.cli_session_id.is_empty()).clicked() {
                     done = Some(json!({ "t": "ws_compact", "panel": panel, "member": m.id }));
                 }
@@ -351,7 +355,9 @@ impl Window {
             }
             done
         });
-        if let Some(what) = done {
+        if latest {
+            self.acts.push(Act::Latest { panel: panel.into(), member: m.id.clone() });
+        } else if let Some(what) = done {
             self.acts.push(Act::Send(what));
         } else if r.clicked() {
             self.mat.set.go(Spot::Agent(m.id.clone()));

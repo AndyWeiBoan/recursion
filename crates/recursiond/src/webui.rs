@@ -1,12 +1,10 @@
 //! Opening this daemon's Recursion from a browser on another computer: where it listens
 //! (`~/.recursion/listen.json`, e.g. `{"bind": "0.0.0.0", "port": 7300}`), a token that stays the
 //! same across restarts while it listens beyond this computer (so its address keeps working), and the
-//! built UI, embedded at build time (build.rs), served at `/`.
+//! window built for a browser, embedded at build time (build.rs), served at `/w/`.
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use std::net::IpAddr;
-
-include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 
 /// Where to listen: `RECURSION_BIND` / `RECURSION_PORT`, else listen.json, else this computer only
 /// on a free port.
@@ -91,7 +89,10 @@ fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
 fn window(path: &str, headers: &axum::http::HeaderMap) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
     let Some((_, body)) = WINDOW_FILES.iter().find(|(p, _)| *p == path) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return match WINDOW_FILES.is_empty() {
+            true => (StatusCode::NOT_FOUND, "This recursiond was built without the window for browsers").into_response(),
+            false => StatusCode::NOT_FOUND.into_response(),
+        };
     };
     let hashed = path.rsplit_once('.').and_then(|(stem, _)| stem.rsplit_once('-'))
         .is_some_and(|(_, hash)| hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -109,14 +110,14 @@ fn window(path: &str, headers: &axum::http::HeaderMap) -> Response {
     (meta, plain).into_response()
 }
 
-/// The UI's files; any other path without a file extension is the page itself.
+/// The window's files. An address without `/w/` (as it was, or typed short) leads to its page.
 pub async fn serve(axum::extract::State(app): axum::extract::State<std::sync::Arc<crate::App>>, uri: Uri, headers: axum::http::HeaderMap) -> Response {
     if uri.path() == "/w/auth" {
         let key = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer "));
         let status = if key.is_some_and(|k| same(k, &app.token)) { StatusCode::NO_CONTENT } else { StatusCode::UNAUTHORIZED };
         return (status, [(header::CACHE_CONTROL, "no-store")]).into_response();
     }
-    if uri.path() == "/w" {
+    if matches!(uri.path(), "/" | "/index.html" | "/w") {
         // What its page asks for is by names beside it. The token stays in the address.
         let to = uri.query().map_or("/w/".into(), |q| format!("/w/?{q}"));
         return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, to)]).into_response();
@@ -124,17 +125,7 @@ pub async fn serve(axum::extract::State(app): axum::extract::State<std::sync::Ar
     if let Some(path) = uri.path().strip_prefix("/w/") {
         return window(path, &headers);
     }
-    let path = uri.path().trim_start_matches('/');
-    let path = if path.is_empty() { "index.html" } else { path };
-    let file = UI_FILES.iter().find(|(p, _)| *p == path).or_else(|| (!path.rsplit('/').next().unwrap_or("").contains('.')).then(|| UI_FILES.iter().find(|(p, _)| *p == "index.html")).flatten());
-    match file {
-        Some((p, body)) => {
-            let cache = if *p == "index.html" { "no-cache" } else { "public, max-age=31536000, immutable" };
-            ([(header::CONTENT_TYPE, mime(p)), (header::CACHE_CONTROL, cache)], *body).into_response()
-        }
-        None if UI_FILES.is_empty() => (StatusCode::NOT_FOUND, "This recursiond was built without the UI").into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 #[cfg(test)]
@@ -152,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn window_assets_do_not_fall_through_to_the_other_ui() {
+    fn window_assets_are_served_as_they_are() {
         let mut h = axum::http::HeaderMap::new();
         assert_eq!(window("absent.js", &h).status(), StatusCode::NOT_FOUND);
         if WINDOW_FILES.is_empty() {

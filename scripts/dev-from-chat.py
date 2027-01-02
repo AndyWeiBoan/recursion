@@ -1,4 +1,4 @@
-"""Copy one chat of the Recursion in use into the dev one (`pnpm dev:isolated --from <chat>`).
+"""Copy one chat of the Recursion in use into the dev one (`pnpm dev:cpui --from <chat>`).
 
 A snapshot: its messages, outputs, recaps, the project's docs and the images it shows, and the
 logins (accounts). Its agents start new CLI sessions there (sharing one with the chat in use would

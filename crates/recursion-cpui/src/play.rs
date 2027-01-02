@@ -434,7 +434,7 @@ pub const LONG: f64 = 15.0 * 60.0;
 /// How finely it is read.
 pub const FINE: usize = 600;
 
-/// How long a sound is, and how loud along it (waveOf in ui/src/AudioCard.tsx; not of a long one).
+/// How long a sound is, and how loud along it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn wave(path: &Path) -> Option<(f64, Vec<f32>)> {
     let g = gst()?;

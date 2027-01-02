@@ -231,10 +231,10 @@ impl Hub {
     pub(super) async fn spawn_acp(self: &Arc<Self>, panel: &str, m: &Member, cwd: &str) -> Result<(), String> {
         let name = m.account.clone().unwrap_or_else(|| "builtin".into());
         // A local model server (an account): Recursion's own agent on it, with the key kept for it.
-        let server = self.accounts.get(&name).filter(|a| a.kind == crate::workspace::AgentKind::Acp).and_then(|a| a.url.clone().map(|u| (a, u)));
+        let server = self.accounts.get(&name).filter(|a| a.kind == crate::workspace::AgentKind::Acp).and_then(|a| self.accounts.server(&a.id).map(|s| (a, s)));
         let (spec, mut vars) = match server {
-            Some((a, url)) => {
-                let mut vars = vec![("RECURSION_LLM_BASE".to_string(), url), ("RECURSION_LLM_KEY".to_string(), crate::servers::key_get(&a.id).unwrap_or_default())];
+            Some((a, (url, key))) => {
+                let mut vars = vec![("RECURSION_LLM_BASE".to_string(), url), ("RECURSION_LLM_KEY".to_string(), key.unwrap_or_default())];
                 if let Some(model) = m.model.clone().filter(|x| !x.is_empty()) {
                     vars.push(("RECURSION_LLM_MODEL".to_string(), model));
                 }
@@ -373,9 +373,6 @@ impl Hub {
             }
         }
         let running = options.as_array().and_then(|a| a.iter().find(|o| o["category"] == "model" || o["id"] == "model")).and_then(|o| o["currentValue"].as_str()).map(str::to_string);
-        let mut info = json!({ "agent": init["agentInfo"].clone(), "protocolVersion": init["protocolVersion"].clone(), "command": spec.command, "configOptions": options });
-        info["mcp_servers"] = json!(enabled.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>());
-        self.rt(panel, |r| r.cli_info.insert(m.id.clone(), info));
         *rpc.session_id.lock().unwrap() = Some(sid.clone());
         self.update_member(panel, &m.id, |m| {
             m.cli_session_id = Some(sid);

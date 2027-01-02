@@ -42,7 +42,7 @@ impl Mention {
     }
 }
 
-/// An agent's mark in a thin ring that fills as its context does (ui/src/RingFace.tsx).
+/// An agent's mark in a thin ring that fills as its context does.
 pub fn face(ui: &mut Ui<'_>, m: &Member) {
     let (used, fg) = (m.context(), ui.theme().foreground);
     ui.stack().size(34, 34).center().children(|ui| {
@@ -346,6 +346,7 @@ impl Window {
                     busy_line(ui, l, &chat);
                     queue(ui, &mut self.acts, l, &chat, panel);
                 }
+                crate::stuck::over_box(ui, &mut self.acts, l, panel, &chat, &mut self.sent_back);
                 if let Some(at) = back {
                     let n = chat.messages[at + 1..].iter().filter(|m| m.kind == "text").count();
                     ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(8).border(1, l.err.alpha(0.5)).children(|ui| {
@@ -752,7 +753,7 @@ impl Window {
             }
         });
         let mut open = false;
-        ui.popover(&r).side(Side::Top).align(Align::End).w(268).children(|ui| {
+        ui.popover(&r).side(Side::Top).align(Align::End).w(296).children(|ui| {
             open = true;
             if self.mention.adding || none {
                 return self.quick_add(ui, panel);
@@ -779,13 +780,14 @@ impl Window {
     }
 
     /// One of the chat's agents in their list: how full its context is round its face, what it is at,
-    /// and what is done to it most (MembersPill in ui/src/WorkspaceView.tsx).
+    /// and what is done to it most.
     /// `master`: whether it is the chat's, where there are others.
     fn member(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, master: Option<bool>, l: Look) {
         let over = ui.local("over", || false);
         let fg = if m.muted { l.dim } else { ui.theme().foreground };
         let busy = !m.idle() || !m.bg_tasks.is_empty();
         let row = ui.row().w_fill().min_h(48).pl(6).pr(2).gap(8).items_center().rounded(7);
+        let mut to_latest = false;
         let (used, r) = row.hover(|s| s.bg(l.lit(0.6))).children_with_response(|ui| {
             face(ui, m);
             ui.column().w_fill().children(|ui| {
@@ -809,7 +811,10 @@ impl Window {
                 let r = tool_if(ui, icons::ZOOM_OUT.at(15.0), tr!("壓縮它的記憶"), false, can);
                 act(&mut self.acts, r.clicked(), json!({ "t": "ws_compact", "panel": panel, "member": m.id }));
             }
-            // After the one that comes with the pointer: it stays where it is.
+            // After the one that comes with the pointer: these stay where they are.
+            if tool(ui, icons::LATEST.at(15.0), tr!("到它最新的回覆"), false).clicked() {
+                to_latest = true;
+            }
             if let Some(is) = master {
                 let r = tool(ui, icons::FLAG.at(15.0), if is { tr!("取消 master") } else { tr!("設為 master：沒有 @ 的訊息只給它，由它找其他 agent") }, is);
                 act(&mut self.acts, r.clicked(), json!({ "t": "ws_master", "panel": panel, "member": (!is).then_some(&m.id) }));
@@ -829,14 +834,17 @@ impl Window {
             ui.request_repaint();
         }
         ui.local_mut("over", || false, |o| *o = now);
-        if r.clicked() && !used {
+        if to_latest {
+            ui.close_popover();
+            self.acts.push(Act::Latest { panel: panel.into(), member: m.id.clone() });
+        } else if r.clicked() && !used {
             ui.close_popover();
             self.acts.push(Act::AgentSettings(panel.into(), Some(m.id.clone())));
         }
         ui.context_menu(&r).children(|ui| self.member_menu(ui, panel, m));
     }
 
-    /// The rest of what is done to an agent (AgentMenuItems in ui/src/SessionTree.tsx).
+    /// The rest of what is done to an agent.
     pub fn member_menu(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member) {
         if ui.menu_item(tr!("設定…")).clicked() {
             self.acts.push(Act::AgentSettings(panel.into(), Some(m.id.clone())));

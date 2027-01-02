@@ -170,7 +170,7 @@ fn url_of(v: &WKWebView) -> String {
     unsafe { v.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
 }
 
-/// The bridge first in its <head>, a doctype before it kept (withBridge in ui/src/Layout.tsx).
+/// The bridge first in its <head>, a doctype before it kept.
 fn bridged(html: &str) -> String {
     let low = html.to_ascii_lowercase();
     let after = |tag: &str| {

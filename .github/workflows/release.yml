@@ -128,12 +128,6 @@ jobs:
           git reset --hard -q
           git clean -ffdxq -e target -e node_modules
           rm -rf target/release/bundle target/pack
-      # macOS doesn't tell knowledge.ts from Knowledge.tsx: an import of one gets the other.
-      - name: No two UI modules differing only in case
-        shell: bash
-        run: |
-          dup=$(git ls-files 'ui/src/*.ts' 'ui/src/*.tsx' | tr '[:upper:]' '[:lower:]' | sed -E 's/\.tsx?$//' | sort | uniq -d)
-          [ -z "$dup" ] || { echo "files differing only in case: $dup"; exit 1; }
       - name: System libraries
         if: matrix.os == 'linux'
         run: |
@@ -202,15 +196,9 @@ jobs:
         # A test build keeps the version it has.
         if: inputs.version != ''
         run: python3 scripts/set-version.py "${{ inputs.version }}"
-      # The built window must start without an error (0.1.73 came up blank: an import cycle
-      # threw at load). Once, on macOS, where Chrome is; a failure stops the release.
-      - name: UI loads without errors
-        if: matrix.os == 'macos'
-        run: pnpm test:ui
       - name: Build all but the window
         if: matrix.split
         run: |
-          pnpm exec vite build
           ONLY="daemon doc web small" bash scripts/pack-cpui.sh ${{ matrix.bundles }}
       - name: The window, from its own machine
         if: matrix.split
@@ -233,10 +221,8 @@ jobs:
           PREBUILT: ${{ matrix.split && 'target/prebuilt' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        # The UI is built for the daemon, which serves it to another computer's browser. macOS: signed ad hoc
-        # (no Apple identity yet).
+        # macOS: signed ad hoc (no Apple identity yet).
         run: |
-          [ -n "$PREBUILT" ] || pnpm exec vite build
           bash scripts/pack-cpui.sh ${{ matrix.bundles }}
       - name: Collect
         shell: bash

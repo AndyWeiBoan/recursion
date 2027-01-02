@@ -592,10 +592,26 @@ impl Hub {
 
     /// The human gave a waiting task back: it is handed out again.
     pub fn plan_task_resume(&self, panel: &str, list: &str, item: &str) -> Result<(), String> {
+        // Its agent's own request still stands: answered there, the same agent goes on.
+        let asked: Vec<(String, bool)> = self.with_ws(panel, |ws| {
+            ws.messages.iter().filter_map(|m| match &m.body {
+                Body::Permission { state: crate::workspace::PermState::Pending, .. } => Some((m.from.clone(), true)),
+                Body::Knowledge { change } if change.state == "pending" && !change.outcome => Some((m.from.clone(), false)),
+                _ => None,
+            }).collect()
+        });
         self.with_list(panel, list, |l| {
             let t = l.items.iter_mut().find(|t| t.id == item).ok_or("No such task.")?;
             if t.state != TaskState::Waiting {
                 return Err("It isn't waiting.".into());
+            }
+            let perm = match t.log.last().map(|e| e.what.as_str()) {
+                Some("permission") => Some(true),
+                Some("proposal") => Some(false),
+                _ => None,
+            };
+            if asked.iter().any(|(who, p)| t.worker.as_ref() == Some(who) && perm == Some(*p)) {
+                return Err(tr!("auto.err.askedThere"));
             }
             t.state = TaskState::Todo;
             t.worker = None;
@@ -712,38 +728,6 @@ impl Hub {
             t.error = format!("(sent back by the human{}; that time: {})", if note.trim().is_empty() { String::new() } else { format!(": {}", note.trim()) }, last.trim());
             event(t, "you", "sent_back", None);
             Ok((id, task.clone(), tr!("auto.sentBack", plan = name, task = task)))
-        })?;
-        self.run_line(panel, &line.0, Some(line.1), line.2);
-        self.kick(panel);
-        Ok(())
-    }
-
-    /// The human gives a task of a running plan to someone else (a member, a role, or anyone):
-    /// whoever was on it lets go of it, and it is handed out again.
-    pub fn plan_task_assign(&self, panel: &str, list: &str, item: &str, assign: Assign) -> Result<(), String> {
-        let who = match &assign {
-            Assign::Member(m) => format!("@{}", self.alias_of(panel, m).unwrap_or_default()),
-            Assign::Role(r) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| crate::roles::list(p.store()).into_iter().find(|x| &x.id == r)).map(|x| x.name).unwrap_or_else(|| r.clone()),
-            Assign::Anyone => tr!("auto.anyone"),
-            Assign::Agent(p) => model_words(p),
-        };
-        let line = self.with_list(panel, list, |l| {
-            let lb = labels(&l.items);
-            let (id, name) = (l.id.clone(), l.name.clone());
-            let i = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
-            let t = &mut l.items[i];
-            if through(t) {
-                return Err("It is through: have it done again instead.".into());
-            }
-            t.assign = assign;
-            if matches!(t.state, TaskState::Doing | TaskState::Waiting) {
-                t.state = TaskState::Todo;
-                t.worker = None;
-                t.wait.clear();
-            }
-            event(t, "you", "reassign", None);
-            let task = format!("{}「{}」", lb[i], t.text);
-            Ok((id, task.clone(), tr!("auto.reassigned", plan = name, task = task, who = who)))
         })?;
         self.run_line(panel, &line.0, Some(line.1), line.2);
         self.kick(panel);
@@ -1053,11 +1037,6 @@ pub fn out_path(dir: &str, o: &str) -> String {
         Some(p) => p.to_string(),
         None => format!("{dir}/{o}"),
     }
-}
-
-/// A run's own folder, for the files its steps make.
-pub fn run_dir(cwd: &str, plan: &str) -> std::path::PathBuf {
-    std::path::Path::new(cwd).join(".recursion").join("runs").join(plan)
 }
 
 fn done_count(l: &Plan) -> usize {
@@ -2168,18 +2147,23 @@ mod tests {
     }
 
     #[test]
-    fn a_task_given_to_someone_else_is_let_go_and_handed_out_again() {
+    fn a_task_whose_agent_still_asks_is_not_handed_out_again() {
         let hub = Hub::new();
-        let p = "assign";
-        let mut t = task("a", 0, TaskState::Doing);
+        let p = &crate::model::new_id();
+        let mut t = task("a", 0, TaskState::Waiting);
         t.worker = Some("m1".into());
-        hub.with_ws(p, |ws| ws.todo_lists.push(plan(vec![t, task("d", 0, TaskState::Done)])));
-        hub.plan_task_assign(p, "p", "a", Assign::Member("m2".into())).unwrap();
+        event(&mut t, "auto", "permission", None);
+        hub.with_ws(p, |ws| ws.todo_lists.push(plan(vec![t])));
+        let ask = |state| Body::Permission { request_id: "r".into(), tool: "Bash".into(), summary: "rm".into(), detail: String::new(), state };
+        hub.push_msg(p, crate::agents::msg("m2", ask(crate::workspace::PermState::Pending), false));
+        let mine = hub.push_msg(p, crate::agents::msg("m1", ask(crate::workspace::PermState::Pending), false));
+        assert!(hub.plan_task_resume(p, "p", "a").is_err());
         hub.with_ws(p, |ws| {
-            let t = &ws.todo_lists[0].items[0];
-            assert_eq!((t.state, t.worker.clone(), t.assign.clone()), (TaskState::Todo, None, Assign::Member("m2".into())));
+            assert_eq!(ws.todo_lists[0].items[0].worker.as_deref(), Some("m1"));
+            ws.messages.iter_mut().find(|m| m.id == mine.id).unwrap().body = ask(crate::workspace::PermState::Denied);
         });
-        assert!(hub.plan_task_assign(p, "p", "d", Assign::Anyone).is_err(), "one done is done again instead");
+        hub.plan_task_resume(p, "p", "a").unwrap();
+        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state), TaskState::Todo);
     }
 
     #[test]

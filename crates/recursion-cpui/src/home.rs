@@ -1,4 +1,4 @@
-//! Home's pages: Welcome, where a question starts a chat of its own (ui/src/HomePages.tsx), and
+//! Home's pages: Welcome, where a question starts a chat of its own, and
 //! the way to the Dashboard (dash.rs). They are no windows of the daemon's here: another window of
 //! the app stays where it is.
 

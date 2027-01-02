@@ -59,6 +59,8 @@ pub enum Act {
     /// What an agent's turn changed, to look over.
     Changes { panel: String, id: String },
     ChatSettings(String),
+    /// To what an agent said last in its chat.
+    Latest { panel: String, member: String },
     /// A project's, by its id: a page of its own.
     ProjectSettings(String),
     /// One agent's own, or the form that adds one.
@@ -461,6 +463,11 @@ pub struct Window {
     pub setup: Option<(String, String, bool)>,
     /// A Claude token being entered.
     pub token: Option<crate::token::Entry>,
+    pub server: Option<crate::server::Entry>,
+    /// The CLIs were asked for since the line is there.
+    pub clis_asked: bool,
+    /// A task being sent back, and with what words (stuck.rs).
+    pub sent_back: Option<(String, String)>,
     /// The project a window was asked for in, and those there before it.
     coming: Option<(String, Vec<String>)>,
     /// It is to be a chat, to be set up before the first words.
@@ -557,6 +564,9 @@ impl Window {
             renaming: Renaming::default(),
             set: Default::default(),
             token: None,
+            server: None,
+            clis_asked: false,
+            sent_back: None,
             ask: Default::default(),
             tasks: Default::default(),
             looked: None,
@@ -747,6 +757,7 @@ impl Window {
             self.saving.clear();
             self.know.unlock();
             self.ask.sending = false;
+            self.server.iter_mut().for_each(crate::server::Entry::refused);
             // It doesn't say which was refused.
             self.refused();
             // The form of an agent that couldn't be added says so itself.
@@ -792,6 +803,8 @@ impl Window {
                     self.letters.clear();
                     self.know.unlock();
                     self.ask.sending = false;
+                    self.clis_asked = false;
+                    self.server.iter_mut().for_each(crate::server::Entry::refused);
                     self.terms.values_mut().for_each(crate::term::Term::lost);
                     self.web.lost();
                     self.mat.docs_lost();
@@ -1383,6 +1396,10 @@ impl Window {
             Act::AgentSettings(panel, member) => {
                 self.open_gear(&panel, Some(member.map_or(Spot::Add, Spot::Agent)));
             }
+            Act::Latest { panel, member } => {
+                self.find.latest = Some((panel, member, false));
+                ui.request_repaint();
+            }
             Act::ChatSettings(panel) => self.open_gear(&panel, None),
             Act::ProjectSettings(id) => self.open_project(id),
             Act::Rename { panel, id, name } => {
@@ -1635,6 +1652,7 @@ impl Window {
         self.changes(ui);
         self.setup(ui);
         self.token_dialog(ui);
+        self.server_dialog(ui);
         self.archive_dialog(ui);
         self.know_dialogs(ui);
         self.wiki_reader(ui);
@@ -1763,7 +1781,7 @@ pub fn shortcut(name: &str) -> Shortcut {
     Shortcut::parse(name).expect("a key")
 }
 
-/// The menu of the ＋ beside the tabs (ui/src/KindPicker.tsx): what to open, by a click or by its
+/// The menu of the ＋ beside the tabs: what to open, by a click or by its
 /// letter; from a chat, as a window or as one of its sub-windows.
 pub fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Prefs, session: &str, chat: Option<String>) {
     let (l, th) = (look(ui), ui.theme());
@@ -1898,7 +1916,7 @@ impl App for Window {
         if ui.shortcut_pressed(Shortcut::command('b').shift()) {
             self.prefs.side_open = !self.prefs.side_open;
         }
-        // Softer at its start than the app's (ui/src/styles.css, .side-slot), which is most of the way
+        // Softer at its start than the app's, which is most of the way
         // there within three frames; the chat goes along.
         self.hears(ui);
         self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, crate::look::slide());
@@ -3365,6 +3383,115 @@ pub mod tests {
     fn two_agents_at_work_have_a_line_of_tools_each() {
         let m: Vec<Msg> = [msg("1", 1, "a", "tool", ""), msg("2", 2, "b", "tool", ""), msg("3", 3, "a", "tool", ""), msg("4", 4, "b", "tool", "")].into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
+    }
+
+    #[test]
+    fn a_button_goes_to_what_an_agent_said_last() {
+        let many = |r: std::ops::Range<u64>, who: &str| r.map(|i| msg(&format!("m{i}"), i, who, "text", &format!("話 {i}"))).collect::<Vec<_>>();
+        let mut all = many(1001..1200, "you");
+        all.insert(0, msg("m1000", 1000, "a", "text", "最後說的"));
+        let mut h = window(all.clone());
+        h.settle();
+        assert!(h.find(Role::Label, "最後說的").is_none());
+        h.app.acts.push(Act::Latest { panel: "p".into(), member: "a".into() });
+        h.settle();
+        assert!(h.find(Role::Label, "最後說的").is_some());
+        assert!(h.app.find.jump.is_none() && h.app.find.latest.is_none());
+        // By the button in the chat's settings, and by the one in the box's list of agents.
+        h.app.open_gear("p", None);
+        h.settle();
+        picture(&mut h, "latest-gear");
+        for list in [false, true] {
+            let mut h = window(all.clone());
+            h.settle();
+            if list {
+                let r = h.all(Role::Label).iter().filter(|e| e.name() == Some("@claude")).map(|e| e.rect()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+                h.click_at((r.x + 5.0, r.y + 5.0));
+            } else {
+                h.app.open_gear("p", None);
+            }
+            h.settle();
+            // The pointer comes first, and another button with it.
+            let r = h.all(Role::Button).iter().find(|e| e.name() == Some("到它最新的回覆")).unwrap().rect();
+            h.move_to((r.x + 5.0, r.y + 5.0));
+            h.settle();
+            h.click(Role::Button, "到它最新的回覆");
+            h.settle();
+            assert!(h.find(Role::Label, "最後說的").is_some(), "{list}");
+        }
+        // What another asked it and it answered since is later: its card, opened.
+        let mut asked = msg("q", 1100, "b", "inquiry", "看一下");
+        (asked["whom"], asked["state"], asked["answer"], asked["ended"]) = ("a".into(), "answered".into(), "看過了".into(), 5000.into());
+        all.insert(100, asked);
+        let mut h = window(all);
+        h.settle();
+        h.app.acts.push(Act::Latest { panel: "p".into(), member: "a".into() });
+        h.settle();
+        assert!(h.find(Role::Label, "看過了").is_some());
+        // Not fetched yet: asked for once, and gone to when it is here; or said that there is none.
+        for there in [true, false] {
+            let mut h = window(many(801..1001, "you"));
+            h.app.model.chats.get_mut("p").unwrap().older = 800;
+            h.settle();
+            h.app.acts.push(Act::Latest { panel: "p".into(), member: "a".into() });
+            h.settle();
+            let asks = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["last_of"] == "a").count();
+            assert_eq!(asks(&h), 1);
+            let mut old = many(701..801, "you");
+            old[0] = msg("x", 701, if there { "a" } else { "you" }, "text", "很久以前");
+            h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": old, "older": 700 }));
+            h.settle();
+            assert_eq!((h.find(Role::Label, "很久以前").is_some(), asks(&h)), (there, 1));
+            assert!(h.app.find.latest.is_none());
+            // Gone to, the log is near its first line and asks for those before it itself.
+            assert_eq!(h.app.model.chats["p"].loading_older, there);
+        }
+        // Words of its are here, but a card from before them was answered since.
+        let mut here = many(801..1001, "you");
+        here[50] = msg("w", 851, "a", "text", "先說的");
+        let mut h = window(here);
+        h.app.model.chats.get_mut("p").unwrap().older = 800;
+        h.settle();
+        h.app.acts.push(Act::Latest { panel: "p".into(), member: "a".into() });
+        h.settle();
+        let mut old = msg("q", 800, "b", "inquiry", "看一下");
+        (old["whom"], old["state"], old["answer"], old["ended"]) = ("a".into(), "answered".into(), "看過了".into(), 5000.into());
+        h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": [old], "older": 799 }));
+        h.settle();
+        // In the middle of a turn, which is shown once its beginning is here.
+        assert!(h.app.find.jump.is_some() && h.app.model.chats["p"].loading_older);
+        let mut begun = msg("t", 799, "b", "text", "開始");
+        begun["turn"] = true.into();
+        h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": [begun], "older": 798 }));
+        h.settle();
+        assert!(h.find(Role::Label, "看過了").is_some());
+    }
+
+    /// The names, thoughts and tools that turn, by their messages.
+    #[test]
+    fn of_an_agent_at_work_only_the_row_it_is_on_turns() {
+        let text = |id: &str, seq: u64, from: &str| { let mut m = msg(id, seq, from, "text", "x"); m["ts"] = seq.into(); m };
+        let begun = |mut m: Value| { m["turn"] = true.into(); m };
+        let turners = |all: Vec<Value>, busy_at: u64| {
+            let mut h = window(all);
+            let c = h.app.model.chats.get_mut("p").unwrap();
+            (c.members[0].status, c.members[0].busy_at) = ("thinking".into(), busy_at);
+            c.rev += 1;
+            (0..3).for_each(|_| drop(h.frame()));
+            let chat = &h.app.model.chats["p"];
+            crate::chat::turns(chat, &h.app.lines["p"].1).1.values().map(|&at| chat.messages[at].id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(turners(vec![text("1", 1, "a"), text("2", 2, "you"), begun(text("3", 3, "a"))], 3), ["3"]);
+        // Asked by another agent: that turns where it was asked, and none of what it shared itself
+        // (two names, two cards) in this turn or the one before.
+        let asked = |id: &str, seq: u64, first: bool| {
+            let mut m = if first { begun(text(id, seq, "a")) } else { text(id, seq, "a") };
+            m["ask"] = "q".into();
+            m
+        };
+        assert!(turners(vec![asked("1", 1, true), text("2", 2, "a"), asked("3", 3, true), text("4", 4, "a")], 3).is_empty());
+        // Its name is said twice in a turn of its own: the last one turns.
+        assert_eq!(turners(vec![begun(text("1", 1, "a")), asked("2", 2, false), text("3", 3, "a")], 1), ["3"]);
     }
 
     #[test]
@@ -6786,7 +6913,7 @@ pub mod tests {
         h.app.model.chats.get_mut("p").unwrap().older = 800;
         h.app.materials = Some(Tab::Find);
         h.settle();
-        h.app.find.jump = Some(crate::find::Jump { panel: "p".into(), id: "5".into(), seq: 5, top: false, drawn: None });
+        h.app.find.jump = Some(crate::find::Jump { panel: "p".into(), id: "5".into(), seq: 5, top: false, own: false, drawn: None });
         h.settle();
         h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": all(1..801), "older": 0 }));
         h.settle();

@@ -1,5 +1,5 @@
-//! The settings: the app's in a window over the rest (ui/src/Settings.tsx), and a chat's in place
-//! of its messages (ui/src/SettingsWindow.tsx). A change is saved as it is made.
+//! The settings: the app's in a window over the rest, and a chat's in place
+//! of its messages. A change is saved as it is made.
 
 use crate::extras::{layered, Kind};
 use crate::icons;
@@ -122,14 +122,14 @@ pub struct State {
     own_font: [bool; 2],
 }
 
-/// The app's own steps of zoom (ui/src/zoom.ts).
+/// The app's own steps of zoom.
 pub const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
 pub fn step(from: f32, up: bool) -> f32 {
     if up { LEVELS.into_iter().find(|&l| l > from) } else { LEVELS.into_iter().rev().find(|&l| l < from) }.unwrap_or(from)
 }
 
-/// A few common ones to pick from, of those installed; any other can be written (ui/src/Settings.tsx).
+/// A few common ones to pick from, of those installed; any other can be written.
 /// Codex's conversation begun again from a summary (the daemon's agents/fresh.rs).
 const FRESH: &str = "codex.fresh.on";
 const SANS: [&str; 6] = ["Inter", "Noto Sans TC", "PingFang TC", "Source Han Sans TC", "Roboto", "Ubuntu"];
@@ -164,6 +164,37 @@ pub fn label(ui: &mut Ui<'_>, text: &str) {
 /// A button with a line around it, of a mark or word.
 pub fn small(ui: &mut Ui<'_>, text: &str, can: bool) -> bool {
     ui.button(text).outline().small().disabled(!can).clicked()
+}
+
+/// Said where an account or an agent of `kind` is added, when its CLI isn't on the machine: with
+/// a button that runs the official installer in a terminal.
+pub fn missing(ui: &mut Ui<'_>, l: Look, clis: Option<&Value>, kind: &str) -> Option<Act> {
+    let name = match kind { "claude" => "Claude Code", "codex" => "Codex", _ => return None };
+    if !clis.is_some_and(|c| c[kind].is_null()) {
+        return None;
+    }
+    let mut act = None;
+    ui.row().w_fill().px(12).py(10).gap(10).items_center().rounded(10).border(1, l.warn.alpha(0.5)).children(|ui| {
+        ui.icon(icons::WARN).size(15).text_color(l.warn);
+        ui.text(tr!("這台電腦還沒裝 {name}，裝了才能用。")).text_size(13).w_fill();
+        if ui.button(tr!("安裝")).primary().small().clicked() {
+            act = Some(Act::Send(json!({ "t": "cli_install", "kind": kind })));
+        }
+        if ui.button(tr!("重新檢查")).ghost().small().clicked() {
+            act = Some(Act::Quiet(json!({ "t": "cli_status", "fresh": true })));
+        }
+    });
+    act
+}
+
+impl Window {
+    /// Which CLIs are there, asked for once each time the line is there.
+    pub fn ask_clis(&mut self) {
+        if !self.clis_asked && self.away.is_none() {
+            self.clis_asked = true;
+            self.acts.push(Act::Quiet(json!({ "t": "cli_status", "fresh": true })));
+        }
+    }
 }
 
 /// − value +, and back to what it is by itself when it isn't: -1, 1 or 0.
@@ -638,20 +669,23 @@ impl Window {
 
     fn accounts(&mut self, ui: &mut Ui<'_>, l: Look) {
         hint(ui, l, tr!("每個 agent 用加入時選的帳號。登入會開一個終端，跑那家 CLI 自己的登入。"));
+        self.ask_clis();
         let Some(all) = &self.model.accounts else {
             ui.spinner();
             return;
         };
         let mut acts = vec![];
+        // A server of models to write: a new one, or this one.
+        let mut server = None;
         // A Claude token asked for: a new account's, or this one's.
         let mut token = None;
         for (kind, name) in [("claude", "Claude"), ("codex", "Codex"), ("acp", tr!("本機模型"))] {
             let of: Vec<_> = all.iter().filter(|a| a.kind == kind).collect();
-            if of.is_empty() && kind == "acp" {
-                continue;
-            }
             ui.column().w_fill().gap(6).children(|ui| {
                 ui.text(name).text_size(12).font_semibold().text_color(l.dim);
+                // Without it no account logs in.
+                let gone = self.model.clis.as_ref().is_some_and(|c| kind != "acp" && c[kind].is_null());
+                acts.extend(missing(ui, l, self.model.clis.as_ref(), kind));
                 for a in of {
                     ui.key(&a.id, |ui| {
                         ui.row().w_fill().px(12).py(10).gap(10).items_center().rounded(10).border(1, l.line).children(|ui| {
@@ -661,10 +695,10 @@ impl Window {
                                 let own = [&a.name, &a.email, &a.url].into_iter().find(|s| !s.is_empty()).map_or(tr!("新帳號"), |s| s.as_str());
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.text(own).text_size(13.5).font_semibold().truncate();
-                                    let state = if stale && a.token.is_some() { tr!("token 失效了，請更換") } else if stale { tr!("需要重新登入") } else if a.logged_in { "" } else { tr!("還沒登入") };
+                                    let state = if stale && a.token.is_some() { tr!("token 失效了，請更換") } else if kind == "acp" && !a.logged_in { tr!("連不上") } else if stale { tr!("需要重新登入") } else if a.logged_in { "" } else { tr!("還沒登入") };
                                     ui.text(state).text_size(12).text_color(l.warn);
                                 });
-                                let more: Vec<&str> = [a.email.as_str(), a.plan.as_str(), a.error.as_str()].into_iter().filter(|s| !s.is_empty() && *s != own).collect();
+                                let more: Vec<&str> = [a.email.as_str(), a.plan.as_str(), a.url.as_str(), a.error.as_str()].into_iter().filter(|s| !s.is_empty() && *s != own).collect();
                                 if !more.is_empty() {
                                     ui.text(more.join(" · ")).text_size(12).text_color(l.dim).truncate();
                                 }
@@ -685,9 +719,10 @@ impl Window {
                                 });
                             });
                             if kind == "acp" {
-                                return;
-                            }
-                            if a.token.is_some() {
+                                if small(ui, tr!("修改"), true) {
+                                    server = Some(Some(a.clone()));
+                                }
+                            } else if a.token.is_some() {
                                 if small(ui, tr!("更換 token"), true) {
                                     token = Some(Some(a.id.clone()));
                                 }
@@ -695,7 +730,7 @@ impl Window {
                                 acts.push(Act::Send(json!({ "t": "account_login", "account": a.id })));
                             }
                             // The CLI's own login is its own, and stays.
-                            let text = if a.id.ends_with("-default") { tr!("只從這裡拿掉，CLI 自己的登入還在。") } else if a.token.is_some() { tr!("存著的 token 會一起刪掉。它在 Claude 那邊還有效，要作廢請到 claude.ai/settings/claude-code 撤銷。") } else { tr!("這個帳號的登入會一起刪掉。") };
+                            let text = if kind == "acp" { tr!("存著的網址和 API key 會一起刪掉，伺服器本身不受影響。") } else if a.id.ends_with("-default") { tr!("只從這裡拿掉，CLI 自己的登入還在。") } else if a.token.is_some() { tr!("存著的 token 會一起刪掉。它在 Claude 那邊還有效，要作廢請到 claude.ai/settings/claude-code 撤銷。") } else { tr!("這個帳號的登入會一起刪掉。") };
                             if tool(ui, icons::CLOSE, tr!("移除帳號"), false).clicked() {
                                 acts.push(Act::Sure { title: tr!("移除帳號「{own}」？", own = [&a.name, &a.email].into_iter().find(|s| !s.is_empty()).map_or(tr!("新帳號"), |s| s.as_str())), text: text.into(), yes: tr!("移除").into(), then: json!({ "t": "account_remove", "account": a.id }) });
                             }
@@ -703,11 +738,14 @@ impl Window {
                     });
                 }
                 ui.row().gap(6).children(|ui| {
-                    if kind != "acp" && ui.button(tr!("新增 {name} 帳號")).icon(icons::ADD).ghost().small().clicked() {
+                    if kind != "acp" && !gone && ui.button(tr!("新增 {name} 帳號")).icon(icons::ADD).ghost().small().clicked() {
                         acts.push(Act::Send(json!({ "t": "account_create", "kind": kind })));
                     }
                     if kind == "claude" && ui.button(tr!("輸入 token")).icon(icons::ADD).ghost().small().clicked() {
                         token = Some(None);
+                    }
+                    if kind == "acp" && ui.button(tr!("新增模型伺服器")).icon(icons::ADD).ghost().small().clicked() {
+                        server = Some(None);
                     }
                 });
             });
@@ -715,6 +753,9 @@ impl Window {
         self.acts.extend(acts);
         if let Some(of) = token {
             self.enter_token(ui, of);
+        }
+        if let Some(of) = server {
+            self.enter_server(ui, of.as_ref());
         }
         if ui.button(tr!("重新讀取用量")).icon(icons::RELOAD).ghost().small().clicked() {
             self.acts.push(Act::Send(json!({ "t": "accounts_refresh" })));

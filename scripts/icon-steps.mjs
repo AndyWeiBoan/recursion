@@ -1,4 +1,4 @@
-// SVG elements as the lines and curves cpui draws, for cpui-icons.mjs and cpui-file-icons.mjs.
+// SVG elements as the lines and curves cpui draws, as crates/recursion-cpui/src/icons.rs has them.
 
 const n = (x) => String(Math.round(x * 1000) / 1000).replace(/^(-?\d+)$/, "$1.");
 const pt = (...p) => p.map(n).join(", ");

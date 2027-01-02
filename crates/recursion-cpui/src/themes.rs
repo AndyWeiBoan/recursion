@@ -1,4 +1,4 @@
-//! The app's color themes. Written by scripts/cpui-themes.mjs from ui/src/themes.ts.
+//! The app's color themes.
 
 use cpui::Color;
 

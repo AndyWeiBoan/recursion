@@ -1,5 +1,4 @@
-//! What the window knows: the projects and their chats, and each chat opened, as the daemon says
-//! (the messages of ui/src/client.ts, only those a chat needs).
+//! What the window knows: the projects and their chats, and each chat opened, as the daemon says.
 
 use base64::Engine;
 use serde::Deserialize;
@@ -347,6 +346,32 @@ pub struct Task {
     pub state: String,
     pub worker: String,
     pub archived: bool,
+    /// What it waits for the human to decide, why it failed, and who let it go then.
+    pub wait: String,
+    pub error: String,
+    pub ignored: Option<Value>,
+    /// Why it was passed over: done as far as the plan goes, but not by anyone.
+    pub skipped: String,
+    pub ask: Option<TaskAsk>,
+    pub log: Vec<TaskEvent>,
+}
+
+/// A question of a task's, with choices.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TaskAsk {
+    pub q: String,
+    pub why: String,
+    pub options: Vec<String>,
+    /// The choice shown first of all.
+    pub main: usize,
+    pub answer: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TaskEvent {
+    pub what: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -356,12 +381,44 @@ pub struct Plan {
     pub num: u64,
     pub name: String,
     pub items: Vec<Task>,
-    pub auto: Option<Value>,
+    /// Recursion hands its tasks out itself.
+    pub auto: Option<Auto>,
+    /// Made by a run, which isn't started again.
+    pub from: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Auto {
+    pub paused: bool,
+    /// Why it goes no further.
+    pub why: String,
+}
+
+impl Task {
+    /// Done, or failed and let go, as the daemon's `through` (agents/plans.rs).
+    pub fn through(&self) -> bool {
+        self.state == "done" || self.state == "failed" && self.ignored.is_some()
+    }
 }
 
 impl Plan {
     pub fn done(&self) -> usize {
-        self.items.iter().filter(|t| t.state == "done").count()
+        self.items.iter().filter(|t| t.state == "done" && t.skipped.is_empty()).count()
+    }
+
+    /// Passed over, or failed and let go: nothing more is done about them.
+    pub fn skipped(&self) -> usize {
+        self.items.iter().filter(|t| t.through() && (t.state != "done" || !t.skipped.is_empty())).count()
+    }
+
+    /// How far it is: 3/5, and how many were skipped.
+    pub fn stands(&self) -> String {
+        let (done, all) = (self.done(), self.items.len());
+        match self.skipped() {
+            0 => format!("{done}/{all}"),
+            n => tr!("{done}/{all} · 跳過 {n}"),
+        }
     }
 }
 
@@ -436,7 +493,7 @@ pub struct Spell {
 }
 
 impl Spell {
-    /// Out of the app's menus (ui/src/retired.ts).
+    /// Out of the app's menus.
     pub fn retired(&self) -> bool {
         self.action == "debate" || self.id == "workflow"
     }
@@ -644,8 +701,8 @@ impl Chat {
         m.status != "waiting_permission" && self.messages.iter().rev().any(|x| x.kind == "inquiry" && x.whom == m.id && x.state == "answering")
     }
 
-    /// What each agent in a turn is on, those doing the same together (BusyLine in
-    /// ui/src/WorkspaceView.tsx): who, the words, and whether it is a step of its own list.
+    /// What each agent in a turn is on, those doing the same together:
+    /// who, the words, and whether it is a step of its own list.
     pub fn doing(&self) -> Vec<(Vec<&Member>, String, bool)> {
         let (mut steps, mut rest): (Vec<(Vec<&Member>, String, bool)>, Vec<(Vec<&Member>, String, bool)>) = Default::default();
         for m in self.members.iter().filter(|m| !m.idle()) {
@@ -782,6 +839,17 @@ impl Chat {
         self.members.iter().any(|m| m.id == list.from && !m.idle()) && list.going
     }
 
+    /// Where an agent last said something: a message of its own, or the card of what another asked
+    /// it and it answered (the daemon's `latest_reply` is the same).
+    pub fn latest(&self, member: &str) -> Option<&Msg> {
+        let said = |m: &Msg| match m.kind.as_str() {
+            "text" if m.from == member && m.ask.is_none() && m.run.is_none() && !m.text.trim().is_empty() => Some(m.ts),
+            "inquiry" if m.whom == member && !m.answer.trim().is_empty() => Some(m.ended.unwrap_or(m.ts)),
+            _ => None,
+        };
+        self.messages.iter().filter_map(|m| Some((said(m)?, m))).max_by_key(|(ts, m)| (*ts, m.seq)).map(|(_, m)| m)
+    }
+
     /// The chat's master, where it counts: not muted, and not in Parallel.
     pub fn chief(&self) -> Option<&Member> {
         self.members.iter().find(|m| self.master.as_ref() == Some(&m.id) && !m.muted && !self.mode.parallel)
@@ -803,7 +871,7 @@ pub struct Entry {
     pub kind: Kind,
     /// What a browser is at: an address, or `doc:<id>`, a document.
     pub url: String,
-    /// The chat it is a sub-window of (ui/src/windowGroups.ts).
+    /// The chat it is a sub-window of.
     pub under: Option<String>,
     /// Which of its window's panels stands for it in the tabs and the sidebar: its first chat, else
     /// its first; itself, where the window isn't split.
@@ -871,7 +939,7 @@ impl Entry {
     }
 
 
-    /// The sidebar lists chats alone (#12106; `.no-chat` in ui/src/look-claude.css): a terminal
+    /// The sidebar lists chats alone (#12106): a terminal
     /// or a browser has its tab.
     pub fn listed(&self) -> bool {
         self.under.is_none() && self.kind == Kind::Chat && self.leads()
@@ -996,6 +1064,10 @@ pub struct Model {
     pub setup: Option<(String, String)>,
     /// Answers about a Claude token being entered (token.rs).
     pub token_news: Vec<Value>,
+    /// What the daemon said of a server being written (server.rs).
+    pub server_news: Vec<Value>,
+    /// Which CLIs are on the daemon's machine, by kind: its version, or null. None: not asked yet.
+    pub clis: Option<Value>,
     pub skills: HashMap<String, Vec<Spell>>,
     pub closed: Vec<Closed>,
     /// Come for the window to take: documents asked for, files let in to a chat, a thread opened.
@@ -1136,6 +1208,8 @@ impl Model {
                 return self.accounts = Some(list(&mut m["accounts"]));
             }
             "claude_token" => return self.token_news.push(m),
+            "server_test" | "server_saved" => return self.server_news.push(m),
+            "cli_status" => return self.clis = Some(m),
             "setup_panel" => return self.setup = Some((m["panel"].as_str().unwrap_or_default().into(), m["title"].as_str().unwrap_or_default().into())),
             "replay" | "out" | "exit" => {
                 use crate::term::News;
@@ -1365,6 +1439,8 @@ impl Model {
     /// The line dropped: what is said till a chat is sent whole again isn't had.
     pub fn dropped(&mut self) {
         self.no_maps = false;
+        // One may be installed by the time it is back.
+        self.clis = None;
         for c in self.chats.values_mut() {
             c.whole_to = c.whole_to.or(Some(c.messages.last().map_or(0, |m| m.seq)));
             c.loading_older = false;

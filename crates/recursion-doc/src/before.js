@@ -1,4 +1,4 @@
-// Before a document's own scripts: the way back to the chat (DOC_BRIDGE in ui/src/Layout.tsx), and what
+// Before a document's own scripts: the way back to the chat, and what
 // Blitz's scripts don't have yet that documents use.
 (function () {
   var post = function (action, more) { __blitz_send_message(JSON.stringify(Object.assign({ action: action }, more))); };

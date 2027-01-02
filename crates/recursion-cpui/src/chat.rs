@@ -37,7 +37,7 @@ pub const TOOLS_SHOWN: usize = 5;
 
 /// What turns while an agent is at work: one thing of its turn, always.
 #[derive(Clone, Copy, PartialEq)]
-enum Turning {
+pub(crate) enum Turning {
     Tool,
     Thought,
     Name,
@@ -147,8 +147,8 @@ pub fn spent<'a>(messages: &'a [Msg], id: &str, waiting: &[Waiting]) -> Vec<&'a 
 
 /// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet;
 /// `unfolded`: with the earlier answers opened; those `waiting` are by the box, not here yet.
-/// An agent's turn stands together though others speak in between (Transcript in
-/// ui/src/WorkspaceView.tsx): its words, its tool calls on a line, then its cards.
+/// An agent's turn stands together though others speak in between:
+/// its words, its tool calls on a line, then its cards.
 pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &[Waiting]) -> Vec<Row> {
     const OWN: [&str; 9] = ["text", "tool", "doc", "permission", "error", "changes", "todo", "think", "inquiry"];
     let mut turns: Vec<Vec<usize>> = Vec::new();
@@ -332,7 +332,7 @@ fn put_away(lines: &mut Vec<Row>, chat: &Chat) {
 /// The line a message is on: its own, or the one its turn's tool calls are folded into.
 fn row_of(lines: &[Row], messages: &[Msg], id: &str) -> Option<usize> {
     let i = messages.iter().position(|m| m.id == id)?;
-    let own = lines.iter().position(|r| matches!(r, Row::Text { at, .. } | Row::Doc(at) | Row::Note(at) if *at == i));
+    let own = lines.iter().position(|r| matches!(r, Row::Text { at, .. } | Row::Doc(at) | Row::Note(at) | Row::Asked(at) if *at == i));
     let held = || lines.iter().position(|r| matches!(r, Row::Tools(c) | Row::Subs(c) | Row::Todo { calls: c, .. } if c.contains(&i)));
     // A document written again in its turn has one card, of its latest writing.
     let card = || lines.iter().position(|r| matches!(r, Row::Doc(at) if messages[*at].doc == messages[i].doc && *at > i && !messages[i].doc.is_empty()));
@@ -395,6 +395,62 @@ pub fn open_with_system(what: &str) {
     }
 }
 
+/// Of each agent at work, where its turn begins and what sort of row turns; and that row, by the
+/// message it is of.
+pub(crate) fn turns<'a>(chat: &'a Chat, lines: &[Row]) -> (HashMap<&'a str, (usize, Turning)>, HashMap<&'a str, usize>) {
+    // Where the turn of each at work begins, and what turns there: the tool it runs, else what
+    // it thought, else its name. One that has said nothing yet since it went to work has no turn
+    // here: its last one is over.
+    let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).filter_map(|who| {
+        let (mut began, mut listed, mut on) = (0, false, if who.waits() { Turning::Nothing } else { Turning::Name });
+        for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none()) {
+            // At work for another agent: that turns on what it was asked, and nothing of its own here.
+            if m.ask.is_some() {
+                if m.turn {
+                    return None;
+                }
+                continue;
+            }
+            on = match on {
+                Turning::Name | Turning::Thought if m.kind == "tool" && m.under_way() => Turning::Tool,
+                Turning::Name if m.steps.iter().any(|s| !s.text.trim().is_empty()) => Turning::Thought,
+                on => on,
+            };
+            if m.kind == "todo" && m.todos.iter().any(|t| t.state == "doing") {
+                listed = true;
+            }
+            if m.turn {
+                if m.ts < who.busy_at {
+                    return None;
+                }
+                began = reply_of(&chat.messages, i, &chat.waiting);
+                break;
+            }
+        }
+        // The step it is on turns, and nothing else.
+        if listed {
+            on = Turning::Nothing;
+        }
+        Some((who.id.as_str(), (began, on)))
+    }).collect();
+    // What turns is the last of its kind: with others' words between, a turn has several names,
+    // and all of them turning at once don't say which is the one it is on.
+    let mut turner: HashMap<&str, usize> = HashMap::new();
+    for r in lines {
+        let (at, on) = match r {
+            Row::Text { at, head: true } | Row::Name(at) => (*at, Turning::Name),
+            Row::Think { at, .. } => (*at, Turning::Thought),
+            Row::Tools(calls) if calls.iter().any(|c| chat.messages[*c].under_way()) => (calls[0], Turning::Tool),
+            _ => continue,
+        };
+        let from = chat.messages[at].from.as_str();
+        if turning.get(from).is_some_and(|t| at >= t.0 && t.1 == on) {
+            turner.insert(from, at);
+        }
+    }
+    (turning, turner)
+}
+
 impl Window {
     pub fn log(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
@@ -431,36 +487,12 @@ impl Window {
                 _ => {}
             }
         }
-        // Where the turn of each at work begins, and what turns there: the tool it runs, else what
-        // it thought, else its name. One that has said nothing yet since it went to work has no turn
-        // here: its last one is over.
-        let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).filter_map(|who| {
-            let (mut began, mut listed, mut on) = (0, false, if who.waits() { Turning::Nothing } else { Turning::Name });
-            for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none() && m.ask.is_none()) {
-                on = match on {
-                    Turning::Name | Turning::Thought if m.kind == "tool" && m.under_way() => Turning::Tool,
-                    Turning::Name if m.steps.iter().any(|s| !s.text.trim().is_empty()) => Turning::Thought,
-                    on => on,
-                };
-                if m.kind == "todo" && m.todos.iter().any(|t| t.state == "doing") {
-                    listed = true;
-                }
-                if m.turn {
-                    if m.ts < who.busy_at {
-                        return None;
-                    }
-                    began = reply_of(&chat.messages, i, &chat.waiting);
-                    break;
-                }
-            }
-            // The step it is on turns, and nothing else.
-            if listed {
-                on = Turning::Nothing;
-            }
-            Some((who.id.as_str(), (began, on)))
-        }).collect();
+        let (turning, turner) = turns(chat, lines);
         let at_work = |from: &str| turning.contains_key(from);
-        let turns_on = |at: usize, on: Turning| turning.get(chat.messages[at].from.as_str()).is_some_and(|t| at >= t.0 && t.1 == on);
+        let turns_on = |at: usize, on: Turning| {
+            let from = chat.messages[at].from.as_str();
+            turner.get(from) == Some(&at) && turning[from].1 == on
+        };
         // A press of the other button: what is selected then is what its menu is about.
         if used && ui.input().secondary {
             self.menu_quote = self.selected.take().map(|s| (s.msg, s.text));
@@ -728,6 +760,9 @@ impl Window {
                     (n, ..) => self.find.jump = Some(crate::find::Jump { drawn: n.map(|n| n.saturating_add(1)), ..j.clone() }).filter(|_| n < Some(60)),
                 }
                 ui.request_repaint();
+            } else if jump.as_ref().is_some_and(|j| j.drawn.is_none()) && !chat.loading_older {
+                // Not among the lines made just now: `find_line` sees to it.
+                ui.request_repaint();
             } else if let Some(i) = go {
                 ui.scroll_to_row(&log, i);
             }
@@ -803,8 +838,38 @@ impl Window {
         }
     }
 
+    /// The latest reply of an agent to go to, once it is known which.
+    fn find_latest(&mut self, panel: &str) {
+        let Some((_, who, asked)) = self.find.latest.clone().filter(|l| l.0 == panel) else { return };
+        if self.model.chats[panel].loading_older {
+            return;
+        }
+        // The daemon says first, where there are earlier messages: a card made before those here may
+        // have been answered after them.
+        if !asked {
+            if let Some(mut ask) = self.model.ask_older(panel) {
+                ask["last_of"] = json!(who);
+                self.find.fetched = Some(panel.into());
+                self.find.latest = Some((panel.into(), who, true));
+                self.send(ask);
+                return;
+            }
+        }
+        let chat = &self.model.chats[panel];
+        if let Some(m) = chat.latest(&who) {
+            if m.kind == "inquiry" {
+                self.unfolded.insert(format!("ask:{}", m.id));
+            }
+            self.find.jump = Some(crate::find::Jump { panel: panel.into(), id: m.id.clone(), seq: m.seq, top: true, own: true, drawn: None });
+        } else {
+            self.acts.push(Act::Say(tr!("@{} 在這個聊天裡還沒有回覆", chat.name(&who))));
+        }
+        self.find.latest = None;
+    }
+
     /// The message searched for that is gone to: fetched, and unfolded, if it isn't there.
     pub fn find_line(&mut self, panel: &str) {
+        self.find_latest(panel);
         let Some(j) = self.find.jump.clone().filter(|j| j.panel == panel && j.drawn.is_none()) else { return };
         let chat = &self.model.chats[panel];
         let Some(i) = chat.messages.iter().position(|m| m.id == j.id) else {
@@ -837,6 +902,13 @@ impl Window {
             Some(at) => {
                 self.unfolded.insert(earlier(&chat.messages[at]));
                 self.lines.remove(panel);
+            }
+            // Cut in the middle, its turn isn't shown (`rows`): what is before it is fetched first.
+            None if chat.older > 0 && !chat.messages[..=i].iter().any(|m| m.turn && m.from == *from) => {
+                if let Some(ask) = self.model.ask_older(panel) {
+                    self.find.fetched = Some(panel.into());
+                    self.send(ask);
+                }
             }
             None => {
                 self.find.jump = None;
@@ -1187,7 +1259,7 @@ pub fn said_by(chat: &Chat, m: &Msg) -> String {
     }
 }
 
-/// What a message's menu offers (MessageMenu in ui/src/WorkspaceView.tsx); `quote`: the words of it
+/// What a message's menu offers; `quote`: the words of it
 /// that were selected.
 fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str, panel: &str) {
     let (theirs, words) = (m.from != "you", m.kind == "text");
@@ -1640,8 +1712,8 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
     }));
 }
 
-/// What an agent thought in its turn, in a line under its name (ThinkLine in
-/// ui/src/WorkspaceView.tsx): while the turn goes on, the newest of it; then how much and for how
+/// What an agent thought in its turn, in a line under its name:
+/// while the turn goes on, the newest of it; then how much and for how
 /// long. A click opens all of it, each stretch with the tool call that came after.
 fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, unfolded: &mut HashSet<String>, apart: impl Fn(u64) -> bool) {
     let l = look(ui);

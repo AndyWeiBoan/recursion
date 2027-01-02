@@ -1,6 +1,5 @@
-//! What marks each kind of file: its icon, on a grid of 24, and its colour. Written by
-//! scripts/cpui-file-icons.mjs: change them there. Tabler's (MIT licence, see
-//! ui/src/fileicons/LICENSE).
+//! What marks each kind of file: its icon, on a grid of 24, and its colour. Tabler's
+//! (MIT licence, file_icons.LICENSE), made into steps by scripts/icon-steps.mjs.
 #![cfg_attr(rustfmt, rustfmt::skip)]
 
 use crate::look::Icon;

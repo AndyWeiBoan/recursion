@@ -60,6 +60,8 @@ pub struct Jump {
     pub seq: u64,
     /// To its beginning, put at the top: no words of it are looked for.
     pub top: bool,
+    /// Gone to by a button, not by the materials beside it: it goes on without them.
+    pub own: bool,
     /// How many times its line was drawn since it was scrolled to.
     pub drawn: Option<u8>,
 }
@@ -77,6 +79,9 @@ pub struct State {
     /// The one of the hits gone to.
     pub at: Option<usize>,
     pub jump: Option<Jump>,
+    /// An agent whose latest reply is to be gone to: in which chat, and whether earlier messages
+    /// were asked for to find it.
+    pub latest: Option<(String, String, bool)>,
     /// Its box is to have the keyboard.
     pub focus: bool,
     focused: bool,
@@ -186,7 +191,7 @@ impl Window {
         (self.find.at, self.find.reveal) = (Some(i), true);
         match h.recap {
             Some(id) => self.acts.push(Act::Recap { panel: f.panel.clone(), id, at: Some(h.seq) }),
-            None => self.find.jump = Some(Jump { panel: f.panel.clone(), id: h.id.clone(), seq: h.seq, top: false, drawn: None }),
+            None => self.find.jump = Some(Jump { panel: f.panel.clone(), id: h.id.clone(), seq: h.seq, top: false, own: false, drawn: None }),
         }
         self.find.again = true;
     }
@@ -352,7 +357,7 @@ impl Window {
         let goes = matches!(self.materials, Some(Tab::Find | Tab::Map));
         if !goes {
             // Of another beside it, it goes on.
-            self.find.jump.take_if(|j| crate::cards::real(&j.panel) == crate::cards::real(panel));
+            self.find.jump.take_if(|j| !j.own && crate::cards::real(&j.panel) == crate::cards::real(panel));
         }
         // What another beside it looks for stays.
         let of = self.model.found.as_ref().is_none_or(|f| f.panel == crate::cards::real(panel));

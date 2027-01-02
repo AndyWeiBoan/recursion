@@ -1,5 +1,5 @@
-//! What is on a whiteboard, and how it is drawn: in the window, and into the picture agents look at
-//! (ui/src/canvasEditor.html). Kept as the app keeps it, so either can open what the other drew.
+//! What is on a whiteboard, and how it is drawn: in the window, and into the picture agents look at.
+//! Kept as the app keeps it, so either can open what the other drew.
 
 use cpui::{Color, FillRule, Font, FontKind, FontWeight, LineCap, LineJoin, Painter, Path, Rect, StrokeStyle};
 use serde_json::{json, Map, Value};

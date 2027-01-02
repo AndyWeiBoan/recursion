@@ -1,5 +1,5 @@
 //! The `terminal_open` MCP tool: an agent opens a terminal in a tab of its own, where the human
-//! sees it, and runs a command there (most often an editor at a line: `nvim +206 -- ui/src/App.tsx`).
+//! sees it, and runs a command there.
 //! Only in the chat's own place: its project's folder (or a folder in it), or Home for a chat in
 //! Home; never another project's, never outside.
 
