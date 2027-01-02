@@ -192,7 +192,7 @@ pub fn set_aside() -> Result<Option<std::path::PathBuf>, String> {
     let there = |p: &std::path::Path| p.try_exists().map_err(|e| crate::tr!("server.err.keyFile", error = e));
     // Left by one that couldn't be put back: now, or nothing is changed and it stays.
     if there(&aside)? {
-        std::fs::rename(&aside, &path).map_err(|e| crate::tr!("server.err.keyFile", error = e))?;
+        back(&aside, &path).map_err(|e| crate::tr!("server.err.keyFile", error = e))?;
     }
     if !there(&path)? {
         return Ok(None);
@@ -202,10 +202,20 @@ pub fn set_aside() -> Result<Option<std::path::PathBuf>, String> {
     Ok(Some(aside))
 }
 
+/// With nothing changed the two are one file, and a rename of one to the other leaves both: the
+/// name set aside goes, or the next time it would be copied onto itself, which empties it.
+fn back(aside: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::rename(aside, path)?;
+    match std::fs::remove_file(aside) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub fn put_back(aside: Option<std::path::PathBuf>) -> Result<(), String> {
     let _g = KEYS_LOCK.lock().unwrap();
     match aside {
-        Some(a) => std::fs::rename(a, keys_path()).map_err(|e| e.to_string()),
+        Some(a) => back(&a, &keys_path()).map_err(|e| e.to_string()),
         None => match std::fs::remove_file(keys_path()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
@@ -294,6 +304,16 @@ mod tests {
         put_back(was).unwrap();
         assert_eq!((key_get("old", a).as_deref(), key_get("a2", a).as_deref()), (Some("k"), Some("k2")));
         assert!(!keys_path().with_extension("was").exists());
+        // Nothing was changed: still there, and after the next time too, however that one ended.
+        for left in [false, true] {
+            let was = set_aside().unwrap();
+            if !left {
+                put_back(was).unwrap();
+                assert!(!keys_path().with_extension("was").exists());
+            }
+        }
+        put_back(set_aside().unwrap()).unwrap();
+        assert_eq!(key_get("a2", a).as_deref(), Some("k2"));
         // One that couldn't be put back then is put back before the next change.
         set_aside().unwrap();
         key_del("a2", None).unwrap();
