@@ -180,16 +180,19 @@ pub fn missing(ui: &mut Ui<'_>, l: Look, clis: Option<&Value>, kind: &str) -> Op
         if ui.button(tr!("安裝")).primary().small().clicked() {
             act = Some(Act::Send(json!({ "t": "cli_install", "kind": kind })));
         }
+        if ui.button(tr!("重新檢查")).ghost().small().clicked() {
+            act = Some(Act::Quiet(json!({ "t": "cli_status", "fresh": true })));
+        }
     });
     act
 }
 
 impl Window {
-    /// Which CLIs are there, asked for once.
+    /// Which CLIs are there, asked for once each time the line is there.
     pub fn ask_clis(&mut self) {
-        if !self.clis_asked {
+        if !self.clis_asked && self.away.is_none() {
             self.clis_asked = true;
-            self.acts.push(Act::Quiet(json!({ "t": "cli_status" })));
+            self.acts.push(Act::Quiet(json!({ "t": "cli_status", "fresh": true })));
         }
     }
 }

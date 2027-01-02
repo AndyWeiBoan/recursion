@@ -1694,5 +1694,9 @@
   "例如：Ollama": "e.g. Ollama",
   "API key（不需要就留空）": "API key (empty if it needs none)",
   "留空就沿用原本的": "Leave empty to keep the saved one",
-  "✓ 連上了，有 {n} 個模型": "✓ Connected, {n} models"
+  "✓ 連上了，有 {n} 個模型": "✓ Connected, {n} models",
+  "換了主機，原本的 key 不會沿用": "Another host: the saved key isn't used there",
+  "重新檢查": "Check again",
+  "{done}/{all} · 跳過 {n}": "{done}/{all} · {n} skipped",
+  "在聊天裡回覆它問的那一則，任務就會自己接下去。": "Answer its request in the chat and the task goes on by itself."
 }

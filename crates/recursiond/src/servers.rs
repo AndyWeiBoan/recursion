@@ -24,6 +24,14 @@ pub fn normalize(url: &str) -> Result<String, String> {
     Ok(u)
 }
 
+/// Whether two addresses are of one server (scheme, host and port), which may have the same key.
+pub fn same_host(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a.trim()), reqwest::Url::parse(b.trim())) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
 /// The models a server offers (`GET <url>/models`), each with what oMLX also tells (loaded, size).
 pub async fn models(url: &str, key: Option<&str>) -> Result<Vec<ServerModel>, String> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
@@ -141,13 +149,18 @@ pub fn key_get(account: &str) -> Option<String> {
     read_keys().remove(account)
 }
 
-pub fn key_del(account: &str) {
+pub fn key_del(account: &str) -> Result<(), String> {
     let _g = KEYS_LOCK.lock().unwrap();
     let mut keys = read_keys();
-    if keys.remove(account).is_some() {
-        let _ = write_keys(&keys);
+    if keys.remove(account).is_none() {
+        return Ok(());
     }
+    write_keys(&keys).map_err(|e| crate::tr!("server.err.keyFile", error = e))
 }
+
+/// The tests share one file of keys: one at a time.
+#[cfg(test)]
+pub static KEYS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -158,6 +171,13 @@ mod tests {
         assert_eq!(normalize(" http://10.0.0.2:6969/v1/ ").unwrap(), "http://10.0.0.2:6969/v1");
         assert!(normalize("ftp://x/v1").is_err());
         assert!(normalize("localhost:11434").is_err());
+    }
+
+    #[test]
+    fn a_server_is_its_scheme_host_and_port() {
+        assert!(same_host("http://A:80/v1", "http://a/v2"));
+        assert!(!same_host("http://a/v1", "https://a/v1") && !same_host("http://a:1", "http://a:2") && !same_host("http://a", "http://a.b"));
+        assert!(!same_host("http://a@b/v1", "http://a/v1") && !same_host("", ""));
     }
 
     #[test]
@@ -183,10 +203,11 @@ mod tests {
 
     #[test]
     fn keys_are_kept_where_only_the_person_reads_them() {
+        let _one = KEYS_TEST.lock().unwrap_or_else(|e| e.into_inner());
         key_set("a1", "k1").unwrap();
         key_set("a2", "k2").unwrap();
         assert_eq!(key_get("a1").as_deref(), Some("k1"));
-        key_del("a1");
+        key_del("a1").unwrap();
         assert_eq!(key_get("a1"), None);
         assert_eq!(key_get("a2").as_deref(), Some("k2"));
         #[cfg(unix)]

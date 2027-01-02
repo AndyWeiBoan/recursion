@@ -284,36 +284,28 @@ impl Accounts {
         Ok(a)
     }
 
-    /// A local model server, new (no `id`) or changed; its key is kept apart (servers::key_set).
-    pub fn save_server(&self, id: Option<&str>, name: &str, url: &str) -> Result<Account, String> {
-        let (name, url) = (name.trim(), crate::servers::normalize(url)?);
-        if name.is_empty() {
-            return Err(tr!("acct.err.emptyName"));
-        }
-        let mut list = self.list.lock().unwrap();
-        if list.iter().any(|a| a.kind == AgentKind::Acp && a.name == name && Some(a.id.as_str()) != id) {
-            return Err(tr!("acct.err.duplicate", name = name));
-        }
-        let a = match id {
-            Some(id) => {
-                let a = list.iter_mut().find(|a| a.id == id && a.kind == AgentKind::Acp).ok_or_else(|| tr!("err.noAccount"))?;
-                a.name = name.into();
-                if a.url.as_deref() != Some(url.as_str()) {
-                    a.url = Some(url);
-                    a.logged_in = false;
-                    a.models = None;
-                }
-                a.clone()
-            }
-            None => {
-                let a = Account { id: crate::model::new_id(), kind: AgentKind::Acp, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: Some(url), models: None, error: None, token: None };
-                list.push(a.clone());
-                a
-            }
-        };
-        drop(list);
+    /// A local model server, new (no `id`) or changed; its key is kept apart (servers.rs). `key`:
+    /// none keeps the one it has, unless the server is another host now: that one never gets it.
+    pub fn save_server(&self, id: Option<&str>, name: &str, url: &str, key: Option<&str>) -> Result<Account, String> {
+        let a = keep_server(&mut self.list.lock().unwrap(), id, name, url, key)?;
         self.save();
         Ok(a)
+    }
+
+    /// A server's address and the key that goes with it, read together: one being changed meanwhile
+    /// never has the key of the other address.
+    pub fn server(&self, id: &str) -> Option<(String, Option<String>)> {
+        let list = self.list.lock().unwrap();
+        let url = list.iter().find(|a| a.id == id && a.kind == AgentKind::Acp)?.url.clone()?;
+        Some((url, crate::servers::key_get(id)))
+    }
+
+    /// The key an address is tested with: the one typed, else the account's if it is its own host.
+    pub fn test_key(&self, url: &str, typed: Option<String>, id: Option<&str>) -> Option<String> {
+        typed.filter(|k| !k.trim().is_empty()).or_else(|| {
+            let (own, key) = self.server(id?)?;
+            key.filter(|_| crate::servers::same_host(&own, url))
+        })
     }
 
     /// What asking a server for its models gave. Returns whether anything changed.
@@ -363,7 +355,7 @@ impl Accounts {
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let a = self.get(id).ok_or_else(|| tr!("err.noAccount"))?;
         if a.kind == AgentKind::Acp {
-            crate::servers::key_del(id);
+            let _ = crate::servers::key_del(id);
         }
         self.list.lock().unwrap().retain(|a| a.id != id);
         self.save();
@@ -443,8 +435,8 @@ impl Accounts {
     /// Ask the CLI who is logged in on this account. Returns whether anything changed.
     pub async fn refresh(&self, id: &str, path: &str, claude: Option<&str>, codex: Option<&str>) -> bool {
         let Some(a) = self.get(id) else { return false };
-        if let (AgentKind::Acp, Some(url)) = (a.kind, a.url.as_deref()) {
-            let r = crate::servers::models(url, crate::servers::key_get(id).as_deref()).await;
+        if let Some((url, key)) = self.server(id) {
+            let r = crate::servers::models(&url, key.as_deref()).await;
             return self.server_seen(id, &r);
         }
         // The CLI says yes to any token; whether it works is seen when it is used.
@@ -767,9 +759,74 @@ fn follows_email(name: &str) -> bool {
     name.is_empty() || name.contains('@')
 }
 
+/// Keeps a server in the list, its key first: when that can't be kept or taken away, nothing changes.
+fn keep_server(list: &mut Vec<Account>, id: Option<&str>, name: &str, url: &str, key: Option<&str>) -> Result<Account, String> {
+    use crate::servers;
+    let (name, url) = (name.trim(), servers::normalize(url)?);
+    if name.is_empty() {
+        return Err(tr!("acct.err.emptyName"));
+    }
+    if list.iter().any(|a| a.kind == AgentKind::Acp && a.name == name && Some(a.id.as_str()) != id) {
+        return Err(tr!("acct.err.duplicate", name = name));
+    }
+    let at = match id {
+        Some(id) => Some(list.iter().position(|a| a.id == id && a.kind == AgentKind::Acp).ok_or_else(|| tr!("err.noAccount"))?),
+        None => None,
+    };
+    let id = at.map_or_else(crate::model::new_id, |i| list[i].id.clone());
+    let moved = at.is_some_and(|i| !list[i].url.as_deref().is_some_and(|old| servers::same_host(old, &url)));
+    match key.map(str::trim) {
+        Some(k) if !k.is_empty() => servers::key_set(&id, k)?,
+        None if !moved => {}
+        _ => servers::key_del(&id)?,
+    }
+    let Some(i) = at else {
+        let a = Account { id, kind: AgentKind::Acp, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: Some(url), models: None, error: None, token: None };
+        list.push(a.clone());
+        return Ok(a);
+    };
+    let a = &mut list[i];
+    a.name = name.into();
+    if a.url.as_deref() != Some(url.as_str()) {
+        a.url = Some(url);
+        a.logged_in = false;
+        a.models = None;
+    }
+    Ok(a.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_host_never_gets_the_key_of_the_one_before() {
+        use crate::servers::{key_get, KEYS_TEST};
+        let _one = KEYS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let mut l = vec![];
+        let id = keep_server(&mut l, None, "A", "http://a:1/v1", Some(" k ")).unwrap().id;
+        assert_eq!(key_get(&id).as_deref(), Some("k"));
+        // Another name or path of the same host keeps it, and so does a change that is refused.
+        keep_server(&mut l, Some(&id), "B", "http://a:1/v2", None).unwrap();
+        assert!(keep_server(&mut l, Some(&id), "", "http://b:1/v1", None).is_err());
+        assert_eq!(key_get(&id).as_deref(), Some("k"));
+        // Another port is another server.
+        keep_server(&mut l, Some(&id), "B", "http://a:2/v1", None).unwrap();
+        assert_eq!(key_get(&id), None);
+        keep_server(&mut l, Some(&id), "B", "http://c/v1", Some("new")).unwrap();
+        assert_eq!(key_get(&id).as_deref(), Some("new"));
+        keep_server(&mut l, Some(&id), "B", "http://c/v1", Some("")).unwrap();
+        assert_eq!(key_get(&id), None);
+        assert_eq!(l.len(), 1);
+
+        // What a test of an address goes with.
+        keep_server(&mut l, Some(&id), "B", "http://c/v1", Some("new")).unwrap();
+        let all = Accounts { list: Mutex::new(l), ..Default::default() };
+        let with = |url: &str, key: Option<&str>| all.test_key(url, key.map(str::to_string), Some(&id));
+        assert_eq!(with("http://c/v2", None).as_deref(), Some("new"));
+        assert_eq!(with("http://d/v1", None), None);
+        assert_eq!(with("http://d/v1", Some("mine")).as_deref(), Some("mine"));
+    }
 
     #[test]
     fn the_same_trouble_is_told_once() {

@@ -346,7 +346,7 @@ impl Window {
                     busy_line(ui, l, &chat);
                     queue(ui, &mut self.acts, l, &chat, panel);
                 }
-                crate::stuck::over_box(ui, &mut self.acts, l, panel, &chat.plans, &mut self.sent_back);
+                crate::stuck::over_box(ui, &mut self.acts, l, panel, &chat, &mut self.sent_back);
                 if let Some(at) = back {
                     let n = chat.messages[at + 1..].iter().filter(|m| m.kind == "text").count();
                     ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(8).border(1, l.err.alpha(0.5)).children(|ui| {

@@ -457,7 +457,7 @@ impl Window {
                             if n > 0 {
                                 ui.text(tr!("{n} 件等你")).text_size(11.5).text_color(l.warn);
                             }
-                            ui.text(format_args!("{}/{}", p.done(), p.items.len())).text_size(11.5).text_color(l.dim);
+                            ui.text(p.stands()).text_size(11.5).text_color(l.dim);
                             if over {
                                 quote::button(ui, &mut self.acts, panel, what.clone());
                             }
@@ -486,7 +486,7 @@ impl Window {
             let why = plan.auto.as_ref().map_or("", |a| a.why.as_str());
             ui.text(if crate::stuck::count(plan) == 0 { why } else { "" }).text_size(12).text_color(l.warn).w_fill();
             quote::button(ui, &mut self.acts, panel, quote::of("todo", &plan.id, &plan.name));
-            let left = plan.items.iter().any(|t| !t.archived && t.state != "done");
+            let left = plan.items.iter().any(|t| !t.archived && !t.through());
             if left && (runs || plan.from.is_none()) {
                 let b = if runs { ui.button(tr!("暫停")).icon(icons::STOP) } else { ui.button(tr!("自動執行")).icon(icons::AUTO) };
                 if b.small().clicked() {
@@ -498,7 +498,7 @@ impl Window {
         for (i, t) in plan.items.iter().enumerate().filter(|(_, t)| !t.archived) {
             ui.key(&t.id, |ui| {
                 self.task_line(ui, panel, chat, plan, i, t, l);
-                ui.column().w_fill().pl(50).pr(10).children(|ui| crate::stuck::answers(ui, &mut self.acts, l, panel, plan, t, &mut self.sent_back));
+                ui.column().w_fill().pl(50).pr(10).children(|ui| crate::stuck::answers(ui, &mut self.acts, l, panel, chat, plan, t, &mut self.sent_back));
             });
         }
         let enter = ui.text_input(&mut self.mat.task).placeholder(tr!("新任務，Enter 加到最後")).small().w_fill().submitted();
@@ -1007,7 +1007,7 @@ impl Window {
             }
             Thing::Thread(id) => chat.threads.iter().find(|t| t.id == *id).map(|t| (icons::THREAD.into(), if t.quote.trim().is_empty() { tr!("整則回覆").into() } else { t.quote.trim().to_string() }, tr!("one§討論串").into(), format!("@{} · {}", chat.name(&t.agent), ago(t.updated)))),
             Thing::Poll(id) => chat.polls.iter().find(|p| p.id == *id).map(|p| (icons::POLL.into(), p.question.clone(), tr!("one§投票").into(), outcome(p))),
-            Thing::Plan(id) => chat.plans.iter().find(|p| p.id == *id).map(|p| (icons::TODO_LIST.into(), p.name.clone(), tr!("任務").into(), format!("{}/{}", p.done(), p.items.len()))),
+            Thing::Plan(id) => chat.plans.iter().find(|p| p.id == *id).map(|p| (icons::TODO_LIST.into(), p.name.clone(), tr!("任務").into(), p.stands())),
         };
         let Some((icon, title, kind, about)) = head else { return };
         let area = self.mat.area;
@@ -1206,7 +1206,7 @@ fn quote_of(ui: &mut Ui<'_>, quote: &str, l: Look) {
 }
 
 fn progress(ui: &mut Ui<'_>, p: &Plan, l: Look) {
-    let part = p.done() as f32 / p.items.len().max(1) as f32;
+    let part = (p.done() + p.skipped()) as f32 / p.items.len().max(1) as f32;
     let w = ui.available_width();
     ui.row().w_fill().h(3).rounded_full().bg(l.sel).children(|ui| ui.column().w(w * part).h(3).rounded_full().bg(l.accent).children(|_| {}));
 }

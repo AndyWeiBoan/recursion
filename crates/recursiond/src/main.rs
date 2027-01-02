@@ -579,9 +579,11 @@ enum In {
     ClaudeTokenTest { token: String, #[serde(default)] rid: String },
     /// Keep the token just tested: a new account, or in place of the one `account` had.
     ClaudeTokenSave { token: String, #[serde(default)] account: Option<String>, #[serde(default)] name: String, #[serde(default)] rid: String },
-    /// A local model server, new (no `account`) or changed. `key`: none keeps it, "" removes it.
-    ServerSave { #[serde(default)] account: Option<String>, name: String, url: String, #[serde(default)] key: Option<String> },
-    /// Ask a server for its models before it is saved (`key`, else the one kept for `account`).
+    /// A local model server, new (no `account`) or changed. `key`: none keeps it (on the same
+    /// host), "" removes it. `rid` comes back with the answer.
+    ServerSave { #[serde(default)] account: Option<String>, name: String, url: String, #[serde(default)] key: Option<String>, #[serde(default)] rid: Option<String> },
+    /// Ask a server for its models before it is saved (`key`, else the one kept for `account`, on
+    /// the same host).
     ServerTest { url: String, #[serde(default)] key: Option<String>, #[serde(default)] account: Option<String>, #[serde(default)] rid: Option<String> },
     /// A saved server's models, for the add-agent form.
     ServerModels { account: String },
@@ -1924,20 +1926,15 @@ impl App {
                 }
                 changed = false;
             }
-            ServerSave { account, name, url, key } => {
-                let a = self.hub.accounts.save_server(account.as_deref(), &name, &url)?;
-                match key.as_deref() {
-                    Some("") => servers::key_del(&a.id),
-                    Some(k) => servers::key_set(&a.id, k.trim())?,
-                    None => {}
-                }
+            ServerSave { account, name, url, key, rid } => {
+                let a = self.hub.accounts.save_server(account.as_deref(), &name, &url, key.as_deref())?;
                 self.hub.emit_accounts();
                 self.hub.refresh_accounts(Some(&a.id)).await;
-                reply = Some(serde_json::json!({ "t": "server_saved", "account": a.id }).to_string());
+                reply = Some(serde_json::json!({ "t": "server_saved", "account": a.id, "rid": rid }).to_string());
                 changed = false;
             }
             ServerTest { url, key, account, rid } => {
-                let key = key.filter(|k| !k.is_empty()).or_else(|| account.as_deref().and_then(servers::key_get));
+                let key = self.hub.accounts.test_key(&url, key, account.as_deref());
                 let r = match servers::normalize(&url) {
                     Ok(u) => servers::models(&u, key.as_deref()).await,
                     Err(e) => Err(e),
@@ -1949,8 +1946,8 @@ impl App {
                 changed = false;
             }
             ServerModels { account } => {
-                let a = self.hub.accounts.get(&account).filter(|a| a.url.is_some()).ok_or_else(|| tr!("err.noAccount"))?;
-                let r = servers::models(a.url.as_deref().unwrap_or_default(), servers::key_get(&account).as_deref()).await;
+                let (url, key) = self.hub.accounts.server(&account).ok_or_else(|| tr!("err.noAccount"))?;
+                let r = servers::models(&url, key.as_deref()).await;
                 if self.hub.accounts.server_seen(&account, &r) {
                     self.hub.emit_accounts();
                 }

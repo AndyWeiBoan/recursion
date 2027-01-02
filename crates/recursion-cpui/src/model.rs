@@ -351,6 +351,8 @@ pub struct Task {
     pub wait: String,
     pub error: String,
     pub ignored: Option<Value>,
+    /// Why it was passed over: done as far as the plan goes, but not by anyone.
+    pub skipped: String,
     pub ask: Option<TaskAsk>,
     pub log: Vec<TaskEvent>,
 }
@@ -394,9 +396,30 @@ pub struct Auto {
     pub why: String,
 }
 
+impl Task {
+    /// Done, or failed and let go, as the daemon's `through` (agents/plans.rs).
+    pub fn through(&self) -> bool {
+        self.state == "done" || self.state == "failed" && self.ignored.is_some()
+    }
+}
+
 impl Plan {
     pub fn done(&self) -> usize {
-        self.items.iter().filter(|t| t.state == "done").count()
+        self.items.iter().filter(|t| t.state == "done" && t.skipped.is_empty()).count()
+    }
+
+    /// Passed over, or failed and let go: nothing more is done about them.
+    pub fn skipped(&self) -> usize {
+        self.items.iter().filter(|t| t.through() && (t.state != "done" || !t.skipped.is_empty())).count()
+    }
+
+    /// How far it is: 3/5, and how many were skipped.
+    pub fn stands(&self) -> String {
+        let (done, all) = (self.done(), self.items.len());
+        match self.skipped() {
+            0 => format!("{done}/{all}"),
+            n => tr!("{done}/{all} · 跳過 {n}"),
+        }
     }
 }
 
@@ -1406,6 +1429,8 @@ impl Model {
     /// The line dropped: what is said till a chat is sent whole again isn't had.
     pub fn dropped(&mut self) {
         self.no_maps = false;
+        // One may be installed by the time it is back.
+        self.clis = None;
         for c in self.chats.values_mut() {
             c.whole_to = c.whole_to.or(Some(c.messages.last().map_or(0, |m| m.seq)));
             c.loading_older = false;

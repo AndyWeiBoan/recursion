@@ -462,7 +462,7 @@ pub struct Window {
     /// A Claude token being entered.
     pub token: Option<crate::token::Entry>,
     pub server: Option<crate::server::Entry>,
-    /// The CLIs were asked for.
+    /// The CLIs were asked for since the line is there.
     pub clis_asked: bool,
     /// A task being sent back, and with what words (stuck.rs).
     pub sent_back: Option<(String, String)>,
@@ -755,6 +755,7 @@ impl Window {
             self.saving.clear();
             self.know.unlock();
             self.ask.sending = false;
+            self.server.iter_mut().for_each(crate::server::Entry::refused);
             // It doesn't say which was refused.
             self.refused();
             // The form of an agent that couldn't be added says so itself.
@@ -800,6 +801,8 @@ impl Window {
                     self.letters.clear();
                     self.know.unlock();
                     self.ask.sending = false;
+                    self.clis_asked = false;
+                    self.server.iter_mut().for_each(crate::server::Entry::refused);
                     self.terms.values_mut().for_each(crate::term::Term::lost);
                     self.web.lost();
                     self.mat.docs_lost();

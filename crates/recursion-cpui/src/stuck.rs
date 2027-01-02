@@ -3,7 +3,7 @@
 
 use crate::icons;
 use crate::look::Look;
-use crate::model::{Plan, Task};
+use crate::model::{Chat, Plan, Task};
 use crate::view::Act;
 use cpui::Ui;
 use serde_json::json;
@@ -15,7 +15,20 @@ enum Why {
     /// Done, to be looked over before the plan goes on.
     Gate,
     Waiting,
+    /// Its agent asked something in the chat: answered there, it goes on by itself.
+    There,
     Failed,
+}
+
+/// Whether what its agent asked for (to run something, to change Knowledge) is still to be answered.
+/// One that went with its agent isn't: the task is handed out again like any other.
+fn asked_there(chat: &Chat, t: &Task) -> bool {
+    let of = |kind: &str| chat.messages.iter().rev().filter(move |m| m.kind == kind && m.from == t.worker).any(|m| m.state == "pending" || m.change.as_ref().is_some_and(|c| c.state == "pending"));
+    match t.log.last().map(|e| e.what.as_str()) {
+        Some("permission") => of("permission") || chat.members.iter().any(|m| m.id == t.worker && m.status == "waiting_permission"),
+        Some("proposal") => of("knowledge"),
+        _ => false,
+    }
 }
 
 fn why(t: &Task) -> Option<Why> {
@@ -40,8 +53,8 @@ pub fn count(p: &Plan) -> usize {
 
 /// Over the box: those of plans that run by themselves, which go no further without the human.
 /// One of a plan nobody runs (an old one left as it was) is said in the plan only.
-pub fn over_box(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, panel: &str, plans: &[Plan], back: &mut Option<(String, String)>) {
-    let all: Vec<(&Plan, &Task)> = plans.iter().filter(|p| p.auto.is_some()).flat_map(|p| p.items.iter().map(move |t| (p, t))).filter(|(_, t)| why(t).is_some()).collect();
+pub fn over_box(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, panel: &str, chat: &Chat, back: &mut Option<(String, String)>) {
+    let all: Vec<(&Plan, &Task)> = chat.plans.iter().filter(|p| p.auto.is_some()).flat_map(|p| p.items.iter().map(move |t| (p, t))).filter(|(_, t)| why(t).is_some()).collect();
     if all.is_empty() {
         return;
     }
@@ -54,7 +67,7 @@ pub fn over_box(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, panel: &str, plan
                         ui.text(&p.name).text_size(12).text_color(l.dim).truncate();
                         ui.text(format_args!("{} {}", t.num, t.text)).text_size(13).font_semibold().truncate();
                     });
-                    answers(ui, acts, l, panel, p, t, back);
+                    answers(ui, acts, l, panel, chat, p, t, back);
                 });
             });
         }
@@ -62,8 +75,11 @@ pub fn over_box(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, panel: &str, plan
 }
 
 /// What `t` waits for, and the answers to it. `back`: the task being sent back, and with what words.
-pub fn answers(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, panel: &str, p: &Plan, t: &Task, back: &mut Option<(String, String)>) {
-    let Some(why) = why(t) else { return };
+pub fn answers(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, panel: &str, chat: &Chat, p: &Plan, t: &Task, back: &mut Option<(String, String)>) {
+    let Some(mut why) = why(t) else { return };
+    if why == Why::Waiting && asked_there(chat, t) {
+        why = Why::There;
+    }
     let to = |what: &str| json!({ "t": what, "panel": panel, "list": p.id, "id": t.id });
     let runs = p.auto.is_some();
     let ask = t.ask.as_ref().filter(|_| why == Why::Asked);
@@ -77,6 +93,9 @@ pub fn answers(ui: &mut Ui<'_>, acts: &mut Vec<Act>, l: Look, panel: &str, p: &P
     };
     ui.column().w_fill().gap(8).children(|ui| {
         ui.text(said).text_size(12.5).line_height(18).text_color(if why == Why::Failed { l.err } else { l.warn }).w_fill();
+        if why == Why::There {
+            ui.text(tr!("在聊天裡回覆它問的那一則，任務就會自己接下去。")).text_size(12.5).line_height(18).text_color(l.dim).w_fill();
+        }
         if let Some((_, words)) = back.as_mut().filter(|b| b.0 == t.id && why == Why::Gate) {
             let (mut go, mut no) = (false, false);
             let words_in = ui.text_input(words).aria_label(tr!("要改什麼")).placeholder(tr!("要改什麼（可以不寫）")).multiline(2).max_rows(6).w_fill().autofocus().submitted();
@@ -192,6 +211,28 @@ mod tests {
         h.click(Role::Button, "拿掉");
         h.settle();
         assert_eq!(last(&h), json!({ "t": "task_answer", "panel": "p", "list": "l", "id": "c", "choice": 1 }));
+        // What its agent asked in the chat is answered there, not by handing the task out again.
+        let member = h.app.model.chats["p"].members[0].id.clone();
+        let mut asked = lists(true);
+        asked["lists"][0]["items"] = json!([{ "id": "e", "num": 5, "text": "刪舊檔", "state": "waiting", "wait": "等你核准", "worker": member, "log": [{ "what": "permission" }] }]);
+        h.app.model.apply(asked);
+        h.settle();
+        assert!(h.find(Role::Button, "再試一次").is_some(), "the request went with its agent");
+        h.app.model.chats.get_mut("p").unwrap().members[0].status = "waiting_permission".into();
+        h.settle();
+        assert!(h.find(Role::Button, "再試一次").is_none() && h.find(Role::Button, "跳過").is_some());
+        // Only failed and let go: nothing left to run.
+        let mut gone = lists(false);
+        gone["lists"][0]["items"] = json!([{ "id": "b", "num": 1, "text": "x", "state": "failed", "ignored": { "by": "you" } }, { "id": "c", "num": 2, "text": "y", "state": "done" }]);
+        h.app.model.apply(gone);
+        assert_eq!(h.app.model.chats["p"].plans[0].stands(), "1/2 · 跳過 1");
+        h.app.materials = Some(crate::materials::Tab::Tasks);
+        h.settle();
+        h.click(Role::Label, "發版前檢查");
+        h.settle();
+        assert!(h.find(Role::Button, "自動執行").is_none());
+        h.app.materials = None;
+        h.app.mat = Default::default();
         // Of a plan nobody runs it is said in the plan only, without having it done again by itself.
         h.app.model.apply(lists(false));
         h.settle();
@@ -235,8 +276,12 @@ mod tests {
         if std::env::var("CPUI_UPDATE_SNAPSHOTS").is_ok() { h.assert_snapshot("server-form"); }
         h.click(Role::Button, "儲存");
         h.settle();
-        assert_eq!(last(&h), json!({ "t": "server_save", "account": null, "name": "LM Studio", "url": "http://localhost:11434/v1", "key": null }));
-        h.app.model.apply(json!({ "t": "server_saved", "account": "n" }));
+        assert_eq!(last(&h), json!({ "t": "server_save", "account": null, "name": "LM Studio", "url": "http://localhost:11434/v1", "key": null, "rid": last(&h)["rid"] }));
+        let rid = last(&h)["rid"].clone();
+        h.app.model.apply(json!({ "t": "server_saved", "account": "m", "rid": "another" }));
+        h.settle();
+        assert!(h.app.server.is_some());
+        h.app.model.apply(json!({ "t": "server_saved", "account": "n", "rid": rid }));
         h.settle();
         assert!(h.app.server.is_none());
     }
