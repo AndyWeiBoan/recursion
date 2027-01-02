@@ -10,6 +10,7 @@ flate2 = "1"
 [dependencies]
 flate2 = "1"
 similar = "2"
+memchr = "2"
 unicode-segmentation = "1"
 serde.workspace = true
 serde_json.workspace = true

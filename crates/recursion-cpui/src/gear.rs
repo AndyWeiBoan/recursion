@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spot {
     Agent(String),
+    /// What an agent has in its context.
+    Context(String),
     Add,
     /// What may be used of a kind: by the chat's agents, or by one.
     Extra(Option<String>, Kind),
@@ -150,7 +152,7 @@ impl Window {
         let members = self.model.chats[panel].members.clone();
         // One that left takes its pages with it.
         let there = |s: &Spot| match s {
-            Spot::Agent(id) | Spot::Extra(Some(id), _) => members.iter().any(|m| m.id == *id),
+            Spot::Agent(id) | Spot::Context(id) | Spot::Extra(Some(id), _) => members.iter().any(|m| m.id == *id),
             _ => true,
         };
         if let Some(i) = self.mat.set.path.iter().position(|s| !there(s)) {
@@ -163,6 +165,7 @@ impl Window {
         let (title, sub) = match &at {
             None => (tr!("聊天設定").to_string(), name),
             Some(Spot::Agent(id)) => (format!("@{}", of(id).map_or(String::new(), |m| m.alias)), name),
+            Some(Spot::Context(id)) => ("Context".into(), of(id).map_or(String::new(), |m| m.context().map_or(format!("@{}", m.alias), |c| format!("@{} · {:.0}%", m.alias, c * 100.0)))),
             Some(Spot::Add) => (tr!("加入 agent").into(), name),
             Some(Spot::Extra(id, k)) => (k.name().into(), id.as_ref().and_then(of).map_or(name, |m| format!("@{}", m.alias))),
             Some(Spot::Gone) => (tr!("最近移出的").into(), name),
@@ -186,6 +189,9 @@ impl Window {
             ui.key((panel, depth, &title), |ui| {
                 if at == Some(Spot::Add) {
                     return self.join(ui, l, panel);
+                }
+                if let Some(Spot::Context(id)) = &at {
+                    return if let Some(m) = of(id) { self.context_page(ui, panel, &m, l) };
                 }
                 ui.scroll().fill().px(14).pb(28).gap(8).children(|ui| match &at {
                     Some(Spot::Agent(id)) => if let Some(m) = of(id) { self.agent_page(ui, panel, &m, l) },
@@ -408,9 +414,6 @@ impl Window {
             ui.column().w_fill().gap(2).children(|ui| {
                 let (what, ink) = self.how(m, l);
                 ui.text(if what.is_empty() { tr!("閒置").into() } else { what }).text_size(13).text_color(ink).truncate();
-                if let Some(used) = m.context() {
-                    ui.text(tr!("記憶用了 {:.0}%", used * 100.0)).text_size(12).text_color(l.dim).truncate();
-                }
             });
         });
         ui.flow().w_fill().gap(6).children(|ui| {
@@ -432,6 +435,13 @@ impl Window {
         });
         part(ui, l, tr!("基本"), |_| {});
         card(ui, l, |ui| {
+            if m.kind != "acp" {
+                let used = m.context().filter(|_| !m.cli_session_id.is_empty()).map_or(String::new(), |c| format!("{:.0}%", c * 100.0));
+                if row(ui, l, false, mark(icons::DOC, l), "Context", |ui| value(ui, l, &used, false)).clicked() {
+                    self.open_context(&m.id);
+                }
+                rule(ui, l);
+            }
             row(ui, l, false, mark(icons::USER, l), tr!("名字"), |ui| {
                 let send = |v: &str| Some(v.trim_start_matches('@')).filter(|v| !v.is_empty()).map(|v| settings::agent(panel, m, json!({ "alias": v })));
                 self.set.fields.show(ui, &mut self.acts, &format!("{}/alias", m.id), &m.alias, send, name_input(""));

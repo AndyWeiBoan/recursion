@@ -5,6 +5,7 @@
 
 mod accounts;
 mod claude_token;
+mod context;
 mod webui;
 mod agents;
 mod agenttools;
@@ -267,6 +268,9 @@ enum In {
     WsLike { panel: String, from: String },
     /// Have an idle agent compact (summarise) its conversation.
     WsCompact { panel: String, member: String },
+    /// What an agent has in its context, from piece `from` on (context.rs); `mark`: which one the
+    /// pieces before are of; `req` comes back with the answer.
+    ContextRead { panel: String, member: String, #[serde(default)] from: usize, #[serde(default)] mark: Option<String>, #[serde(default)] req: u64 },
     /// Put the chat away up to message `upto` (everything so far without one), at once, as a
     /// recap with no summary yet (#55); with `summarize` one is written for it right away, with
     /// `compact` every agent compacts its own conversation too.
@@ -1828,6 +1832,16 @@ impl App {
             WsCompact { panel, member } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
                 self.hub.compact(&panel, &member, cwd).await?;
+                changed = false;
+            }
+            ContextRead { panel, member, from, mark, req } => {
+                // (A chat there is: one that isn't would be made by asking for it.)
+                let there = self.state.lock().unwrap().session_of_panel(&panel).is_some();
+                let of = if there { self.hub.context_of(&panel, &member) } else { None };
+                let page = tokio::task::spawn_blocking(move || of.and_then(|(kind, home, id)| context::read(kind, &home, &id)).map(|c| c.page(from, mark.as_deref()))).await.map_err(|e| e.to_string())?;
+                let mut m = page.unwrap_or_else(|| serde_json::json!({ "none": true }));
+                (m["t"], m["panel"], m["member"], m["req"]) = ("context_text".into(), panel.into(), member.into(), req.into());
+                reply = Some(m.to_string());
                 changed = false;
             }
             RecapClear { panel, upto, summarize, compact } => {

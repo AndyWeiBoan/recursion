@@ -1053,6 +1053,8 @@ pub struct Model {
     pub guides: HashMap<String, (Vec<Guide>, Vec<String>)>,
     /// Texts asked for: "<project>/<path>" or "<kind>/<name>/<path>".
     pub texts: HashMap<String, String>,
+    /// What an agent has in its context, while it is looked at (context.rs).
+    pub contexts: HashMap<String, crate::context::Context>,
     /// A local server's models, and whether each is loaded; none yet while it is asked.
     pub served: HashMap<String, Option<Vec<(String, bool)>>>,
     pub info: Option<Info>,
@@ -1133,7 +1135,7 @@ impl Model {
             let why = m["msg"].as_str().unwrap_or("?");
             if why.contains("unknown variant `ws_map`") {
                 self.no_maps = true;
-            } else if !self.tasks.unknown(why) {
+            } else if !self.tasks.unknown(why) && !crate::context::unknown(&mut self.contexts, why) {
                 self.error = Some(why.into());
             }
             return;
@@ -1191,6 +1193,13 @@ impl Model {
                 return;
             }
             "library" => return drop(self.library.insert(m["kind"].as_str().unwrap_or_default().into(), (list(&mut m["items"]), list(&mut m["found"])))),
+            "context_text" => {
+                let of = |k: &str| m[k].as_str().unwrap_or_default();
+                if let Some(c) = self.contexts.get_mut(&crate::context::key(of("panel"), of("member"))) {
+                    c.take(&mut m);
+                }
+                return;
+            }
             "library_text" => {
                 let of = |k: &str| m[k].as_str().unwrap_or_default();
                 return drop(self.texts.insert(format!("{}/{}/{}", of("kind"), of("name"), of("path")), of("text").into()));
@@ -1439,6 +1448,7 @@ impl Model {
     /// What to ask the daemon for the messages before those of a chat: nothing while it is asked.
     /// The line dropped: what is said till a chat is sent whole again isn't had.
     pub fn dropped(&mut self) {
+        self.contexts.clear();
         self.no_maps = false;
         // One may be installed by the time it is back.
         self.clis = None;

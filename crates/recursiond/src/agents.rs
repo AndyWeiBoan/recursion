@@ -1136,6 +1136,18 @@ impl Hub {
         }
     }
 
+    /// Where a member's CLI keeps its log: of what kind it is, the CLI's folder, the conversation.
+    pub fn context_of(&self, panel: &str, member: &str) -> Option<(AgentKind, std::path::PathBuf, String)> {
+        let (kind, account, id) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| (m.kind, m.account.clone(), m.cli_session_id.clone())))?;
+        let own = crate::accounts::dir(&self.accounts.resolve(kind, account.as_deref()));
+        let home = match kind {
+            AgentKind::Claude => crate::library::claude_dir(own),
+            AgentKind::Codex => crate::library::codex_dir(own),
+            AgentKind::Acp => return None,
+        };
+        Some((kind, home, id?))
+    }
+
     pub fn set_port(&self, port: u16) {
         self.port.store(port, std::sync::atomic::Ordering::Relaxed);
     }

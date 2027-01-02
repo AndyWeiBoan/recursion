@@ -5359,6 +5359,80 @@ pub mod tests {
     }
 
     #[test]
+    fn what_an_agent_has_in_its_context_is_read_as_it_is_scrolled_to() {
+        let mut h = sample();
+        with_settings(&mut h);
+        // One that hasn't begun has the row too, and says so.
+        let id = h.app.model.chats["p"].members[0].id.clone();
+        h.app.open_gear("p", Some(Spot::Agent(id)));
+        h.settle();
+        h.click(Role::Label, "Context");
+        h.advance(Duration::from_millis(600));
+        assert!(h.find(Role::Label, "它在這裡還沒開始對話。傳一則訊息給它，回覆後就看得到。").is_some());
+        h.app.sent.borrow_mut().clear();
+        let id = {
+            let m = &mut h.app.model.chats.get_mut("p").unwrap().members[0];
+            (m.status, m.context_used, m.context_window, m.cli_session_id) = ("idle".into(), 40, 100, "x".into());
+            m.id.clone()
+        };
+        let asked = |h: &Harness<Window>| h.app.sent.borrow().iter().filter(|m| m["t"] == "context_read").map(|m| m["from"].as_u64().unwrap()).collect::<Vec<_>>();
+        let page = |h: &mut Harness<Window>, mark: &str, from: usize, n: usize, total: usize| {
+            let req = h.app.sent.borrow().iter().rev().find(|m| m["t"] == "context_read").unwrap()["req"].clone();
+            let kinds = ["system", "tools", "skills", "hidden", "sent", "thought", "call", "result", "said", ""];
+            let pieces: Vec<Value> = (from..from + n).map(|i| json!({ "k": kinds[i % 10], "n": if i % 10 == 6 { "Bash" } else { "" }, "t": format!("piece {i}\n[Recursion] a note only it sees\n{}", "一行 words ".repeat(20)) })).collect();
+            h.app.model.apply(json!({ "t": "context_text", "panel": "p", "member": id, "req": req, "mark": mark, "from": from, "total": total, "pieces": pieces }));
+            h.settle();
+        };
+        h.app.open_gear("p", Some(Spot::Agent(id.clone())));
+        h.settle();
+        h.click(Role::Label, "Context");
+        h.advance(Duration::from_millis(600));
+        assert_eq!(asked(&h), [0], "asked for once, while it is on its way");
+        page(&mut h, "m", 0, 30, 60);
+        picture(&mut h, "context");
+        assert!(h.find(Role::Label, "System prompt").is_some() && h.find(Role::Label, "@claude · 40%").is_some());
+        assert_eq!(asked(&h), [0], "the rest only when it is scrolled to");
+        for _ in 0..40 {
+            h.scroll_at((1100.0, 500.0), 0.0, 600.0);
+            h.settle();
+        }
+        picture(&mut h, "context-down");
+        assert_eq!(asked(&h), [0, 30]);
+        page(&mut h, "m", 30, 30, 60);
+        h.settle();
+        assert_eq!(asked(&h), [0, 30]);
+        // It went on: what is new comes too; compacted, it is another one from its start.
+        h.app.model.chats.get_mut("p").unwrap().members[0].context_used = 45;
+        h.settle();
+        assert_eq!(asked(&h), [0, 30, 60]);
+        page(&mut h, "other", 0, 2, 2);
+        assert!(h.find(Role::Label, "System prompt").is_some());
+        assert_eq!(asked(&h), [0, 30, 60]);
+        // Drawn while the daemon is away, it is asked for once it is back.
+        h.app.model.dropped();
+        h.app.away = Some("…".into());
+        h.settle();
+        assert_eq!(asked(&h), [0, 30, 60]);
+        h.app.away = None;
+        h.settle();
+        assert_eq!(asked(&h), [0, 30, 60, 0]);
+        page(&mut h, "other", 0, 2, 2);
+        // Another conversation isn't shown with what was of the last.
+        let late = h.app.sent.borrow().iter().rev().find(|m| m["t"] == "context_read").unwrap()["req"].clone();
+        h.app.model.chats.get_mut("p").unwrap().members[0].cli_session_id = "y".into();
+        h.settle();
+        h.app.model.apply(json!({ "t": "context_text", "panel": "p", "member": id, "req": late, "mark": "other", "from": 0, "total": 1, "pieces": [{ "k": "system", "t": "the last one's" }] }));
+        h.settle();
+        assert!(h.find(Role::Label, "System prompt").is_none());
+        assert_eq!(asked(&h), [0, 30, 60, 0, 0]);
+        // An older daemon doesn't know of it.
+        h.app.model.apply(json!({ "t": "error", "msg": "bad message: unknown variant `context_read`, expected one of `x`" }));
+        h.settle();
+        assert!(h.app.model.error.is_none() && h.find(Role::Label, "這個聊天所在的 Recursion 比較舊，更新後才看得到。").is_some());
+        assert_eq!(asked(&h).len(), 5);
+    }
+
+    #[test]
     fn who_is_here_is_told_seen_to_and_added_to() {
         let mut h = sample();
         with_settings(&mut h);
