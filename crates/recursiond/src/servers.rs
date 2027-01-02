@@ -113,11 +113,19 @@ fn keys_path() -> std::path::PathBuf {
 
 static KEYS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn read_keys() -> std::collections::BTreeMap<String, String> {
-    std::fs::read(keys_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+type Keys = std::collections::BTreeMap<String, String>;
+
+/// None there is none kept; one that can't be read or understood is trouble, not an empty one:
+/// written back as empty it would lose every key.
+fn read_keys() -> Result<Keys, String> {
+    match std::fs::read(keys_path()) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Keys::new()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
-fn write_keys(keys: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+fn write_keys(keys: &Keys) -> Result<(), String> {
     let path = keys_path();
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -137,25 +145,49 @@ fn write_keys(keys: &std::collections::BTreeMap<String, String>) -> Result<(), S
     }
 }
 
-pub fn key_set(account: &str, key: &str) -> Result<(), String> {
-    let _g = KEYS_LOCK.lock().unwrap();
-    let mut keys = read_keys();
-    keys.insert(account.to_string(), key.to_string());
-    write_keys(&keys).map_err(|e| crate::tr!("server.err.keyFile", error = e))
+/// A key is kept under its account and the host it was given for, so that whatever happens to
+/// the one file or the other it is never read for another host.
+fn slot(account: &str, url: &str) -> String {
+    format!("{account}@{}", reqwest::Url::parse(url.trim()).map(|u| u.origin().ascii_serialization()).unwrap_or_default())
 }
 
-pub fn key_get(account: &str) -> Option<String> {
+fn change_keys(f: impl FnOnce(&mut Keys)) -> Result<(), String> {
     let _g = KEYS_LOCK.lock().unwrap();
-    read_keys().remove(account)
-}
-
-pub fn key_del(account: &str) -> Result<(), String> {
-    let _g = KEYS_LOCK.lock().unwrap();
-    let mut keys = read_keys();
-    if keys.remove(account).is_none() {
+    let was = read_keys().map_err(|e| crate::tr!("server.err.keyFile", error = e))?;
+    let mut keys = was.clone();
+    f(&mut keys);
+    if keys == was {
         return Ok(());
     }
     write_keys(&keys).map_err(|e| crate::tr!("server.err.keyFile", error = e))
+}
+
+pub fn key_set(account: &str, url: &str, key: &str) -> Result<(), String> {
+    change_keys(|k| {
+        k.insert(slot(account, url), key.to_string());
+    })
+}
+
+/// The account's key for `url`, which is its own address.
+pub fn key_get(account: &str, url: &str) -> Option<String> {
+    let _g = KEYS_LOCK.lock().unwrap();
+    let mut keys = read_keys().ok()?;
+    keys.remove(&slot(account, url)).or_else(|| keys.remove(account))
+}
+
+/// A key kept before they said their host is of `url`, the address the account has now.
+pub fn key_bind(account: &str, url: &str) -> Result<(), String> {
+    change_keys(|k| {
+        if let Some(key) = k.remove(account) {
+            k.entry(slot(account, url)).or_insert(key);
+        }
+    })
+}
+
+/// The account's keys but the one for `url`; all of them without one.
+pub fn key_del(account: &str, but: Option<&str>) -> Result<(), String> {
+    let (own, but) = (format!("{account}@"), but.map(|u| slot(account, u)));
+    change_keys(|k| k.retain(|s, _| s != account && !s.starts_with(&own) || but.as_ref() == Some(s)))
 }
 
 /// The tests share one file of keys: one at a time.
@@ -204,18 +236,32 @@ mod tests {
     #[test]
     fn keys_are_kept_where_only_the_person_reads_them() {
         let _one = KEYS_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        key_set("a1", "k1").unwrap();
-        key_set("a2", "k2").unwrap();
-        assert_eq!(key_get("a1").as_deref(), Some("k1"));
-        key_del("a1").unwrap();
-        assert_eq!(key_get("a1"), None);
-        assert_eq!(key_get("a2").as_deref(), Some("k2"));
+        let (a, b) = ("http://a/v1", "http://b/v1");
+        key_set("a1", a, "k1").unwrap();
+        key_set("a2", a, "k2").unwrap();
+        assert_eq!(key_get("a1", "http://a:80/v2").as_deref(), Some("k1"));
+        assert_eq!(key_get("a1", b), None, "another host's");
+        key_set("a1", b, "k3").unwrap();
+        key_del("a1", Some(b)).unwrap();
+        assert_eq!((key_get("a1", a), key_get("a1", b).as_deref()), (None, Some("k3")));
+        key_del("a1", None).unwrap();
+        assert_eq!(key_get("a1", b), None);
+        assert_eq!(key_get("a2", a).as_deref(), Some("k2"));
+        // One kept before they said their host.
+        change_keys(|k| drop(k.insert("old".into(), "k".into()))).unwrap();
+        assert_eq!(key_get("old", a).as_deref(), Some("k"));
+        key_bind("old", a).unwrap();
+        assert_eq!((key_get("old", a).as_deref(), key_get("old", b)), (Some("k"), None));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(keys_path()).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::metadata(keys_path().parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         }
+        // Not understood: said, and left as it is.
+        std::fs::write(keys_path(), "{ broken").unwrap();
+        assert!(key_set("a3", a, "k").is_err() && key_del("a2", None).is_err() && key_bind("a2", a).is_err());
+        assert_eq!(std::fs::read_to_string(keys_path()).unwrap(), "{ broken");
         let _ = std::fs::remove_dir_all(keys_path().parent().unwrap());
     }
 

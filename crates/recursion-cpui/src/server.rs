@@ -16,6 +16,8 @@ pub struct Entry {
     key: String,
     /// The address it was opened with: its key goes to no other host.
     had: String,
+    /// The key last sent, and to which host.
+    sent: (String, String),
     /// Which answer of the daemon's to the test is waited for.
     rid: String,
     /// The same of a save, and what was sent.
@@ -46,6 +48,7 @@ impl Entry {
 
     fn test(&mut self) -> Act {
         self.rid = rid();
+        self.sent = (self.key.clone(), host(&self.url));
         self.tested = Some(((self.url.clone(), self.key.clone()), None));
         Act::Quiet(json!({ "t": "server_test", "url": self.url.trim(), "key": some(&self.key), "account": self.account.as_ref().filter(|_| !self.moved()), "rid": self.rid }))
     }
@@ -53,6 +56,7 @@ impl Entry {
     fn save(&mut self) -> Act {
         let rid = rid();
         self.saving = Some((rid.clone(), self.now()));
+        self.sent = (self.key.clone(), host(&self.url));
         // None keeps the key it has; "" has none, said outright for a daemon that would keep it.
         let key = some(&self.key).or(self.moved().then_some(""));
         Act::Send(json!({ "t": "server_save", "account": self.account, "name": self.name.trim(), "url": self.url.trim(), "key": key, "rid": rid }))
@@ -65,6 +69,13 @@ impl Entry {
     /// Changed, and on another host: the key it has isn't used there.
     fn moved(&self) -> bool {
         self.account.is_some() && host(&self.url) != host(&self.had)
+    }
+
+    /// A key given to one host is taken out of the form once it says another: typed again for that one.
+    fn leave_key(&mut self) {
+        if !self.key.is_empty() && self.key == self.sent.0 && host(&self.url) != self.sent.1 {
+            self.key.clear();
+        }
     }
 
     /// A save was refused, or the line dropped: what is waited for doesn't come.
@@ -80,9 +91,11 @@ fn rid() -> String {
     format!("server-{}-{}", crate::look::now(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
-/// An address up to its path.
+/// An address up to its path, without the port that goes without saying.
 fn host(url: &str) -> String {
-    url.trim().splitn(4, '/').take(3).collect::<Vec<_>>().join("/").to_lowercase()
+    let h = url.trim().splitn(4, '/').take(3).collect::<Vec<_>>().join("/").to_lowercase();
+    let port = if h.starts_with("https:") { ":443" } else { ":80" };
+    h.strip_suffix(port).map(str::to_string).unwrap_or(h)
 }
 
 fn some(s: &str) -> Option<&str> {
@@ -104,6 +117,8 @@ impl Window {
             // Its models are asked for anew.
             self.model.served.remove(m["account"].as_str().unwrap_or_default());
         }
+        // Sent while the line is down it would never be answered.
+        let here = self.away.is_none();
         let Some(e) = &mut self.server else { return };
         if news.iter().any(|m| e.hear(m)) {
             ui.close_dialog("server");
@@ -126,7 +141,8 @@ impl Window {
                 });
                 ui.column().w_fill().gap(6).children(|ui| {
                     ui.text(tr!("API key（不需要就留空）")).text_size(12.5).font_semibold();
-                    let hint = if e.account.is_none() { "" } else if e.moved() { tr!("換了主機，原本的 key 不會沿用") } else { tr!("留空就沿用原本的") };
+                    e.leave_key();
+                let hint = if e.account.is_none() { "" } else if e.moved() { tr!("換了主機，原本的 key 不會沿用") } else { tr!("留空就沿用原本的") };
                     enter |= ui.text_input(&mut e.key).aria_label("API key").password().placeholder(hint).w_fill().submitted();
                 });
                 // Only of what is written now.
@@ -140,7 +156,7 @@ impl Window {
                 if !text.is_empty() {
                     ui.text(text).text_size(12.5).line_height(19).text_color(ink).selectable().w_fill();
                 }
-                let (there, busy) = (!e.url.trim().is_empty(), matches!(said, Some(None)));
+                let (there, busy) = (here && !e.url.trim().is_empty(), matches!(said, Some(None)));
                 let ready = there && !e.name.trim().is_empty() && e.saving.is_none();
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
@@ -209,6 +225,19 @@ mod tests {
     fn a_key_stays_with_its_host() {
         let of = |url: &str| Entry { account: Some("a".into()), had: "http://a:1/v1".into(), url: url.into(), ..Entry::default() }.moved();
         assert!(!of("http://A:1/v2/") && !of(" http://a:1"));
+        assert_eq!(host("https://a:443/v1"), host("https://A"));
+        // One tried on a host isn't tried on the next; one only typed stays while the address is put right.
+        let mut e = Entry { url: "http://a/v1".into(), key: "k".into(), ..Entry::default() };
+        e.url = "http://b/v1".into();
+        e.leave_key();
+        assert_eq!(e.key, "k");
+        let _ = e.test();
+        e.url = "http://b/v2".into();
+        e.leave_key();
+        assert_eq!(e.key, "k");
+        e.url = "http://c/v1".into();
+        e.leave_key();
+        assert_eq!(e.key, "");
         assert!(of("http://a:2/v1") && of("https://a:1/v1") && of("http://b:1/v1"));
     }
 }

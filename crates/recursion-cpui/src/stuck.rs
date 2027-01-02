@@ -270,6 +270,13 @@ mod tests {
         h.settle();
         let asked = last(&h);
         assert_eq!((asked["t"].as_str(), asked["url"].as_str()), (Some("server_test"), Some("http://localhost:11434/v1")));
+        h.app.away = Some("x".into());
+        h.settle();
+        let n = h.app.sent.borrow().len();
+        h.click(Role::Button, "儲存");
+        h.settle();
+        assert_eq!(h.app.sent.borrow().len(), n, "not while the line is down");
+        h.app.away = None;
         h.app.model.apply(json!({ "t": "server_test", "rid": asked["rid"], "ok": true, "models": [{ "id": "a" }] }));
         h.settle();
         #[cfg(target_os = "linux")]

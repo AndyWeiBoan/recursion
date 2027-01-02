@@ -1948,7 +1948,7 @@ impl App {
             ServerModels { account } => {
                 let (url, key) = self.hub.accounts.server(&account).ok_or_else(|| tr!("err.noAccount"))?;
                 let r = servers::models(&url, key.as_deref()).await;
-                if self.hub.accounts.server_seen(&account, &r) {
+                if self.hub.accounts.server_seen(&account, &url, &r) {
                     self.hub.emit_accounts();
                 }
                 reply = Some(match r {

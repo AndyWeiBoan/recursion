@@ -170,11 +170,7 @@ impl Accounts {
     }
 
     fn save(&self) {
-        let json = serde_json::to_vec_pretty(&*self.list.lock().unwrap()).unwrap();
-        let tmp = file().with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, file());
-        }
+        let _ = write(&self.list.lock().unwrap());
     }
 
     pub fn list(&self) -> Vec<Account> {
@@ -287,8 +283,13 @@ impl Accounts {
     /// A local model server, new (no `id`) or changed; its key is kept apart (servers.rs). `key`:
     /// none keeps the one it has, unless the server is another host now: that one never gets it.
     pub fn save_server(&self, id: Option<&str>, name: &str, url: &str, key: Option<&str>) -> Result<Account, String> {
-        let a = keep_server(&mut self.list.lock().unwrap(), id, name, url, key)?;
-        self.save();
+        let mut list = self.list.lock().unwrap();
+        let mut new = list.clone();
+        let a = keep_server(&mut new, id, name, url, key)?;
+        write(&new).map_err(|e| tr!("acct.err.save", error = e))?;
+        *list = new;
+        // Those of the hosts before: no use, and never sent anywhere else.
+        let _ = crate::servers::key_del(&a.id, a.url.as_deref());
         Ok(a)
     }
 
@@ -297,7 +298,8 @@ impl Accounts {
     pub fn server(&self, id: &str) -> Option<(String, Option<String>)> {
         let list = self.list.lock().unwrap();
         let url = list.iter().find(|a| a.id == id && a.kind == AgentKind::Acp)?.url.clone()?;
-        Some((url, crate::servers::key_get(id)))
+        let key = crate::servers::key_get(id, &url);
+        Some((url, key))
     }
 
     /// The key an address is tested with: the one typed, else the account's if it is its own host.
@@ -309,9 +311,10 @@ impl Accounts {
     }
 
     /// What asking a server for its models gave. Returns whether anything changed.
-    pub fn server_seen(&self, id: &str, r: &Result<Vec<crate::servers::ServerModel>, String>) -> bool {
+    /// One it had before (`url`) says nothing of it now.
+    pub fn server_seen(&self, id: &str, url: &str, r: &Result<Vec<crate::servers::ServerModel>, String>) -> bool {
         let mut list = self.list.lock().unwrap();
-        let Some(a) = list.iter_mut().find(|a| a.id == id) else { return false };
+        let Some(a) = list.iter_mut().find(|a| a.id == id && a.url.as_deref() == Some(url)) else { return false };
         let (ok, n, err) = match r {
             Ok(m) => (true, Some(m.len()), None),
             Err(e) => (false, None, Some(e.clone())),
@@ -355,7 +358,7 @@ impl Accounts {
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let a = self.get(id).ok_or_else(|| tr!("err.noAccount"))?;
         if a.kind == AgentKind::Acp {
-            let _ = crate::servers::key_del(id);
+            let _ = crate::servers::key_del(id, None);
         }
         self.list.lock().unwrap().retain(|a| a.id != id);
         self.save();
@@ -437,7 +440,7 @@ impl Accounts {
         let Some(a) = self.get(id) else { return false };
         if let Some((url, key)) = self.server(id) {
             let r = crate::servers::models(&url, key.as_deref()).await;
-            return self.server_seen(id, &r);
+            return self.server_seen(id, &url, &r);
         }
         // The CLI says yes to any token; whether it works is seen when it is used.
         if a.token.is_some() {
@@ -759,6 +762,13 @@ fn follows_email(name: &str) -> bool {
     name.is_empty() || name.contains('@')
 }
 
+/// Writes the accounts whole, or leaves the file as it was.
+fn write(list: &[Account]) -> Result<(), String> {
+    let tmp = file().with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, file())).map_err(|e| e.to_string())
+}
+
 /// Keeps a server in the list, its key first: when that can't be kept or taken away, nothing changes.
 fn keep_server(list: &mut Vec<Account>, id: Option<&str>, name: &str, url: &str, key: Option<&str>) -> Result<Account, String> {
     use crate::servers;
@@ -774,11 +784,13 @@ fn keep_server(list: &mut Vec<Account>, id: Option<&str>, name: &str, url: &str,
         None => None,
     };
     let id = at.map_or_else(crate::model::new_id, |i| list[i].id.clone());
-    let moved = at.is_some_and(|i| !list[i].url.as_deref().is_some_and(|old| servers::same_host(old, &url)));
+    if let Some(old) = at.and_then(|i| list[i].url.as_deref()) {
+        servers::key_bind(&id, old)?;
+    }
     match key.map(str::trim) {
-        Some(k) if !k.is_empty() => servers::key_set(&id, k)?,
-        None if !moved => {}
-        _ => servers::key_del(&id)?,
+        Some("") => servers::key_del(&id, None)?,
+        Some(k) => servers::key_set(&id, &url, k)?,
+        None => {}
     }
     let Some(i) = at else {
         let a = Account { id, kind: AgentKind::Acp, name: name.into(), email: None, plan: None, logged_in: false, usage: Default::default(), usage_at: 0, resets: Default::default(), expired: None, url: Some(url), models: None, error: None, token: None };
@@ -801,22 +813,24 @@ mod tests {
 
     #[test]
     fn another_host_never_gets_the_key_of_the_one_before() {
-        use crate::servers::{key_get, KEYS_TEST};
+        use crate::servers::{self, KEYS_TEST};
         let _one = KEYS_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = vec![];
+        let key_get = |id: &str, url: &str| servers::key_get(id, url);
         let id = keep_server(&mut l, None, "A", "http://a:1/v1", Some(" k ")).unwrap().id;
-        assert_eq!(key_get(&id).as_deref(), Some("k"));
+        assert_eq!(key_get(&id, "http://a:1/v1").as_deref(), Some("k"));
         // Another name or path of the same host keeps it, and so does a change that is refused.
         keep_server(&mut l, Some(&id), "B", "http://a:1/v2", None).unwrap();
         assert!(keep_server(&mut l, Some(&id), "", "http://b:1/v1", None).is_err());
-        assert_eq!(key_get(&id).as_deref(), Some("k"));
+        assert_eq!(key_get(&id, "http://a:1/v2").as_deref(), Some("k"));
         // Another port is another server.
         keep_server(&mut l, Some(&id), "B", "http://a:2/v1", None).unwrap();
-        assert_eq!(key_get(&id), None);
+        assert_eq!(key_get(&id, "http://a:2/v1"), None);
+        assert_eq!(key_get(&id, "http://a:1/v1").as_deref(), Some("k"), "there till the change is written, for its own host only");
         keep_server(&mut l, Some(&id), "B", "http://c/v1", Some("new")).unwrap();
-        assert_eq!(key_get(&id).as_deref(), Some("new"));
+        assert_eq!(key_get(&id, "http://c/v1").as_deref(), Some("new"));
         keep_server(&mut l, Some(&id), "B", "http://c/v1", Some("")).unwrap();
-        assert_eq!(key_get(&id), None);
+        assert_eq!(key_get(&id, "http://c/v1"), None);
         assert_eq!(l.len(), 1);
 
         // What a test of an address goes with.

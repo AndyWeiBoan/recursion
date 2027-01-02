@@ -592,10 +592,26 @@ impl Hub {
 
     /// The human gave a waiting task back: it is handed out again.
     pub fn plan_task_resume(&self, panel: &str, list: &str, item: &str) -> Result<(), String> {
+        // Its agent's own request still stands: answered there, the same agent goes on.
+        let asked: Vec<(String, bool)> = self.with_ws(panel, |ws| {
+            ws.messages.iter().filter_map(|m| match &m.body {
+                Body::Permission { state: crate::workspace::PermState::Pending, .. } => Some((m.from.clone(), true)),
+                Body::Knowledge { change } if change.state == "pending" && !change.outcome => Some((m.from.clone(), false)),
+                _ => None,
+            }).collect()
+        });
         self.with_list(panel, list, |l| {
             let t = l.items.iter_mut().find(|t| t.id == item).ok_or("No such task.")?;
             if t.state != TaskState::Waiting {
                 return Err("It isn't waiting.".into());
+            }
+            let perm = match t.log.last().map(|e| e.what.as_str()) {
+                Some("permission") => Some(true),
+                Some("proposal") => Some(false),
+                _ => None,
+            };
+            if asked.iter().any(|(who, p)| t.worker.as_ref() == Some(who) && perm == Some(*p)) {
+                return Err(tr!("auto.err.askedThere"));
             }
             t.state = TaskState::Todo;
             t.worker = None;
@@ -2165,6 +2181,26 @@ mod tests {
         hub.todo_tool(p, "m1", "task_done", &serde_json::json!({ "plan": "#1", "task": "1", "result": "again" })).unwrap();
         hub.plan_gate(p, "p", "a", true, "").unwrap();
         assert_eq!(state(0).0, TaskState::Done);
+    }
+
+    #[test]
+    fn a_task_whose_agent_still_asks_is_not_handed_out_again() {
+        let hub = Hub::new();
+        let p = &crate::model::new_id();
+        let mut t = task("a", 0, TaskState::Waiting);
+        t.worker = Some("m1".into());
+        event(&mut t, "auto", "permission", None);
+        hub.with_ws(p, |ws| ws.todo_lists.push(plan(vec![t])));
+        let ask = |state| Body::Permission { request_id: "r".into(), tool: "Bash".into(), summary: "rm".into(), detail: String::new(), state };
+        hub.push_msg(p, crate::agents::msg("m2", ask(crate::workspace::PermState::Pending), false));
+        let mine = hub.push_msg(p, crate::agents::msg("m1", ask(crate::workspace::PermState::Pending), false));
+        assert!(hub.plan_task_resume(p, "p", "a").is_err());
+        hub.with_ws(p, |ws| {
+            assert_eq!(ws.todo_lists[0].items[0].worker.as_deref(), Some("m1"));
+            ws.messages.iter_mut().find(|m| m.id == mine.id).unwrap().body = ask(crate::workspace::PermState::Denied);
+        });
+        hub.plan_task_resume(p, "p", "a").unwrap();
+        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state), TaskState::Todo);
     }
 
     #[test]
