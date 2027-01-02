@@ -37,7 +37,7 @@ pub const TOOLS_SHOWN: usize = 5;
 
 /// What turns while an agent is at work: one thing of its turn, always.
 #[derive(Clone, Copy, PartialEq)]
-enum Turning {
+pub(crate) enum Turning {
     Tool,
     Thought,
     Name,
@@ -395,6 +395,62 @@ pub fn open_with_system(what: &str) {
     }
 }
 
+/// Of each agent at work, where its turn begins and what sort of row turns; and that row, by the
+/// message it is of.
+pub(crate) fn turns<'a>(chat: &'a Chat, lines: &[Row]) -> (HashMap<&'a str, (usize, Turning)>, HashMap<&'a str, usize>) {
+    // Where the turn of each at work begins, and what turns there: the tool it runs, else what
+    // it thought, else its name. One that has said nothing yet since it went to work has no turn
+    // here: its last one is over.
+    let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).filter_map(|who| {
+        let (mut began, mut listed, mut on) = (0, false, if who.waits() { Turning::Nothing } else { Turning::Name });
+        for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none()) {
+            // At work for another agent: that turns on what it was asked, and nothing of its own here.
+            if m.ask.is_some() {
+                if m.turn {
+                    return None;
+                }
+                continue;
+            }
+            on = match on {
+                Turning::Name | Turning::Thought if m.kind == "tool" && m.under_way() => Turning::Tool,
+                Turning::Name if m.steps.iter().any(|s| !s.text.trim().is_empty()) => Turning::Thought,
+                on => on,
+            };
+            if m.kind == "todo" && m.todos.iter().any(|t| t.state == "doing") {
+                listed = true;
+            }
+            if m.turn {
+                if m.ts < who.busy_at {
+                    return None;
+                }
+                began = reply_of(&chat.messages, i, &chat.waiting);
+                break;
+            }
+        }
+        // The step it is on turns, and nothing else.
+        if listed {
+            on = Turning::Nothing;
+        }
+        Some((who.id.as_str(), (began, on)))
+    }).collect();
+    // What turns is the last of its kind: with others' words between, a turn has several names,
+    // and all of them turning at once don't say which is the one it is on.
+    let mut turner: HashMap<&str, usize> = HashMap::new();
+    for r in lines {
+        let (at, on) = match r {
+            Row::Text { at, head: true } | Row::Name(at) => (*at, Turning::Name),
+            Row::Think { at, .. } => (*at, Turning::Thought),
+            Row::Tools(calls) if calls.iter().any(|c| chat.messages[*c].under_way()) => (calls[0], Turning::Tool),
+            _ => continue,
+        };
+        let from = chat.messages[at].from.as_str();
+        if turning.get(from).is_some_and(|t| at >= t.0 && t.1 == on) {
+            turner.insert(from, at);
+        }
+    }
+    (turning, turner)
+}
+
 impl Window {
     pub fn log(&mut self, ui: &mut Ui<'_>, panel: &str) {
         let l = look(ui);
@@ -431,36 +487,12 @@ impl Window {
                 _ => {}
             }
         }
-        // Where the turn of each at work begins, and what turns there: the tool it runs, else what
-        // it thought, else its name. One that has said nothing yet since it went to work has no turn
-        // here: its last one is over.
-        let turning: HashMap<&str, (usize, Turning)> = chat.members.iter().filter(|m| !m.idle()).filter_map(|who| {
-            let (mut began, mut listed, mut on) = (0, false, if who.waits() { Turning::Nothing } else { Turning::Name });
-            for (i, m) in chat.messages.iter().enumerate().rev().filter(|(_, m)| m.from == who.id && m.run.is_none() && m.ask.is_none()) {
-                on = match on {
-                    Turning::Name | Turning::Thought if m.kind == "tool" && m.under_way() => Turning::Tool,
-                    Turning::Name if m.steps.iter().any(|s| !s.text.trim().is_empty()) => Turning::Thought,
-                    on => on,
-                };
-                if m.kind == "todo" && m.todos.iter().any(|t| t.state == "doing") {
-                    listed = true;
-                }
-                if m.turn {
-                    if m.ts < who.busy_at {
-                        return None;
-                    }
-                    began = reply_of(&chat.messages, i, &chat.waiting);
-                    break;
-                }
-            }
-            // The step it is on turns, and nothing else.
-            if listed {
-                on = Turning::Nothing;
-            }
-            Some((who.id.as_str(), (began, on)))
-        }).collect();
+        let (turning, turner) = turns(chat, lines);
         let at_work = |from: &str| turning.contains_key(from);
-        let turns_on = |at: usize, on: Turning| turning.get(chat.messages[at].from.as_str()).is_some_and(|t| at >= t.0 && t.1 == on);
+        let turns_on = |at: usize, on: Turning| {
+            let from = chat.messages[at].from.as_str();
+            turner.get(from) == Some(&at) && turning[from].1 == on
+        };
         // A press of the other button: what is selected then is what its menu is about.
         if used && ui.input().secondary {
             self.menu_quote = self.selected.take().map(|s| (s.msg, s.text));

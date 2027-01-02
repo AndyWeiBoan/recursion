@@ -113,7 +113,7 @@ fn keys_path() -> std::path::PathBuf {
 
 static KEYS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-type Keys = std::collections::BTreeMap<String, String>;
+pub type Keys = std::collections::BTreeMap<String, String>;
 
 /// None there is none kept; one that can't be read or understood is trouble, not an empty one:
 /// written back as empty it would lose every key.
@@ -181,6 +181,22 @@ pub fn key_bind(account: &str, url: &str) -> Result<(), String> {
         if let Some(key) = k.remove(account) {
             k.entry(slot(account, url)).or_insert(key);
         }
+    })
+}
+
+/// The account's keys as they are, to put back (`keys_back`) when what they were changed for fails.
+pub fn keys_of(account: &str) -> Result<Keys, String> {
+    let _g = KEYS_LOCK.lock().unwrap();
+    let own = format!("{account}@");
+    let all = read_keys().map_err(|e| crate::tr!("server.err.keyFile", error = e))?;
+    Ok(all.into_iter().filter(|(s, _)| s == account || s.starts_with(&own)).collect())
+}
+
+pub fn keys_back(account: &str, was: Keys) -> Result<(), String> {
+    let own = format!("{account}@");
+    change_keys(|k| {
+        k.retain(|s, _| s != account && !s.starts_with(&own));
+        k.extend(was);
     })
 }
 
@@ -258,6 +274,12 @@ mod tests {
             assert_eq!(std::fs::metadata(keys_path()).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::metadata(keys_path().parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         }
+        // Put back as they were, and another account's left alone.
+        let was = keys_of("old").unwrap();
+        key_set("old", a, "new").unwrap();
+        key_set("old", b, "new").unwrap();
+        keys_back("old", was).unwrap();
+        assert_eq!((key_get("old", a).as_deref(), key_get("old", b), key_get("a2", a).as_deref()), (Some("k"), None, Some("k2")));
         // Not understood: said, and left as it is.
         std::fs::write(keys_path(), "{ broken").unwrap();
         assert!(key_set("a3", a, "k").is_err() && key_del("a2", None).is_err() && key_bind("a2", a).is_err());

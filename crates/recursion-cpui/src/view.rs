@@ -3379,6 +3379,33 @@ pub mod tests {
         assert_eq!(rows(&m, false, &Default::default(), &[]), [Row::Name(0), Row::Tools(vec![0, 2]), Row::Name(1), Row::Tools(vec![1, 3])]);
     }
 
+    /// The names, thoughts and tools that turn, by their messages.
+    #[test]
+    fn of_an_agent_at_work_only_the_row_it_is_on_turns() {
+        let text = |id: &str, seq: u64, from: &str| { let mut m = msg(id, seq, from, "text", "x"); m["ts"] = seq.into(); m };
+        let begun = |mut m: Value| { m["turn"] = true.into(); m };
+        let turners = |all: Vec<Value>, busy_at: u64| {
+            let mut h = window(all);
+            let c = h.app.model.chats.get_mut("p").unwrap();
+            (c.members[0].status, c.members[0].busy_at) = ("thinking".into(), busy_at);
+            c.rev += 1;
+            (0..3).for_each(|_| drop(h.frame()));
+            let chat = &h.app.model.chats["p"];
+            crate::chat::turns(chat, &h.app.lines["p"].1).1.values().map(|&at| chat.messages[at].id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(turners(vec![text("1", 1, "a"), text("2", 2, "you"), begun(text("3", 3, "a"))], 3), ["3"]);
+        // Asked by another agent: that turns where it was asked, and none of what it shared itself
+        // (two names, two cards) in this turn or the one before.
+        let asked = |id: &str, seq: u64, first: bool| {
+            let mut m = if first { begun(text(id, seq, "a")) } else { text(id, seq, "a") };
+            m["ask"] = "q".into();
+            m
+        };
+        assert!(turners(vec![asked("1", 1, true), text("2", 2, "a"), asked("3", 3, true), text("4", 4, "a")], 3).is_empty());
+        // Its name is said twice in a turn of its own: the last one turns.
+        assert_eq!(turners(vec![begun(text("1", 1, "a")), asked("2", 2, false), text("3", 3, "a")], 1), ["3"]);
+    }
+
     #[test]
     fn enter_sends_what_is_written_and_shift_enter_starts_a_line() {
         let mut h = window(vec![msg("1", 1, "a", "text", "hello")]);

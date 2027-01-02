@@ -285,8 +285,13 @@ impl Accounts {
     pub fn save_server(&self, id: Option<&str>, name: &str, url: &str, key: Option<&str>) -> Result<Account, String> {
         let mut list = self.list.lock().unwrap();
         let mut new = list.clone();
+        let was = id.map(crate::servers::keys_of).transpose()?.unwrap_or_default();
         let a = keep_server(&mut new, id, name, url, key)?;
-        write(&new).map_err(|e| tr!("acct.err.save", error = e))?;
+        if let Err(e) = write(&new) {
+            // It stays as it was, with the key it had.
+            let _ = crate::servers::keys_back(&a.id, was);
+            return Err(tr!("acct.err.save", error = e));
+        }
         *list = new;
         // Those of the hosts before: no use, and never sent anywhere else.
         let _ = crate::servers::key_del(&a.id, a.url.as_deref());
