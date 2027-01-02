@@ -1,5 +1,5 @@
-//! The settings: the app's in a window over the rest (ui/src/Settings.tsx), and a chat's in place
-//! of its messages (ui/src/SettingsWindow.tsx). A change is saved as it is made.
+//! The settings: the app's in a window over the rest, and a chat's in place
+//! of its messages. A change is saved as it is made.
 
 use crate::extras::{layered, Kind};
 use crate::icons;
@@ -122,14 +122,14 @@ pub struct State {
     own_font: [bool; 2],
 }
 
-/// The app's own steps of zoom (ui/src/zoom.ts).
+/// The app's own steps of zoom.
 pub const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
 pub fn step(from: f32, up: bool) -> f32 {
     if up { LEVELS.into_iter().find(|&l| l > from) } else { LEVELS.into_iter().rev().find(|&l| l < from) }.unwrap_or(from)
 }
 
-/// A few common ones to pick from, of those installed; any other can be written (ui/src/Settings.tsx).
+/// A few common ones to pick from, of those installed; any other can be written.
 /// Codex's conversation begun again from a summary (the daemon's agents/fresh.rs).
 const FRESH: &str = "codex.fresh.on";
 const SANS: [&str; 6] = ["Inter", "Noto Sans TC", "PingFang TC", "Source Han Sans TC", "Roboto", "Ubuntu"];

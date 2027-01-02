@@ -20,7 +20,7 @@ pub enum Ink {
 }
 
 impl Ink {
-    /// The colours the app has had for them (ui/src/styles.css).
+    /// The colours the app has had for them.
     fn color(self, dark: bool) -> Color {
         let (d, l) = match self {
             Ink::Key => (0xc792ea, 0x8250df),

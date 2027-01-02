@@ -1,5 +1,4 @@
-//! What the window knows: the projects and their chats, and each chat opened, as the daemon says
-//! (the messages of ui/src/client.ts, only those a chat needs).
+//! What the window knows: the projects and their chats, and each chat opened, as the daemon says.
 
 use base64::Engine;
 use serde::Deserialize;
@@ -494,7 +493,7 @@ pub struct Spell {
 }
 
 impl Spell {
-    /// Out of the app's menus (ui/src/retired.ts).
+    /// Out of the app's menus.
     pub fn retired(&self) -> bool {
         self.action == "debate" || self.id == "workflow"
     }
@@ -702,8 +701,8 @@ impl Chat {
         m.status != "waiting_permission" && self.messages.iter().rev().any(|x| x.kind == "inquiry" && x.whom == m.id && x.state == "answering")
     }
 
-    /// What each agent in a turn is on, those doing the same together (BusyLine in
-    /// ui/src/WorkspaceView.tsx): who, the words, and whether it is a step of its own list.
+    /// What each agent in a turn is on, those doing the same together:
+    /// who, the words, and whether it is a step of its own list.
     pub fn doing(&self) -> Vec<(Vec<&Member>, String, bool)> {
         let (mut steps, mut rest): (Vec<(Vec<&Member>, String, bool)>, Vec<(Vec<&Member>, String, bool)>) = Default::default();
         for m in self.members.iter().filter(|m| !m.idle()) {
@@ -872,7 +871,7 @@ pub struct Entry {
     pub kind: Kind,
     /// What a browser is at: an address, or `doc:<id>`, a document.
     pub url: String,
-    /// The chat it is a sub-window of (ui/src/windowGroups.ts).
+    /// The chat it is a sub-window of.
     pub under: Option<String>,
     /// Which of its window's panels stands for it in the tabs and the sidebar: its first chat, else
     /// its first; itself, where the window isn't split.
@@ -940,7 +939,7 @@ impl Entry {
     }
 
 
-    /// The sidebar lists chats alone (#12106; `.no-chat` in ui/src/look-claude.css): a terminal
+    /// The sidebar lists chats alone (#12106): a terminal
     /// or a browser has its tab.
     pub fn listed(&self) -> bool {
         self.under.is_none() && self.kind == Kind::Chat && self.leads()

@@ -1,6 +1,6 @@
 //! What agents may use — Skills, MCP servers, guidance files, rules — over three layers, the
-//! project's, a chat's and an agent's, the nearest one's say (ui/src/PickList.tsx); and the app's
-//! own of them, copied in from the CLIs (ui/src/Mcp.tsx, ui/src/Library.tsx).
+//! project's, a chat's and an agent's, the nearest one's say; and the app's
+//! own of them, copied in from the CLIs.
 
 use crate::icons;
 use crate::look::{dot, flick, look, tool, Look};

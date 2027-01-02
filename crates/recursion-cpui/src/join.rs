@@ -1,5 +1,4 @@
-//! One more agent for a chat, in the rows an agent's own settings have (AddAgentBody in
-//! ui/src/SettingsWindow.tsx).
+//! One more agent for a chat, in the rows an agent's own settings have.
 
 use crate::icons;
 use crate::look::{avatar, Look};

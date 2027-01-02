@@ -147,8 +147,8 @@ pub fn spent<'a>(messages: &'a [Msg], id: &str, waiting: &[Waiting]) -> Vec<&'a 
 
 /// The log's lines, out of a chat's messages; `more`: there are earlier ones, not fetched yet;
 /// `unfolded`: with the earlier answers opened; those `waiting` are by the box, not here yet.
-/// An agent's turn stands together though others speak in between (Transcript in
-/// ui/src/WorkspaceView.tsx): its words, its tool calls on a line, then its cards.
+/// An agent's turn stands together though others speak in between:
+/// its words, its tool calls on a line, then its cards.
 pub fn rows(messages: &[Msg], more: bool, unfolded: &HashSet<String>, waiting: &[Waiting]) -> Vec<Row> {
     const OWN: [&str; 9] = ["text", "tool", "doc", "permission", "error", "changes", "todo", "think", "inquiry"];
     let mut turns: Vec<Vec<usize>> = Vec::new();
@@ -1259,7 +1259,7 @@ pub fn said_by(chat: &Chat, m: &Msg) -> String {
     }
 }
 
-/// What a message's menu offers (MessageMenu in ui/src/WorkspaceView.tsx); `quote`: the words of it
+/// What a message's menu offers; `quote`: the words of it
 /// that were selected.
 fn menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, chat: &Chat, m: &Msg, quote: &str, panel: &str) {
     let (theirs, words) = (m.from != "you", m.kind == "text");
@@ -1712,8 +1712,8 @@ pub fn call(ui: &mut Ui<'_>, c: &Msg, busy: bool, step: bool, unfolded: &mut Has
     }));
 }
 
-/// What an agent thought in its turn, in a line under its name (ThinkLine in
-/// ui/src/WorkspaceView.tsx): while the turn goes on, the newest of it; then how much and for how
+/// What an agent thought in its turn, in a line under its name:
+/// while the turn goes on, the newest of it; then how much and for how
 /// long. A click opens all of it, each stretch with the tool call that came after.
 fn thought(ui: &mut Ui<'_>, m: &Msg, calls: &[&Msg], going: bool, turns: bool, unfolded: &mut HashSet<String>, apart: impl Fn(u64) -> bool) {
     let l = look(ui);

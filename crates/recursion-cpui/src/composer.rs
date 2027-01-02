@@ -42,7 +42,7 @@ impl Mention {
     }
 }
 
-/// An agent's mark in a thin ring that fills as its context does (ui/src/RingFace.tsx).
+/// An agent's mark in a thin ring that fills as its context does.
 pub fn face(ui: &mut Ui<'_>, m: &Member) {
     let (used, fg) = (m.context(), ui.theme().foreground);
     ui.stack().size(34, 34).center().children(|ui| {
@@ -780,7 +780,7 @@ impl Window {
     }
 
     /// One of the chat's agents in their list: how full its context is round its face, what it is at,
-    /// and what is done to it most (MembersPill in ui/src/WorkspaceView.tsx).
+    /// and what is done to it most.
     /// `master`: whether it is the chat's, where there are others.
     fn member(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member, master: Option<bool>, l: Look) {
         let over = ui.local("over", || false);
@@ -844,7 +844,7 @@ impl Window {
         ui.context_menu(&r).children(|ui| self.member_menu(ui, panel, m));
     }
 
-    /// The rest of what is done to an agent (AgentMenuItems in ui/src/SessionTree.tsx).
+    /// The rest of what is done to an agent.
     pub fn member_menu(&mut self, ui: &mut Ui<'_>, panel: &str, m: &Member) {
         if ui.menu_item(tr!("設定…")).clicked() {
             self.acts.push(Act::AgentSettings(panel.into(), Some(m.id.clone())));

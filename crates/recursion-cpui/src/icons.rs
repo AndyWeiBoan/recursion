@@ -1,5 +1,5 @@
-//! The app's icons by the names they have in ui/src/icons.tsx, on a grid of 24. Written by
-//! scripts/cpui-icons.mjs: change them there. Lucide's (ISC licence, lucide.dev), but `FORMAT`.
+//! The app's icons, on a grid of 24. Lucide's (ISC licence, lucide.dev), but `FORMAT`, made into steps by
+//! scripts/icon-steps.mjs.
 #![allow(dead_code)]
 #![cfg_attr(rustfmt, rustfmt::skip)]
 

@@ -3,8 +3,8 @@
 ## Which UI to change
 
 - The app's window is `crates/recursion-cpui`: Rust, drawn with CPUI. Changes to what people see go here.
-- `ui/src` (React) is the page the daemon serves to a browser on another computer
-  (`crates/recursiond/src/webui.rs`). The app's window no longer shows it.
+- A browser on another computer gets the same window as WebAssembly (`scripts/build-web.sh`), from the
+  daemon at `/w/` (`crates/recursiond/src/webui.rs`).
 - `packaging` holds the app's icons, `Info.plist` and where updates are asked for. How the parts fit
   together: `SPEC.md`.
 - The window's words are written in Traditional Chinese in `tr!("…")`, each with its English in
@@ -20,9 +20,6 @@ another page, and what you click there changes their real data.
   (`~/.recursion-dev-cpui`), a test project (`~/.recursion-dev-cpui/projects/demo`). It is built and
   opened again on every save. `--from <chat>` copies a chat with its logins: its agents are real and
   what is sent to them is paid for.
-- See a change of the browser page (`ui/src`) running with `pnpm dev:isolated` only: its own daemon
-  and data (`~/.recursion-dev`), a test project (`~/.recursion-dev/projects/demo`), the UI at
-  http://localhost:1421 (titled `[DEV]`), joined to that daemon and no other.
 - Never open a dev page with `?port=…&token=…` from `~/.recursion/daemon.json`, never start a dev
   window with `RECURSION_HOME` at `~/.recursion`, and never restart, replace or kill the human's
   daemon, unless the human asks for exactly that.
@@ -36,7 +33,7 @@ another page, and what you click there changes their real data.
   `cargo test --manifest-path crates/recursion-cpui/Cargo.toml`. `pnpm test` doesn't run these.
   Pictures to compare with (`tests/snapshots`) aren't in git: record them once from code you haven't
   changed, with `CPUI_UPDATE_SNAPSHOTS=1` before the command.
-- The daemon and the browser page: `pnpm test`.
+- The daemon: `pnpm test`.
 
 ## Releases
 

@@ -421,7 +421,7 @@ To revise it, call doc_write again with id \"{}\".",
         let at = named.as_ref().and_then(|n| list.iter().position(|s| s.name.eq_ignore_ascii_case(n)));
         let out = match name {
             "spell_list" => return Ok({
-                // Not those for what is gone (ui/src/retired.ts): their tools are no longer there.
+                // Not those for what is gone: their tools are no longer there.
                 let live: Vec<String> = list.iter().filter(|s| s.id != "workflow" && s.action.as_deref() != Some("debate")).map(line).collect();
                 if live.is_empty() { "No spells yet.".into() } else { live.join("\n") }
             }),

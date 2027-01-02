@@ -1,4 +1,4 @@
-//! A window divided among several panels (ui/src/Layout.tsx): the one in use is `Window::open`, and
+//! A window divided among several panels: the one in use is `Window::open`, and
 //! what the others' boxes to write in were at waits beside it.
 use crate::look::{look, tool};
 use crate::tabs::{tops, Part};

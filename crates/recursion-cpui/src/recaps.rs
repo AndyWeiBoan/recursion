@@ -1,5 +1,5 @@
 //! Recaps: a chat put away up to a message, its card in Materials, the draft of its summary looked
-//! over on it, and the read-only view of its messages (ui/src/RecapViews.tsx).
+//! over on it, and the read-only view of its messages.
 
 use crate::quote;
 use crate::books::{Books, Chapter, Draft, Making, Mark, Recap, SUMMARY_MAX};

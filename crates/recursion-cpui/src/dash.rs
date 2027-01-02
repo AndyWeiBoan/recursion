@@ -1,4 +1,4 @@
-//! Home's Dashboard (ui/src/Dashboard*.tsx): what the agents used, what they did for each
+//! Home's Dashboard: what the agents used, what they did for each
 //! other, how their tools fared and the mistakes made; and what their worktrees take, for Settings. The numbers are the daemon's.
 
 use crate::icons;

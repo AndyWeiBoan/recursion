@@ -1,5 +1,5 @@
-//! What agents share in the chat: pictures side by side, sounds with their wave, videos to play
-//! (ui/src/ImageWall.tsx, AudioCard.tsx, VideoCard.tsx). Pictures are read here and kept no larger
+//! What agents share in the chat: pictures side by side, sounds with their wave, videos to play.
+//! Pictures are read here and kept no larger
 //! than they are drawn; a video is decoded only while it plays, and what is out of sight let go of.
 
 use crate::icons;
@@ -22,7 +22,7 @@ pub enum Kind {
     Video,
 }
 
-/// A file shown by its name (ui/src/pictures.ts).
+/// A file shown by its name.
 pub fn kind_of(path: &str) -> Option<Kind> {
     let kind = path.rsplit_once('.')?.1.to_lowercase();
     Some(match kind.as_str() {
@@ -795,7 +795,7 @@ impl Media {
     }
 }
 
-/// The loudness drawn as `n` lines (linesOf in ui/src/AudioCard.tsx): each the loudest of its share,
+/// The loudness drawn as `n` lines: each the loudest of its share,
 /// smoothed with those beside it, and lifted so that a quiet stretch still shows.
 fn lines(fine: &[f32], n: usize) -> Vec<f32> {
     if fine.is_empty() {

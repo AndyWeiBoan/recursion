@@ -1,5 +1,5 @@
 //! A terminal: the daemon runs the shell, here its screen is kept (alacritty_terminal) and drawn,
-//! and what is typed goes back as the bytes a terminal sends (ui/src/terminals.ts).
+//! and what is typed goes back as the bytes a terminal sends.
 
 use crate::look::look;
 use crate::themes::{Palette, Screen};
@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use crate::sys::time::{Duration, Instant};
 
-/// The sizes it may be written in (ui/src/appearance.ts).
+/// The sizes it may be written in.
 pub const SIZES: std::ops::RangeInclusive<u8> = 9..=24;
 pub const SIZE: u8 = 13;
 
@@ -29,7 +29,7 @@ fn line(size: f32) -> f32 {
 const FACE: FontKind = FontKind::Custom(0);
 const BLINK: u128 = 530;
 
-/// The terminals' fonts, as in the app (ui/src/appearance.ts): each covers what those before lack.
+/// The terminals' fonts, as in the app: each covers what those before lack.
 pub fn fonts(set: &mut cpui::FontSet, own: &str) {
     let all = ["JetBrains Mono", "SF Mono", "Menlo", "JetBrainsMono Nerd Font Mono", "Symbols Nerd Font Mono", "Hack Nerd Font Mono", "Noto Sans Mono CJK TC", "PingFang TC"];
     let there = [own].into_iter().filter(|f| !f.is_empty()).chain(all).map(|f| FontSpec::Name(f.into())).filter(|f| f.check().is_ok()).collect();
@@ -849,7 +849,7 @@ impl Window {
         self.in_term |= focused;
     }
 
-    /// Where a CLI logs in: a terminal of no project, over everything else (ui/src/Setup.tsx).
+    /// Where a CLI logs in: a terminal of no project, over everything else.
     pub fn setup(&mut self, ui: &mut Ui<'_>) {
         if let Some((panel, title)) = self.model.setup.take() {
             // Logged in before is no sign that it did so here.

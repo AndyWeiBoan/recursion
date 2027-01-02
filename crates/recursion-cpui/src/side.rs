@@ -27,8 +27,7 @@ pub fn close_chat(panel: &str, title: &str) -> Act {
     }
 }
 
-/// Closing a terminal asks only when it would stop something: a bare shell has nothing to lose
-/// (ui/src/closing.ts).
+/// Closing a terminal asks only when it would stop something: a bare shell has nothing to lose.
 pub fn close(model: &crate::model::Model, panel: &str, title: &str) -> Act {
     const SHELLS: [&str; 8] = ["bash", "zsh", "fish", "sh", "dash", "nu", "shell", "login"];
     let kind = model.projects.iter().flat_map(|p| &p.chats).find(|c| c.panel == panel).map_or(Kind::Chat, |c| c.kind);
@@ -114,7 +113,7 @@ fn project_menu(ui: &mut Ui<'_>, acts: &mut Vec<Act>, p: &Project) {
     }
 }
 
-/// Chat mode's list: Home's chats, the latest first, by the day (ChatModeList in ui/src/App.tsx).
+/// Chat mode's list: Home's chats, the latest first, by the day.
 fn home_chats(ui: &mut Ui<'_>, l: Look, acts: &mut Vec<Act>, model: &Model, head: Option<&str>) {
     const DAY: u64 = 86_400_000;
     let here = |ms: u64| (ms as i64 + zone() * 60_000) / DAY as i64;

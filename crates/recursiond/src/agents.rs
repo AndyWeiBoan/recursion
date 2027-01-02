@@ -5579,20 +5579,10 @@ mod subagent_fold {
 mod ask_brief_tests {
     use super::{ask_brief, ASKS};
 
-    /// Every ask the UI can send is kept and has its words: the UI's `Ask` type, read from its source.
     #[test]
-    fn every_ask_the_ui_sends_is_kept_and_said() {
-        let types = include_str!("../../../ui/src/types.ts");
-        let line = types.lines().find(|l| l.starts_with("export type Ask =")).expect("the UI's Ask type");
-        let ui: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-        assert!(ui.len() >= 7, "read the UI's asks: {ui:?}");
-        for a in &ui {
-            assert!(ASKS.contains(a), "the UI sends \"{a}\" but the daemon drops it");
+    fn every_ask_kept_is_said() {
+        for a in ASKS {
             assert!(!ask_brief(a).is_empty(), "\"{a}\" is kept but tells the agents nothing");
-        }
-        // A 👎 on a step says it by itself (agents/steps.rs).
-        for a in ASKS.iter().filter(|a| **a != "recheck") {
-            assert!(ui.contains(a), "\"{a}\" is kept but the UI can't send it");
         }
     }
 

@@ -1,5 +1,5 @@
-// Embeds every `locales/*.json` (shared with the UI) so a new language is one new file, and the built
-// UI (`dist/`, when there is one) so another computer's browser can open this daemon's Recursion.
+// Embeds every `locales/*.json` so a new language is one new file, and the window built
+// for a browser (`target/web/`, when there is one: scripts/build-web.sh) so another computer's can open this daemon's Recursion.
 use std::{env, fs, path::{Path, PathBuf}};
 
 fn main() {
@@ -15,12 +15,12 @@ fn main() {
     }
     out += "];\n";
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("locales.rs"), out).unwrap();
-    ui("dist", "UI_FILES", "ui.rs", false);
-    ui("target/web", "WINDOW_FILES", "window.rs", true);
+    window();
 }
 
-fn ui(folder: &str, name: &str, file: &str, gzip: bool) {
-    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(folder);
+fn window() {
+    use flate2::{write::GzEncoder, Compression};
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/web");
     println!("cargo:rerun-if-changed={}", dist.display());
     println!("cargo:rerun-if-changed={}", dist.join("index.html").display());
     let mut files = Vec::new();
@@ -29,23 +29,17 @@ fn ui(folder: &str, name: &str, file: &str, gzip: bool) {
     }
     files.sort();
     let dest = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let mut out = format!("pub const {name}: &[(&str, &[u8])] = &[\n");
+    let mut out = String::from("pub const WINDOW_FILES: &[(&str, &[u8])] = &[\n");
     for (i, p) in files.iter().enumerate() {
         let rel = p.strip_prefix(&dist).unwrap().to_string_lossy().replace('\\', "/");
-        let asset = if gzip {
-            use flate2::{write::GzEncoder, Compression};
-            let path = dest.join(format!("window-{i}.gz"));
-            let mut encoder = GzEncoder::new(fs::File::create(&path).unwrap(), Compression::best());
-            std::io::copy(&mut fs::File::open(p).unwrap(), &mut encoder).unwrap();
-            encoder.finish().unwrap();
-            path
-        } else {
-            p.canonicalize().unwrap()
-        };
+        let asset = dest.join(format!("window-{i}.gz"));
+        let mut encoder = GzEncoder::new(fs::File::create(&asset).unwrap(), Compression::best());
+        std::io::copy(&mut fs::File::open(p).unwrap(), &mut encoder).unwrap();
+        encoder.finish().unwrap();
         out += &format!("    ({rel:?}, include_bytes!({asset:?})),\n");
     }
     out += "];\n";
-    fs::write(dest.join(file), out).unwrap();
+    fs::write(dest.join("window.rs"), out).unwrap();
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -1781,7 +1781,7 @@ pub fn shortcut(name: &str) -> Shortcut {
     Shortcut::parse(name).expect("a key")
 }
 
-/// The menu of the ＋ beside the tabs (ui/src/KindPicker.tsx): what to open, by a click or by its
+/// The menu of the ＋ beside the tabs: what to open, by a click or by its
 /// letter; from a chat, as a window or as one of its sub-windows.
 pub fn kinds(ui: &mut Ui<'_>, plus: &Response, acts: &mut Vec<Act>, prefs: &mut Prefs, session: &str, chat: Option<String>) {
     let (l, th) = (look(ui), ui.theme());
@@ -1916,7 +1916,7 @@ impl App for Window {
         if ui.shortcut_pressed(Shortcut::command('b').shift()) {
             self.prefs.side_open = !self.prefs.side_open;
         }
-        // Softer at its start than the app's (ui/src/styles.css, .side-slot), which is most of the way
+        // Softer at its start than the app's, which is most of the way
         // there within three frames; the chat goes along.
         self.hears(ui);
         self.sight = ui.animate_with("side", if self.prefs.side_open { 1.0 } else { 0.0 }, crate::look::slide());

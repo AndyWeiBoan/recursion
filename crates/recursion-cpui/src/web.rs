@@ -115,7 +115,7 @@ pub fn outside(html: &str) {
     sheets::outside(&bridged(html));
 }
 
-/// The bridge first in its <head>, a doctype before it kept (withBridge in ui/src/Layout.tsx).
+/// The bridge first in its <head>, a doctype before it kept.
 #[cfg(target_arch = "wasm32")]
 fn bridged(html: &str) -> String {
     let low = html.to_ascii_lowercase();
@@ -435,7 +435,7 @@ impl Web {
 }
 
 /// What is typed as an address: a scheme of a page's stays, http for this computer, https for
-/// hosts, else it is searched for (normalizeUrl in ui/src/browsers.ts).
+/// hosts, else it is searched for.
 pub fn address(input: &str) -> String {
     let s = input.trim();
     let low = s.to_lowercase();
@@ -1779,14 +1779,6 @@ mod tests {
         ] {
             assert_eq!(address(typed), to);
         }
-    }
-
-    /// A document's bridge is the app's own (DOC_BRIDGE), kept here as it is there.
-    #[test]
-    fn the_bridge_is_the_apps() {
-        let Ok(app) = crate::sys::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/Layout.tsx")) else { return };
-        let theirs = app.split_once("const DOC_BRIDGE = `").unwrap().1.split_once("`;").unwrap().0;
-        assert_eq!(include_str!("../../recursion-web/src/bridge.html").trim_end(), theirs.replace("\\\\", "\\"));
     }
 
     use cpui_test::{Harness, Role, Setup};

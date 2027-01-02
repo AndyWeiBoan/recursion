@@ -20,12 +20,11 @@ stopping an agent or a terminal.
 | `recursion-agent` | `crates/recursion-agent` | The built-in agent, for models behind an OpenAI-compatible address (Ollama, LM Studio, vLLM and others), spoken to over the Agent Client Protocol. |
 | `recursion-stt` | `tools/recursion-stt` | Dictation, on this computer. Its model is loaded only while someone dictates. |
 
-Two more folders:
+`scripts/build-web.sh` also builds the window as WebAssembly into the daemon, which serves it to a browser on
+another computer at `/w/` when `~/.recursion/listen.json` lets it be reached (`crates/recursiond/src/webui.rs`).
 
-- `ui/src` (React) is built into the daemon, which serves it to a browser on another computer when
-  `~/.recursion/listen.json` lets it be reached (`crates/recursiond/src/webui.rs`).
-- `packaging` holds the app's icons, `Info.plist`, entitlements, and where updates are asked for with the key they are
-  signed by.
+`packaging` holds the app's icons, `Info.plist`, entitlements, and where updates are asked for with the key they are
+signed by.
 
 ## How they talk
 
