@@ -1111,6 +1111,17 @@ impl Say<'_> {
                     }
                 });
             }
+            // Documents drawn on: each as it was then, once.
+            let mut told = std::collections::HashSet::new();
+            for r in &m.refs {
+                let (Some(id), Some(n)) = (r["id"].as_str(), r["rev"].as_u64()) else { continue };
+                if told.insert((id, n)) {
+                    let b = ui.button(tr!("第 {n} 版")).icon(icons::DOC).ghost().small().tooltip(tr!("打開你標示時的樣子：{}", r["title"].as_str().unwrap_or_default()));
+                    if b.clicked() {
+                        self.acts.push(Act::Doc { panel: self.panel.into(), id: format!("{id}@{n}") });
+                    }
+                }
+            }
         });
     }
 

@@ -29,6 +29,7 @@ mod map;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
 mod markdown;
+mod markup;
 mod openui;
 #[cfg(target_arch = "wasm32")]
 mod page;

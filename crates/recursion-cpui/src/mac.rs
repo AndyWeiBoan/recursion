@@ -1199,6 +1199,12 @@ fn act(m: &Value) {
         "show" => p.shown.set(m["on"] == true),
         "focus" => p.focus(m["on"] == true),
         "nap" => nap(p, m["pressed"] == true),
+        // To be drawn on: the window has no picture of it while it is a view.
+        "shot" => p.clone().picture(None, move |shot| {
+            if let Some((w, h, px)) = shot {
+                say_with(json!({ "t": "frame", "id": id, "w": w, "h": h, "x": 0, "y": 0, "dw": w, "dh": h, "len": px.len(), "shot": true }), px);
+            }
+        }),
         "agent" => step(p, m),
         "answer" => {
             if let Some(a) = p.asks.take() {

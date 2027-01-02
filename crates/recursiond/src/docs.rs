@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_HTML: usize = 2 * 1024 * 1024;
+/// A diagram's drawing is longer than what it was drawn from.
+const MAX_KEPT: usize = 8 * 1024 * 1024;
 
 fn dir(session: &str) -> PathBuf {
     crate::home().join("docs").join(session)
@@ -33,11 +35,35 @@ fn spec_file(session: &str, doc: &str) -> PathBuf {
 
 pub fn read(session: &str, doc: &str) -> Option<String> {
     // Ids are ours (alphanumeric), but they also arrive from clients and agents.
-    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
-    if !ok(session) || !ok(doc) {
+    let (id, rev) = edition(doc);
+    if !ours(session) || !ours(id) || (rev.is_none() && id != doc) {
         return None;
     }
     std::fs::read_to_string(file(session, doc)).ok()
+}
+
+fn ours(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// A document's id, and the edition asked for: `abc@2` is `abc` as it was when the human drew on it.
+fn edition(doc: &str) -> (&str, Option<u64>) {
+    match doc.split_once('@') {
+        Some((id, n)) => (id, n.parse().ok().filter(|r: &u64| r.to_string() == n)),
+        None => (doc, None),
+    }
+}
+
+/// Keeps the edition the human drew on, as they saw it: the next one is written over it.
+pub fn keep(session: &str, doc: &str, rev: u64, html: &str) -> Result<(), String> {
+    if !ours(session) || !ours(doc) || html.len() > MAX_KEPT {
+        return Err(crate::i18n::t("image.err.big"));
+    }
+    let to = file(session, &format!("{doc}@{rev}"));
+    if to.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir(session)).and_then(|_| std::fs::write(to, html)).map_err(|e| e.to_string())
 }
 
 pub fn delete_session(session: &str) {
@@ -319,7 +345,7 @@ impl App {
                         Err(_) => text(format!("Diagram `{id}` has no saved JSON."), true),
                     };
                 }
-                match docs.iter().any(|d| d.id == id).then(|| read(&session, id)).flatten() {
+                match docs.iter().any(|d| d.id == edition(id).0).then(|| read(&session, id)).flatten() {
                     Some(html) => text(html, false),
                     None => text(format!("No document with id `{id}`. Use doc_list to see what exists."), true),
                 }
@@ -657,5 +683,20 @@ impl App {
             self.hub.decisions_opened(panel, member, &seen);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edition_is_asked_for_by_its_number() {
+        assert_eq!(edition("abc@12"), ("abc", Some(12)));
+        assert_eq!(edition("abc"), ("abc", None));
+        for bad in ["abc@", "abc@+1", "abc@1/../x", "@1", "../abc", "a@01"] {
+            assert!(read("s", bad).is_none(), "{bad}");
+        }
+        assert!(keep("s", "a/b", 1, "x").is_err() && keep("..", "a", 1, "x").is_err());
     }
 }

@@ -649,6 +649,13 @@ pub struct OutputRef {
     /// Its title when sent, so the message still reads right once it is gone.
     #[serde(default)]
     pub title: String,
+    /// A document marked up by the human: the edition drawn on. `id` is then the document's own, and
+    /// `item` the picture's path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    /// The document's edition when it was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -1736,6 +1743,10 @@ impl Workspace {
     /// A reference as sent by the UI, checked against this chat and titled from it; None if
     /// the chat has no such thing.
     pub fn resolve_ref(&self, r: &OutputRef) -> Option<OutputRef> {
+        // Checked against the project's documents before it gets here (`App::marked`).
+        if r.rev.is_some() {
+            return Some(r.clone());
+        }
         let title = match r.kind {
             RefKind::Doc | RefKind::Diagram | RefKind::Page | RefKind::File => self.artifacts.iter().find(|a| a.id == r.id && !a.removed).map(|a| a.title.clone())?,
             RefKind::Poll => self.polls.iter().find(|p| p.id == r.id && !p.removed).map(|p| p.question.clone())?,
@@ -1772,6 +1783,13 @@ impl Workspace {
     /// How a reference reads for the agents: what it is and how to look at it.
     pub fn ref_line(&self, r: &OutputRef) -> String {
         const EXCERPT: usize = 600;
+        if let (Some(rev), Some(pic)) = (r.rev, &r.item) {
+            let since = match r.now.filter(|n| *n != rev) {
+                Some(n) => format!(" It has changed since: it is at edition {n} now, and the one drawn on is read with doc_read, id \"{}@{rev}\".", r.id),
+                None => String::new(),
+            };
+            return format!("(the picture `{pic}` is the document \"{}\" (id `{}`), edition {rev}, as the human drew on it: look at their strokes, arrows and words there for what is meant where. The document itself: doc_read, id \"{}\".{since})", r.title, r.id, r.id);
+        }
         let gone = || format!("(reference: {} \"{}\" — the human has since removed it; it is no longer available)", r.kind.word(), r.title);
         match r.kind {
             RefKind::Doc | RefKind::Diagram | RefKind::Page | RefKind::File => match self.artifacts.iter().find(|a| a.id == r.id && !a.removed) {
@@ -2612,7 +2630,7 @@ mod ref_tests {
     }
 
     fn r(kind: RefKind, id: &str, item: Option<&str>) -> OutputRef {
-        OutputRef { kind, id: id.into(), item: item.map(Into::into), title: String::new() }
+        OutputRef { kind, id: id.into(), item: item.map(Into::into), title: String::new(), rev: None, now: None }
     }
 
     #[test]
@@ -2622,6 +2640,16 @@ mod ref_tests {
         assert_eq!(w.resolve_ref(&r(RefKind::Todo, "l1", Some("i1"))).unwrap().title, "寫測試");
         assert!(w.resolve_ref(&r(RefKind::Doc, "elsewhere", None)).is_none());
         assert!(w.resolve_ref(&r(RefKind::Doc, "a2", None)).is_none(), "taken off the list");
+    }
+
+    #[test]
+    fn of_a_document_drawn_on_agents_are_told_which_edition() {
+        let w = ws();
+        let m = OutputRef { title: "方案".into(), rev: Some(1), now: Some(1), ..r(RefKind::Doc, "d9", Some("/x/a.png")) };
+        let line = w.ref_line(&w.resolve_ref(&m).unwrap());
+        assert!(line.contains("`/x/a.png`") && line.contains("edition 1") && !line.contains("d9@1"), "{line}");
+        let line = w.ref_line(&OutputRef { now: Some(3), ..m });
+        assert!(line.contains("edition 3 now") && line.contains("\"d9@1\""), "{line}");
     }
 
     #[test]
