@@ -96,6 +96,60 @@ pub fn real(p: &Path) -> PathBuf {
     dir.zip(p.file_name()).map_or(p.to_path_buf(), |(d, n)| d.join(n))
 }
 
+/// Names a card's files as they are in the project, whichever copy of it (a git worktree) they were
+/// changed in. Each folder is looked up on disk once.
+pub struct Place {
+    cwd: PathBuf,
+    seen: std::collections::HashMap<PathBuf, Option<(PathBuf, PathBuf)>>,
+}
+
+impl Place {
+    pub fn of(cwd: &str) -> Place {
+        Place { cwd: cwd.into(), seen: Default::default() }
+    }
+
+    /// The top of the git checkout `dir` is in, and the repository that all its worktrees share.
+    fn checkout(&mut self, dir: &Path) -> Option<(PathBuf, PathBuf)> {
+        if let Some(known) = self.seen.get(dir) {
+            return known.clone();
+        }
+        let git = dir.join(".git");
+        let found = if git.is_dir() {
+            git.canonicalize().ok().map(|g| (dir.to_path_buf(), g))
+        } else if git.is_file() {
+            let repo = || {
+                let own = dir.join(std::fs::read_to_string(&git).ok()?.trim().strip_prefix("gitdir:")?.trim());
+                // A submodule has no `commondir`: it is a repository of its own.
+                let shared = std::fs::read_to_string(own.join("commondir")).map_or(own.clone(), |c| own.join(c.trim()));
+                shared.canonicalize().ok()
+            };
+            repo().map(|g| (dir.to_path_buf(), g))
+        } else {
+            dir.parent().and_then(|up| self.checkout(up))
+        };
+        self.seen.insert(dir.to_path_buf(), found.clone());
+        found
+    }
+
+    /// The file from the project's folder. None for one that is no part of it: a scratch file,
+    /// another project's, a build's output.
+    pub fn named(&mut self, path: &str) -> Option<String> {
+        let abs = self.cwd.join(path);
+        if abs.components().any(|c| c == std::path::Component::ParentDir) {
+            return None;
+        }
+        let cwd = self.cwd.clone();
+        let (home, its) = (self.checkout(&cwd), self.checkout(abs.parent()?));
+        let rel = match (home, its) {
+            // Another copy of the same repository: as it is in this one.
+            (Some((top, repo)), Some((copy, same))) if repo == same && top != copy => abs.strip_prefix(copy).ok()?.strip_prefix(cwd.strip_prefix(top).ok()?).ok()?.to_path_buf(),
+            _ => abs.strip_prefix(&cwd).ok()?.to_path_buf(),
+        };
+        let built = rel.components().any(|c| ["target", "node_modules", "dist", ".recursion"].iter().any(|n| c.as_os_str() == *n));
+        (!built).then(|| rel.to_string_lossy().to_string())
+    }
+}
+
 /// Lines added and removed between two texts.
 fn count(before: &str, after: &str) -> (u32, u32) {
     // Two big files with little in common could take minutes to compare well.
@@ -155,6 +209,42 @@ pub fn load(chat: &str, id: &str) -> Result<serde_json::Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_named_as_in_the_project_from_whichever_copy() {
+        let t = std::env::temp_dir().join(format!("in-project-{}", std::process::id()));
+        let main = t.join("main");
+        let git = |dir: &Path, args: &[&str]| {
+            std::fs::create_dir_all(dir).unwrap();
+            let out = std::process::Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&main, &["worktree", "add", "-q", "worktrees/two"]);
+        git(&main, &["worktree", "add", "-q", "../copies/one"]);
+        git(&t.join("other"), &["init", "-q"]);
+        git(&main.join("nested"), &["init", "-q"]);
+        let at = |p: &str| t.join(p).to_str().unwrap().to_string();
+        let mut place = Place::of(main.to_str().unwrap());
+        let mut named = |p: &str| place.named(p);
+        assert_eq!(named("src/gone/a.rs").as_deref(), Some("src/gone/a.rs"), "also one no longer there");
+        assert_eq!(named("worktrees/two/src/a.rs").as_deref(), Some("src/a.rs"));
+        assert_eq!(named(&at("copies/one/src/a.rs")).as_deref(), Some("src/a.rs"));
+        assert_eq!(named("nested/src/a.rs").as_deref(), Some("nested/src/a.rs"), "a repository of its own in it");
+        assert_eq!(named(&at("other/src/a.rs")), None, "another project's");
+        assert_eq!(named(&at("scratch.py")), None, "no part of it");
+        assert_eq!(named("../other/src/a.rs"), None);
+        assert_eq!(named("target/debug/x"), None);
+        // The project is a folder of the repository, or in none.
+        std::fs::create_dir_all(main.join("app")).unwrap();
+        let mut app = Place::of(main.join("app").to_str().unwrap());
+        assert_eq!(app.named("src/a.rs").as_deref(), Some("src/a.rs"));
+        assert_eq!(app.named(&at("copies/one/app/src/a.rs")).as_deref(), Some("src/a.rs"));
+        assert_eq!(app.named(&at("copies/one/b.rs")), None);
+        assert_eq!(Place::of(&at("plain")).named("a.rs").as_deref(), Some("a.rs"));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 
     #[test]
     fn a_changes_card_is_saved_and_read_back() {

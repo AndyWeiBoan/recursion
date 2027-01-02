@@ -9,7 +9,7 @@ use crate::markdown::{self, Block};
 use crate::model::{Chat, Msg};
 use crate::view::{Act, Window};
 use cpui::{Color, Ui};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use crate::sys::time::Duration;
@@ -75,6 +75,27 @@ fn kind_of(m: &Mark, l: Look) -> (&'static str, Color) {
         "proposal" => (tr!("提議"), l.ok),
         _ => (tr!("待辦"), l.accent),
     }
+}
+
+/// What is known of a decision besides its words, in a line: who it came from, why, what it changed, its files.
+fn facts(m: &Mark) -> String {
+    let said = |k: &str| m.rest.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let num = |k: &str| m.rest.get(k).and_then(Value::as_u64);
+    let list = |k: &str, f: &dyn Fn(&Value) -> Option<String>| m.rest.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(f).collect::<Vec<_>>().join("、")).filter(|s| !s.is_empty());
+    let mut out = vec![];
+    if m.kind == "decision" {
+        // Neither known: nothing is said of who brought it up.
+        match (num("proposed_at"), num("agreed_at")) {
+            _ if m.rest.get("own").and_then(Value::as_bool) == Some(true) => out.push(tr!("你提的").to_string()),
+            (Some(p), Some(a)) if p != a => out.push(tr!("agent 在 #{} 提議，你同意", p)),
+            _ => {}
+        }
+    }
+    out.extend(said("why").map(|w| tr!("為什麼：{}", w.trim_end_matches('。'))));
+    out.extend(list("replaces", &|n| n.as_u64().map(|n| format!("#{n}"))).map(|n| tr!("取代 {}", n)));
+    // Their names are enough here; the agents are told the whole path.
+    out.extend(list("files", &|f| f.as_str().map(|f| f.rsplit('/').next().unwrap_or(f).to_string())).map(|f| tr!("檔案：{}", f)));
+    out.join(" · ")
 }
 
 /// A chapter's words without the numbers of messages in them, where those lead nowhere.
@@ -636,7 +657,13 @@ impl Window {
                             ui.key(("mark", j), |ui| {
                                 let (_, r) = ui.row().w_fill().px(6).py(4).ml(-6).gap(8).items_start().rounded(6).hover(|s| s.bg(l.lit(0.9))).children_with_response(|ui| {
                                     mark(ui, l, m);
-                                    ui.text(&m.text).text_size(12.5).line_height(18).w_fill();
+                                    let more = facts(m);
+                                    ui.column().w_fill().gap(1).children(|ui| {
+                                        ui.text(&m.text).text_size(12.5).line_height(18).w_fill();
+                                        if !more.is_empty() {
+                                            ui.text(&more).text_size(11.5).line_height(17).text_color(l.dim).w_fill();
+                                        }
+                                    });
                                     ui.text(format_args!("#{}", m.at)).mono().text_size(11).text_color(l.dim);
                                 });
                                 if r.clicked() {
@@ -754,6 +781,15 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_decision_says_who_why_and_which_files() {
+        let m = |v: Value| facts(&serde_json::from_value(v).unwrap());
+        assert_eq!(m(json!({ "kind": "decision", "text": "x", "at": 9, "proposed_at": 7, "agreed_at": 9, "why": "比較好找。", "replaces": [3, 4], "files": ["a/b.rs", "c.rs"] })), "agent 在 #7 提議，你同意 · 為什麼：比較好找 · 取代 #3、#4 · 檔案：b.rs、c.rs");
+        assert_eq!(m(json!({ "kind": "decision", "text": "x", "at": 9, "agreed_at": 9, "own": true })), "你提的");
+        assert_eq!(m(json!({ "kind": "decision", "text": "x", "at": 9, "agreed_at": 9 })), "", "who brought it up isn't known");
+        assert_eq!(m(json!({ "kind": "todo", "text": "x", "at": 9 })), "");
+    }
 
     #[test]
     fn a_chapters_words_name_their_messages() {

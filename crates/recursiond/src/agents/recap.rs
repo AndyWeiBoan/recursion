@@ -189,6 +189,15 @@ impl Hub {
         // Messages that can't be read say nothing either way: the draft is left as it is.
         if let Ok(msgs) = recaps::messages(&r.project, r.id) {
             recaps::confirm_marks(&mut draft, &|n| msgs.iter().any(|m| m.seq == n && m.from == "you"));
+            // What it points to from before its own stretch is in the chat's earlier recaps.
+            let out: HashSet<u64> = draft.chapters.iter().flat_map(|c| &c.marks).flat_map(|m| m.proposed_at.into_iter().chain(m.replaces.iter().copied())).filter(|n| *n < r.from).collect();
+            let before: Vec<RecapRef> = self.with_ws(panel, |ws| ws.recaps.iter().filter(|x| !x.deleted && out.iter().any(|n| (x.from..=x.to).contains(n))).cloned().collect());
+            let earlier: Vec<crate::workspace::Message> = before.iter().filter_map(|x| recaps::messages(&x.project, x.id).ok()).flat_map(|all| all.iter().filter(|m| out.contains(&m.seq)).cloned().collect::<Vec<_>>()).collect();
+            recaps::hold_facts(&mut draft, &msgs, &earlier);
+            // No folder known: its chat closed while it was written here, from these same files.
+            if let Some(cwd) = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.cwd) {
+                files_known(&mut draft, &files_changed(&msgs, &cwd));
+            }
         }
         recaps::validate(&draft, panel, p.from, p.to)?;
         self.recap_sources_say(panel, &r, &draft)?;
@@ -395,8 +404,10 @@ impl Hub {
         let threads = self.recap_threads(panel, &r.project, r.id, &msgs);
         let shown: Vec<&crate::workspace::Message> = msgs.iter().filter(|x| !x.streaming).collect();
         // Each message as the writer reads it, side threads under the message they are about.
-        let lines: Vec<String> = self.with_ws(panel, |ws| {
-            let names = ws.names();
+        let names = self.with_ws(panel, |ws| ws.names());
+        let mut place = crate::changes::Place::of(cwd);
+        let files: Vec<Vec<String>> = shown.iter().map(|x| files_of(x, &mut place)).collect();
+        let lines: Vec<String> = {
             let thread = |x: &crate::workspace::Message| {
                 threads.iter().filter(|t| t.msg == x.id && !t.messages.is_empty()).map(|t| {
                     let said = t.messages.iter().filter(|m| m.from != "system").map(|m| {
@@ -406,8 +417,8 @@ impl Hub {
                     format!("  [side thread #{} on \"{}\"]\n{}", t.num, t.quote.chars().take(200).collect::<String>(), said.collect::<Vec<_>>().join("\n"))
                 }).collect::<Vec<_>>()
             };
-            shown.iter().map(|x| said(x, &names).into_iter().chain(thread(x)).collect::<Vec<_>>().join("\n")).collect()
-        });
+            shown.iter().zip(&files).map(|(x, f)| said(x, &names).into_iter().chain(files_line(x, f, &names)).chain(thread(x)).collect::<Vec<_>>().join("\n")).collect()
+        };
         let mut known = recaps::known_terms(&r.project);
         known.truncate(KNOWN_MAX);
         let env = self.env().await;
@@ -446,6 +457,7 @@ impl Hub {
                 // Fewer than this many terms is sent back, but never more than the part holds.
                 terms_min: (if whole { 15 } else { 5 }).min(common).min(part.len() / 20),
                 transcript: lines[lo..hi].join("\n"),
+                files: part.iter().zip(&files[lo..hi]).filter(|(_, f)| !f.is_empty()).map(|(x, f)| (x.seq, f.clone())).collect(),
                 cands,
             };
             let (m, env, dir, known, report) = (&m, &env, &dir, &known, &report);
@@ -513,6 +525,8 @@ impl Hub {
     /// decision" is the most common slip; one turn for all of them. It failing leaves the draft as it was.
     #[allow(clippy::too_many_arguments)]
     async fn recap_hold_to_words(&self, panel: &str, r: &RecapRef, m: &crate::workspace::Member, env: &AgentEnv, dir: &str, msgs: &[crate::workspace::Message], mut draft: Draft) -> Draft {
+        // Only this check says so, also when it fails.
+        draft.chapters.iter_mut().flat_map(|c| &mut c.marks).for_each(|m| m.own = false);
         let names = self.with_ws(panel, |ws| ws.names());
         let words = |n: u64| msgs.iter().find(|x| x.seq == n).and_then(|x| said(x, &names));
         let Some(ask) = hold_prompt(&draft, &words) else { return draft };
@@ -564,6 +578,7 @@ impl Hub {
                     // sources that don't name their term (a try costs a minute and a re-read).
                     recaps::settle_chapters(&mut d, job.a, job.b);
                     recaps::settle_marks(&mut d);
+                    files_known(&mut d, &job.files);
                     let d = self.recap_drop_unsaid(panel, r, d);
                     let fits = if whole { recaps::validate(&d, panel, job.a, job.b) } else { recaps::validate_part(&d, panel, job.a, job.b) };
                     match fits.and_then(|_| part_fits(&d, job)) {
@@ -757,7 +772,16 @@ talked about first:\n{terms}",
     /// The `recap_write` MCP tool: an agent hands in (or rewrites) the draft of the summary being written.
     pub fn recap_tool(&self, panel: &str, member: &str, args: &Value) -> Result<String, String> {
         let (from, to, _) = self.recap_pending(panel).ok_or_else(|| tr!("recap.err.none"))?;
-        let draft: Draft = serde_json::from_value(args.clone()).map_err(|e| format!("not a draft: {e}"))?;
+        let mut draft: Draft = serde_json::from_value(args.clone()).map_err(|e| format!("not a draft: {e}"))?;
+        // Whose words a decision is in is found by the check against them, never said by an agent.
+        // Nor are files kept that can't be checked.
+        let folder = self.project_lookup.get().is_some_and(|f| f(panel).is_some());
+        for m in draft.chapters.iter_mut().flat_map(|c| &mut c.marks) {
+            m.own = false;
+            if !folder {
+                m.files.clear();
+            }
+        }
         self.recap_draft(panel, member, draft)?;
         Ok(format!("Draft for #{from}–#{to} handed in; the human looks it over before it is saved."))
     }
@@ -886,6 +910,8 @@ struct Part {
     b: u64,
     terms_min: usize,
     transcript: String,
+    /// The files its turns changed, by the message (the card) that says so.
+    files: Vec<(u64, Vec<String>)>,
     cands: Vec<(String, usize)>,
 }
 
@@ -896,6 +922,11 @@ const PART_LEN: usize = 350;
 const PARTS_MAX: usize = 10;
 /// Suggested chapter length in messages.
 const CHAPTER_LEN: usize = 200;
+/// At most this many files of a turn are told to the writer (the most changed), and kept with a mark.
+const FILES_SHOWN: usize = 25;
+const MARK_FILES: usize = 5;
+/// A file whose name is longer (bytes) isn't told.
+const FILE_NAME_MAX: usize = 200;
 
 /// Where a stretch is cut into parts, as index ranges into its messages: each cut before a message
 /// of the human's near an even share, the one after the longest pause.
@@ -1082,9 +1113,9 @@ fn part_prompt(chat: &str, from: u64, to: u64, job: &Part, whole: bool, known: &
         format!("The human is putting messages #{from}–#{to} of this chat away as a recap, written in parts. Yours is #{a}–#{b}: write its chapters and terms only, from these messages only. The messages are below.")
     };
     let shape = if whole {
-        format!("{{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N, \"proposed_at\": N, \"agreed_at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
+        format!("{{\"title\": \"…\", \"summary\": \"…\", \"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N, \"proposed_at\": N, \"agreed_at\": N, \"why\": \"…\", \"before\": \"…\", \"replaces\": [N], \"files\": [\"…\"]}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
     } else {
-        format!("{{\"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N, \"proposed_at\": N, \"agreed_at\": N}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
+        format!("{{\"chapters\": [{{\"title\": \"…\", \"desc\": \"…\", \"from\": N, \"to\": N, \"marks\": [{{\"kind\": \"decision\", \"text\": \"…\", \"at\": N, \"proposed_at\": N, \"agreed_at\": N, \"why\": \"…\", \"before\": \"…\", \"replaces\": [N], \"files\": [\"…\"]}}]}}], \"glossary\": [{{\"name\": \"…\", \"desc\": \"…\", \"aliases\": [\"…\"], \"sources\": [\"{chat}:N\"]}}]}}")
     };
     let head = if whole { format!("- title: a few words for the whole stretch.\n- summary: at most {} characters: what happened and what came of it.\n", recaps::SUMMARY_MAX) } else { String::new() };
     let terms = if whole { "15–30" } else { "5–10" };
@@ -1110,7 +1141,9 @@ rule, and also \"remove X\", \"X becomes Y\", \"don't do X\". It is the human's:
 gives agreed_at: the human's own message that asks for it or says yes to it; when they asked for it outright, that request's own \
 number; a short \"好\", \"改\", \"go\", \"照第二個做\" counts: it takes up the proposal it answers. at is the same number; when it \
 takes up someone else's proposal, proposed_at: that proposal's message (an agent proposes at #20791, the human answers \"改\" at #20795: \
-proposed_at 20791, agreed_at 20795, at 20795). Write a decision as ONLY what the human asked for or agreed to, in their terms: when they \
+proposed_at 20791, agreed_at 20795, at 20795). proposed_at is only for a yes to what an agent \
+brought up first. What the human asked for in their own words is theirs alone, without proposed_at, also when they say it answering an agent, when an agent then \
+restated or worked it out, or when they said yes again later; one message that says yes to a proposal and adds a wish of its own is two decisions. Write a decision as ONLY what the human asked for or agreed to, in their terms: when they \
 took up only part of a proposal, only that part; when they gave a direction and an agent worked out the specifics, the decision is the \
 direction and the specifics are an \"agent_decision\" (at the agent's message that states them): a lasting design or rule an agent \
 chose, or agents agreed among themselves, without the human's yes. When the human complains (\"太醜\", \"看不懂\") and a lasting change \
@@ -1121,7 +1154,10 @@ asking (\"can we do X?\", \"should X?\", \"所以是 X？\") or only complaining
 to be fixed, or asking for a one-time task (list X, fix the table, redo a mock), even when it was carried out; work that was only done, \
 leaving no rule behind: a fix, a release, merging a branch or PR, closing an issue, a one-time choice between mocks, who is to do a piece \
 of work, what to test with this time, a stopgap the human calls temporary (\"先應急\", \"這次先\"); an agent offering a one-time step \
-(restart dev, release first) that nobody answered. A todo is at the message that asks for it.
+(restart dev, release first) that nobody answered. A todo is at the message that asks for it. \
+Every decision and agent_decision also says, when the messages do (never made up; left out when they don't): why, the reason given for it, \
+one short sentence; before, how it was until then; replaces, the numbers of the messages where the earlier decisions it changes were made; files, those that carry it out, picked from the \"[files changed in …]\" \
+lines after it, as written there, the ones that matter most first and at most five: a turn often does several things, so only the files you can tell are this decision's.
 - glossary: about {terms} names worth finding later: ideas, features, parts of the code, branches, tools and designs talked over, \
 first; issue numbers and versions only when much turned on them; not commit hashes, file paths, or the words on a button or a \
 state shown on screen. A name \
@@ -1154,6 +1190,36 @@ fn said(m: &crate::workspace::Message, names: &std::collections::HashMap<String,
     }
 }
 
+/// The files of the project an agent's turn changed, the most changed first; none when it is no card of changes.
+fn files_of(m: &crate::workspace::Message, place: &mut crate::changes::Place) -> Vec<String> {
+    let Body::Changes { changed, .. } = &m.body else { return vec![] };
+    let mut all: Vec<&crate::changes::Changed> = changed.iter().collect();
+    all.sort_by(|a, b| (b.add + b.del).cmp(&(a.add + a.del)).then(a.path.cmp(&b.path)));
+    let mut had = HashSet::new();
+    all.into_iter().filter_map(|c| place.named(&c.path)).filter(|f| f.len() <= FILE_NAME_MAX && !f.contains(char::is_control) && had.insert(f.clone())).take(FILES_SHOWN).collect()
+}
+
+/// Those of all of a stretch's turns, by the message (the card) that says so.
+fn files_changed(msgs: &[crate::workspace::Message], cwd: &str) -> Vec<(u64, Vec<String>)> {
+    let mut place = crate::changes::Place::of(cwd);
+    msgs.iter().map(|m| (m.seq, files_of(m, &mut place))).filter(|(_, f)| !f.is_empty()).collect()
+}
+
+/// Those files, a line for the writer.
+fn files_line(m: &crate::workspace::Message, files: &[String], names: &std::collections::HashMap<String, String>) -> Option<String> {
+    let who = names.get(&m.from).map_or("agent", |n| n);
+    (!files.is_empty()).then(|| format!("  [files changed in @{who}'s turn above: {}]", files.join(", ")))
+}
+
+/// Only files a turn from the mark on changed stay with it.
+fn files_known(d: &mut Draft, files: &[(u64, Vec<String>)]) {
+    for m in d.chapters.iter_mut().flat_map(|c| &mut c.marks) {
+        let at = m.at;
+        m.files.retain(|f| files.iter().any(|(seq, all)| *seq >= at && all.contains(f)));
+        m.files.truncate(MARK_FILES);
+    }
+}
+
 /// The ask of `recap_hold_to_words`: each decision of the draft, numbered, with the human's
 /// message and the proposal it answered. None: no decisions.
 fn hold_prompt(draft: &Draft, words: &dyn Fn(u64) -> Option<String>) -> Option<String> {
@@ -1172,9 +1238,10 @@ were answering one, the proposal they answered. Keep in a decision ONLY what the
 a whole proposal (\"好\", \"go\", \"照這樣做\"), the proposal's content is theirs; when they asked in their own words, only those. \
 Take out anything else (details, mechanisms, names an agent added). If nothing in it is the human's, keep is false: they only \
 asked a question (\"怎麼分辨？\", \"可以做 X 嗎？\"), only complained (\"太醜\", \"看不懂\", \"不能 X 了\") without saying what they want \
-instead, left it to an agent (\"你看要不要\"), or asked for a one-time fix. Write in the language the human writes in.
+instead, left it to an agent (\"你看要不要\"), or asked for a one-time fix. own is true when the human's message itself says what they want (in whatever few words), \
+and false when it only says yes to what the proposal says. Write in the language the human writes in.
 
-Answer with only a JSON object, nothing around it: {{\"decisions\": [{{\"i\": 0, \"keep\": true, \"text\": \"…\"}}]}}, one for each.
+Answer with only a JSON object, nothing around it: {{\"decisions\": [{{\"i\": 0, \"keep\": true, \"own\": false, \"text\": \"…\"}}]}}, one for each.
 
 {}",
         list.join("\n\n")
@@ -1188,6 +1255,9 @@ fn hold_apply(draft: &mut Draft, text: &str) -> Result<(usize, usize), String> {
     struct Held {
         i: usize,
         keep: bool,
+        /// The human said it themselves: no one else proposed it.
+        #[serde(default)]
+        own: Value,
         #[serde(default)]
         text: String,
     }
@@ -1208,7 +1278,14 @@ fn hold_apply(draft: &mut Draft, text: &str) -> Result<(usize, usize), String> {
                         m.at = p;
                     }
                     dropped += 1;
-                } else if !h.text.trim().is_empty() && h.text.trim() != m.text {
+                    i += 1;
+                    continue;
+                }
+                m.own = h.own == true;
+                if m.own {
+                    m.proposed_at = None;
+                }
+                if !h.text.trim().is_empty() && h.text.trim() != m.text {
                     m.text = h.text.trim().into();
                     trimmed += 1;
                 }
@@ -1232,6 +1309,28 @@ mod tests {
     use crate::recaps::{Chapter, Mark, Term};
     use crate::workspace::{Body, Member};
     use serde_json::Value;
+
+    #[test]
+    fn a_decision_keeps_only_files_told_and_who_brought_it_up() {
+        let mark = |at, proposed_at, files: &[&str]| Mark { kind: "decision".into(), text: "x".into(), at, proposed_at, agreed_at: Some(at), files: files.iter().map(|f| f.to_string()).collect(), ..Default::default() };
+        let mut d = Draft { title: String::new(), summary: String::new(), glossary: vec![], chapters: vec![Chapter { title: "t".into(), desc: String::new(), from: 1, to: 9, marks: vec![mark(2, Some(1), &["src/a.rs", "src/made-up.rs"]), mark(4, Some(3), &[])] }] };
+        let card = |seq: u64, paths: &[&str]| -> crate::workspace::Message {
+            let changed: Vec<Value> = paths.iter().map(|p| json!({ "path": p, "add": 1, "del": 0 })).collect();
+            serde_json::from_value(json!({ "id": format!("m{seq}"), "ts": 1, "from": "a", "seq": seq, "streaming": false, "kind": "changes", "changes": "c", "changed": changed })).unwrap()
+        };
+        // Another project's file of the same name isn't this one's.
+        assert_eq!(files_changed(&[card(3, &["/nowhere/p/src/a.rs", "/nowhere/other/src/b.rs"])], "/nowhere/p"), [(3, vec!["src/a.rs".to_string()])]);
+        files_known(&mut d, &[(1, vec!["src/made-up.rs".into()]), (3, vec!["src/a.rs".into(), "src/b.rs".into()])]);
+        assert_eq!(d.chapters[0].marks[0].files, ["src/a.rs"]);
+        hold_apply(&mut d, r#"{"decisions":[{"i":0,"keep":true,"own":false,"text":"x"},{"i":1,"keep":true,"own":true,"text":"y"}]}"#).unwrap();
+        let m = &d.chapters[0].marks;
+        assert_eq!((m[0].proposed_at, m[1].proposed_at, m[1].text.as_str()), (Some(1), None, "y"), "their own words: no one else's proposal");
+        assert_eq!((m[0].own, m[1].own), (false, true));
+        // No answer, or one of another shape, doesn't make it the human's own; the rest of the answer counts.
+        hold_apply(&mut d, r#"{"decisions":[{"i":0,"keep":true,"own":"yes","text":"z"},{"i":1,"keep":true}]}"#).unwrap();
+        let m = &d.chapters[0].marks;
+        assert_eq!((m[0].own, m[0].text.as_str(), m[1].own), (false, "z", false));
+    }
 
     #[test]
     fn a_decision_is_held_to_the_humans_words() {
@@ -1463,7 +1562,7 @@ mod tests {
         let t = "#10 human: 發 0.1.45\n#11 @a: 好\n  [side thread #1 on \"x\"]\n#20 @a: 0.1.46 發好了";
         assert_eq!(chapter_text(t, 10, 11).contains("0.1.45"), true);
         assert!(!chapter_text(t, 10, 11).contains("0.1.46"));
-        let job = Part { a: 10, b: 20, terms_min: 0, transcript: t.into(), cands: vec![] };
+        let job = Part { a: 10, b: 20, terms_min: 0, transcript: t.into(), files: vec![], cands: vec![] };
         let ch = |from, to, t: &str| Chapter { title: t.into(), desc: format!("d [{from}]"), from, to, marks: vec![] };
         let ok = Draft { title: String::new(), summary: String::new(), chapters: vec![ch(10, 19, "0.1.45 發版"), ch(20, 20, "0.1.46")], glossary: vec![] };
         assert!(part_fits(&ok, &job).is_ok());
@@ -1494,7 +1593,7 @@ mod tests {
         let d = parse_draft("Here it is:\n```json\n{\"title\":\"t\",\"summary\":\"s\",\"chapters\":[{\"title\":\"c\",\"from\":1,\"to\":2}]}\n```").unwrap();
         assert_eq!((d.title.as_str(), d.chapters[0].to), ("t", 2));
         assert!(parse_draft("no json here").is_err());
-        let job = Part { a: 3, b: 9, terms_min: 0, transcript: "#3 human: hi".into(), cands: vec![("recap-ui".into(), 4)] };
+        let job = Part { a: 3, b: 9, terms_min: 0, transcript: "#3 human: hi".into(), files: vec![], cands: vec![("recap-ui".into(), 4)] };
         let p = part_prompt("chat1", 3, 9, &job, true, &["Starlark".into()]);
         assert!(p.contains("#3–#9") && p.contains("chat1:N") && p.contains("Starlark") && p.contains("#3 human: hi") && p.contains("recap-ui (4)"));
     }
