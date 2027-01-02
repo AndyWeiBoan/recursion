@@ -19,7 +19,7 @@ pub fn tools() -> Value {
 its recaps' chapters (what happened, with message ranges) and to-dos, and what agents learned (notes and lessons). Give a few short \
 keywords, any of which may match, in both languages and other ways of saying it (`發版 release macOS`); the glossary's other names \
 count too. It covers what recaps put away: its first lines say from which message on the chat isn't in it yet, to be searched with \
-chat_read. Before you change how something works, search what was decided about it. Read the messages it points to with chat_read \
+chat_read. Before you change how something works, search what was decided about it, also by the names of the files you are about to change. Read the messages it points to with chat_read \
 (another chat's in its recap, with knowledge_read) before you rely on the details.",
         "inputSchema": {
             "type": "object",
@@ -115,7 +115,8 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
         let page = decisions::load(&project);
         let all: Vec<Item> = current_items(&project, &marks, page.as_ref());
         let live: Vec<&Item> = all.iter().filter(|i| !(retired(i) && i.status != Status::Replaced)).collect();
-        let docs: Vec<(String, String, u64)> = live.iter().map(|i| (i.words().to_string(), i.chapter.clone(), i.when)).collect();
+        let facts = super::decide::Facts::of(&project, &all);
+        let docs: Vec<(String, String, u64)> = live.iter().map(|i| (i.words().to_string(), format!("{} {}", i.chapter, facts.files(i)), i.when)).collect();
         let mut shown: Vec<&Item> = Vec::new();
         for n in crate::memory::rank(query, &glossary, &docs) {
             let top = current(live[n], &all);
@@ -134,7 +135,7 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
         for d in &shown {
             let topic = if d.chapter.is_empty() { String::new() } else { format!(" [{}]", d.chapter) };
             let unsure = super::decide::unsure(d, &all, chat, &names);
-            out.push(format!("- {} ({}){topic}{unsure}", d.words(), place(d, chat, &names)));
+            out.push(format!("- {} ({}){topic}{unsure}{}", d.words(), place(d, chat, &names), facts.say(d)));
             for h in history(d, &all) {
                 let why = if h.why.is_empty() { String::new() } else { format!(" — {}", h.why) };
                 out.push(format!("   replaced: {} ({}){why}", h.words(), place(h, chat, &names)));
@@ -165,7 +166,9 @@ fn search(project: &str, chat: &str, member: &str, query: &str) -> String {
                         "agent_decision" => "an agent's decision, not confirmed by the human",
                         _ => "proposal, not agreed",
                     };
-                    other.push((m.text.clone(), format!("{label}\u{1}#{}{chat_name}", m.at), m.at));
+                    let why = if m.why.is_empty() { String::new() } else { format!(" — why: {}", m.why) };
+                    let files = if m.files.is_empty() { String::new() } else { format!(" [files: {}]", m.files.join(", ")) };
+                    other.push((format!("{}{why}{files}", m.text), format!("{label}\u{1}#{}{chat_name}", m.at), m.at));
                 }
             }
         }

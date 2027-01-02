@@ -6473,7 +6473,7 @@ pub mod tests {
     }
 
     fn recap(id: u64, chat: &str, from: u64, to: u64, title: &str) -> Value {
-        let chapters = if title.is_empty() { json!([]) } else { json!([{ "title": "決定改用 CPUI", "desc": "不再用 WebKit，記憶體要壓在 300 MB [3]。", "from": from, "to": from + 5, "marks": [{ "kind": "decision", "text": "只用 CPUI 加 Blitz", "at": 3 }, { "kind": "todo", "text": "補上知識頁", "at": 4 }] }, { "title": "白板接上", "desc": "", "from": from + 6, "to": to, "marks": [] }]) };
+        let chapters = if title.is_empty() { json!([]) } else { json!([{ "title": "決定改用 CPUI", "desc": "不再用 WebKit，記憶體要壓在 300 MB [3]。", "from": from, "to": from + 5, "marks": [{ "kind": "decision", "text": "只用 CPUI 加 Blitz", "at": 3, "proposed_at": 2, "agreed_at": 3, "why": "WebKit 太吃記憶體", "files": ["src/main.rs", "src/view.rs"] }, { "kind": "todo", "text": "補上知識頁", "at": 4 }] }, { "title": "白板接上", "desc": "", "from": from + 6, "to": to, "marks": [] }]) };
         json!({ "id": id, "project": "s", "chat": chat, "chat_label": "dev", "from": from, "to": to, "count": to - from + 1, "start": 1_790_000_000_000u64, "end": 1_790_003_600_000u64, "created": 1_790_003_700_000u64, "by": "claude", "opening": "先弄出一版？", "closing": "好了", "title": title, "summary": if title.is_empty() { "" } else { "把原本的網頁介面換成原生視窗，記憶體少了一半以上。" }, "chapters": chapters, "glossary": if title.is_empty() { json!([]) } else { json!([{ "name": "CPUI", "desc": "原生介面的工具箱", "aliases": [], "sources": ["p:3"] }]) } })
     }
 

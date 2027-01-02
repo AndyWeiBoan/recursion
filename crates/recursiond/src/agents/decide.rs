@@ -1094,7 +1094,8 @@ Rules:
             return Ok("This project's recaps mark no decisions yet.".into());
         }
         let names = chat_labels(&project);
-        let line = |i: &Item| line(i, &all, chat, &project, &names);
+        let facts = Facts::of(&project, &all);
+        let line = |i: &Item| line(i, &all, chat, &project, &names, &facts);
         let chapters: Vec<String> = page.as_ref().map(|p| p.chapters.clone()).unwrap_or_default();
         let chapter_of = |i: &Item| if chapters.contains(&i.chapter) { i.chapter.clone() } else { String::new() };
         // A chapter all of whose decisions a later one may have changed: likely gone as a whole (said by its title).
@@ -1408,7 +1409,8 @@ pub fn decisions_text(project: &str, chat: &str, cited: &dyn Fn(&[Item]) -> Cite
         return String::new();
     }
     let names = chat_labels(project);
-    let line = |i: &Item| line(i, &all, chat, project, &names);
+    let facts = Facts::of(project, &all);
+    let line = |i: &Item| line(i, &all, chat, project, &names, &facts);
     let stale = decisions::need(page.as_ref(), &marks, &reach) != Need::Nothing;
     let state = if page.is_some() && stale { " The latest recaps aren't sorted into chapters yet." } else { "" };
     let others = all.iter().any(|i| i.chat != chat);
@@ -1497,14 +1499,68 @@ pub(super) fn place(i: &Item, here: &str, names: &std::collections::HashMap<Stri
     }
 }
 
+/// What the recaps say of the decisions besides their words: who it came from, why, what it changed.
+/// Each with whether it still counts: not one the Wiki took out (`retired`).
+pub(super) struct Facts(Vec<(String, recaps::Mark, bool)>);
+
+impl Facts {
+    pub(super) fn of(project: &str, all: &[Item]) -> Facts {
+        let out: std::collections::HashSet<(&str, u64, &str)> = all.iter().filter(|i| retired(i) && i.status != Status::Replaced).map(|i| (i.chat.as_str(), i.at, i.text.as_str())).collect();
+        let marks = recaps::index(project).into_iter().flat_map(|r| r.draft.chapters.into_iter().flat_map(|c| c.marks).filter(|m| m.kind == "decision").map(move |m| (r.chat.clone(), m)));
+        Facts(marks.map(|(c, m)| { let counts = !out.contains(&(c.as_str(), m.at, m.text.as_str())); (c, m, counts) }).collect())
+    }
+
+    /// The mark decision `i` was made from: of those at its message, the one in its words.
+    fn mark(&self, i: &Item) -> Option<&recaps::Mark> {
+        let at = || self.0.iter().filter(|(c, m, _)| *c == i.chat && m.at == i.at).map(|(_, m, _)| m);
+        at().find(|m| m.text == i.text).or_else(|| at().next().filter(|_| at().count() == 1))
+    }
+
+    /// The files that carry it out, to find it by.
+    pub(super) fn files(&self, i: &Item) -> String {
+        self.mark(i).map(|m| m.files.join(" ")).unwrap_or_default()
+    }
+
+    /// Said after decision `i`; empty when nothing is known.
+    pub(super) fn say(&self, i: &Item) -> String {
+        let mut out = vec![];
+        if let Some(m) = self.mark(i) {
+            match (m.proposed_at, m.agreed_at) {
+                (Some(p), Some(a)) if p != a => out.push(format!("proposed by an agent at #{p}, the human said yes at #{a}")),
+                (_, Some(a)) if m.own => out.push(format!("the human asked for it at #{a}")),
+                (None, Some(a)) => out.push(format!("the human asked for it or said yes to it at #{a}")),
+                _ => {}
+            }
+            if !m.why.is_empty() {
+                out.push(format!("why: {}", m.why));
+            }
+            if !m.before.is_empty() {
+                out.push(format!("before: {}", m.before));
+            }
+            if !m.replaces.is_empty() {
+                out.push(format!("changes {}", m.replaces.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ")));
+            }
+            if !m.files.is_empty() {
+                out.push(format!("files: {}", m.files.join(", ")));
+            }
+        }
+        // A recap says which message's decision was changed, not which of several made there.
+        let one = self.0.iter().filter(|(c, m, _)| *c == i.chat && m.at == i.at).count() < 2;
+        for (_, m, _) in self.0.iter().filter(|(c, m, counts)| *counts && *c == i.chat && m.at > i.at && m.replaces.contains(&i.at)) {
+            out.push(if one { format!("changed since at #{}: {}", m.at, m.text) } else { format!("one of the decisions made at #{} was changed at #{}, maybe not this one: {}", i.at, m.at, m.text) });
+        }
+        if out.is_empty() { String::new() } else { format!(" [{}]", out.join("; ")) }
+    }
+}
+
 /// A decision as an agent is told it: its words, its message, and a guess that a later one changed it.
-fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>) -> String {
+fn line(i: &Item, all: &[Item], here: &str, project: &str, names: &std::collections::HashMap<String, String>, facts: &Facts) -> String {
     let unsure = unsure(i, all, here, names);
     let maybe = (i.status == Status::Replaced).then(|| i.by.as_ref().and_then(|b| all.iter().find(|x| &x.id == b))).flatten().map(|b| format!(" — may have been changed by {}", place(b, here, names))).unwrap_or_default();
     let read = if i.chat != here && !i.chat.is_empty() && i.recap > 0 { format!("; its recap: knowledge_read \"{}\"", crate::knowledge::recap_id(project, i.recap)) } else { String::new() };
     let partly: Vec<String> = i.partly.iter().filter_map(|p| all.iter().find(|x| x.id == p.by)).map(|b| place(b, here, names)).collect();
     let partly = if partly.is_empty() { String::new() } else { format!(" — partly changed by {} (the rest holds)", partly.join(", ")) };
-    format!("- {} ({}{read}){unsure}{maybe}{partly}", i.words(), place(i, here, names))
+    format!("- {} ({}{read}){unsure}{maybe}{partly}{}", i.words(), place(i, here, names), facts.say(i))
 }
 
 /// Said of a decision that isn't sure: why not. Nothing of one that is.
@@ -1561,9 +1617,22 @@ mod tests {
     #[test]
     fn a_decision_without_the_humans_yes_says_so_in_the_wiki_too() {
         let all = [Item::of(&mark(1)), Item::of(&Mark { unconfirmed: true, ..mark(2) })];
-        let told = |i: &Item| super::line(i, &all, "c", "p", &Default::default());
+        let told = |i: &Item| super::line(i, &all, "c", "p", &Default::default(), &super::Facts(vec![]));
         assert_eq!(told(&all[0]), "- decision 1 (#1)");
         assert!(told(&all[1]).starts_with("- decision 2 (#2) [unconfirmed"));
+    }
+
+    #[test]
+    fn what_is_known_of_a_decision_claims_no_more_than_the_recap_says() {
+        let m = |text: &str, at, replaces: &[u64]| crate::recaps::Mark { kind: "decision".into(), text: text.into(), at, agreed_at: Some(at), replaces: replaces.to_vec(), ..Default::default() };
+        let say = |marks: Vec<(crate::recaps::Mark, bool)>, at: u64, text: &str| super::Facts(marks.into_iter().map(|(m, counts)| ("c".into(), m, counts)).collect()).say(&Item { text: text.into(), at, ..Item::of(&mark(at)) });
+        assert_eq!(say(vec![(m("A", 10, &[]), true)], 10, "A"), " [the human asked for it or said yes to it at #10]");
+        assert_eq!(say(vec![(crate::recaps::Mark { own: true, ..m("A", 10, &[]) }, true)], 10, "A"), " [the human asked for it at #10]");
+        assert!(say(vec![(m("A", 10, &[]), true), (m("A2", 20, &[10]), true)], 10, "A").contains("changed since at #20: A2"));
+        // Two decisions at one message: which of them was changed isn't known.
+        assert!(say(vec![(m("A", 10, &[]), true), (m("B", 10, &[]), true), (m("A2", 20, &[10]), true)], 10, "B").contains("maybe not this one: A2"));
+        // The Wiki took the later one out.
+        assert!(!say(vec![(m("A", 10, &[]), true), (m("A2", 20, &[10]), false)], 10, "A").contains("A2"));
     }
 
     #[test]

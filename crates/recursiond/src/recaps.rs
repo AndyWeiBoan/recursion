@@ -17,6 +17,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// At most this many characters in a summary.
 pub const SUMMARY_MAX: usize = 100;
 
+/// A value as it is, or nothing when it is of another shape (null, a list for a text).
+fn lax<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// The items of a list that are of the right shape.
+fn lax_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    let serde_json::Value::Array(all) = serde_json::Value::deserialize(d)? else { return Ok(vec![]) };
+    Ok(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Mark {
     /// "decision" (the human's), "agent_decision" (a way of doing it an agent chose, never said yes
@@ -33,6 +44,21 @@ pub struct Mark {
     /// one don't have it: see `review`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed_at: Option<u64>,
+    /// The human said it in their own words, as the check against them found (`hold_apply`). Not
+    /// set: they only said yes, or nobody knows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    /// Why, as it was said, and how it was before; the messages of the earlier decisions it changes.
+    /// A model writes these: one of another shape is left out, and the rest of the draft stands.
+    #[serde(default, deserialize_with = "lax", skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(default, deserialize_with = "lax", skip_serializing_if = "String::is_empty")]
+    pub before: String,
+    #[serde(default, deserialize_with = "lax_list", skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<u64>,
+    /// The files that carry it out, from the project's folder.
+    #[serde(default, deserialize_with = "lax_list", skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// How a decision of an older recap was checked against its messages (`memory_review`):
     /// "unconfirmed" (an agent's message, not looked at yet), "agreed", "question", "once",
     /// "unanswered". Empty: written with `agreed_at`, or not looked at.
@@ -318,6 +344,21 @@ pub fn confirm_marks(d: &mut Draft, human: &dyn Fn(u64) -> bool) -> usize {
     n
 }
 
+/// What a draft says of its marks besides their words, held to the messages: a proposal is an
+/// agent's message from before the yes, and what a mark changes was said before it. `earlier`: the
+/// messages put away before the draft's own that it points to.
+pub fn hold_facts(d: &mut Draft, msgs: &[Message], earlier: &[Message]) {
+    let said = |n: u64| earlier.iter().chain(msgs).find(|m| m.seq == n && matches!(m.body, Body::Text { .. } | Body::Doc { .. }));
+    for m in d.chapters.iter_mut().flat_map(|c| &mut c.marks) {
+        let by = m.agreed_at.unwrap_or(m.at);
+        m.proposed_at = m.proposed_at.filter(|p| *p < by && said(*p).is_some_and(|x| x.from != "you" && x.from != "system"));
+        let at = m.at;
+        m.replaces.retain(|n| *n < at && said(*n).is_some());
+        m.replaces.sort_unstable();
+        m.replaces.dedup();
+    }
+}
+
 /// Recaps written before a decision named the human's yes get one now, free: a decision made at
 /// the human's own message has it there; one at an agent's message is "unconfirmed" until it is
 /// looked at (`memory_review`). Nothing else changes, so it can be undone. Returns how many changed.
@@ -573,6 +614,24 @@ pub fn clock(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn what_a_draft_says_of_a_mark_is_held_to_the_messages() {
+        // Of another shape: that field is left out, the draft stands.
+        let m: Mark = serde_json::from_str(r#"{"kind":"decision","text":"x","at":15,"agreed_at":15,"why":null,"before":["a"],"replaces":["3",13,13,3,1,12,19,15],"files":["src/a.rs",1],"proposed_at":13}"#).unwrap();
+        assert_eq!((m.why.as_str(), m.before.as_str(), m.files.len()), ("", "", 1));
+        let msg = |seq: u64, from: &str| -> Message { serde_json::from_value(serde_json::json!({ "id": format!("m{seq}"), "ts": 1, "from": from, "seq": seq, "streaming": false, "kind": "text", "text": "x" })).unwrap() };
+        let msgs = [msg(11, "you"), msg(13, "a"), msg(15, "you"), msg(19, "a")];
+        let before = [msg(3, "a"), msg(4, "you")];
+        let held = |proposed_at| {
+            let mut d = Draft { title: String::new(), summary: String::new(), glossary: vec![], chapters: vec![Chapter { title: "t".into(), desc: String::new(), from: 11, to: 19, marks: vec![Mark { proposed_at: Some(proposed_at), ..m.clone() }] }] };
+            hold_facts(&mut d, &msgs, &before);
+            d.chapters.remove(0).marks.remove(0)
+        };
+        assert_eq!(held(13).replaces, [3, 13], "messages there are, from before it, each once");
+        // An agent's earlier message; not the human's, one that isn't there, or a later one.
+        assert_eq!([13, 3, 4, 11, 12, 1, 19].map(|p| held(p).proposed_at), [Some(13), Some(3), None, None, None, None, None]);
+    }
 
     #[test]
     fn chapters_settle_end_to_end() {

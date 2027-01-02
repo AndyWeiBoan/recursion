@@ -1667,5 +1667,10 @@
   "這個專案還沒有聊天。先設定好，之後開的聊天都會照這裡。": "This project has no chats yet. Set it up first; chats opened later follow this.",
   "專案指示": "Project instructions",
   "每個聊天都能用的": "For every chat",
-  "聊天設定（Ctrl+Shift+,）": "Chat settings (Ctrl+Shift+,)"
+  "聊天設定（Ctrl+Shift+,）": "Chat settings (Ctrl+Shift+,)",
+  "agent 在 #{} 提議，你同意": "proposed by an agent at #{}, you agreed",
+  "你提的": "asked for by you",
+  "為什麼：{}": "why: {}",
+  "取代 {}": "replaces {}",
+  "檔案：{}": "files: {}"
 }
