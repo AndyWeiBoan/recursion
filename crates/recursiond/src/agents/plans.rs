@@ -56,11 +56,6 @@ pub(super) fn open_step(items: &[Task], steps: &[Vec<usize>]) -> usize {
     steps.iter().position(|s| s.iter().any(|&i| !items[i].detach && !through(&items[i]))).unwrap_or(steps.len())
 }
 
-/// Whether a workflow has started (then its order stays as it is).
-fn started(items: &[Task]) -> bool {
-    items.iter().any(|t| t.state != TaskState::Todo || !t.log.is_empty())
-}
-
 /// The failed task the plan is stopped at.
 pub(super) fn stopper(items: &[Task]) -> Option<usize> {
     items.iter().position(|t| t.state == TaskState::Failed && t.ignored.is_none() && !t.archived)
@@ -511,47 +506,6 @@ impl Hub {
         })
     }
 
-    /// These tasks become one step, run alongside, where the first of them was.
-    pub fn todo_group(&self, panel: &str, list: &str, ids: &[String]) -> Result<(), String> {
-        self.with_list(panel, list, |l| {
-            if l.kind == PlanKind::Todo {
-                return Err(TODO_ONLY.into());
-            }
-            let at = l.items.iter().position(|t| ids.contains(&t.id)).ok_or("No such task.")?;
-            let picked: Vec<Task> = l.items.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
-            if picked.len() < 2 {
-                return Err("Pick two tasks or more.".into());
-            }
-            l.next_group += 1;
-            let g = l.next_group;
-            l.items.retain(|t| !ids.contains(&t.id));
-            for (k, mut t) in picked.into_iter().enumerate() {
-                t.group = g;
-                l.items.insert(at + k, t);
-            }
-            Ok(())
-        })
-    }
-
-    /// Each of these tasks leaves its step: a step of its own, right after it.
-    pub fn todo_ungroup(&self, panel: &str, list: &str, ids: &[String]) -> Result<(), String> {
-        self.with_list(panel, list, |l| {
-            for id in ids {
-                let Some(i) = l.items.iter().position(|t| &t.id == id) else { continue };
-                let st = steps(&l.items);
-                let s = st.iter().find(|s| s.contains(&i)).unwrap();
-                if s.len() < 2 {
-                    continue;
-                }
-                let last = *s.last().unwrap();
-                let mut t = l.items.remove(i);
-                t.group = 0;
-                l.items.insert(last, t);
-            }
-            Ok(())
-        })
-    }
-
     /// The human ticks tasks done, or back to do (a todo list's; or ones they're on themselves).
     /// All of them or, if one can't be, none.
     pub fn todo_tick(&self, panel: &str, list: &str, ids: &[String], done: bool) -> Result<(), String> {
@@ -580,132 +534,6 @@ impl Hub {
                     t.done_by = None;
                     event(t, "you", "reopen", None);
                 }
-            }
-            Ok(())
-        })
-    }
-
-    /// A todo list's tasks put away in its 完成區 (done, or not to be done), or taken out again to
-    /// `index` among the rest (a task not done not above the ones started). All or none.
-    pub fn todo_archive(&self, panel: &str, list: &str, ids: &[String], put: bool, index: Option<usize>) -> Result<(), String> {
-        self.with_list(panel, list, |l| {
-            if l.kind != PlanKind::Todo {
-                return Err("Only a todo list has a 完成區.".into());
-            }
-            if ids.iter().any(|id| !l.items.iter().any(|t| &t.id == id)) {
-                return Err("No such task.".into());
-            }
-            if put {
-                if let Some(t) = l.items.iter().find(|t| ids.contains(&t.id) && t.state == TaskState::Doing) {
-                    return Err(format!("Someone is on \"{}\": it can't be put away.", t.text));
-                }
-            }
-            let (mut moved, rest): (Vec<Task>, Vec<Task>) = std::mem::take(&mut l.items).into_iter().partition(|t| ids.contains(&t.id) && t.archived != put);
-            l.items = rest;
-            for t in moved.iter_mut() {
-                t.archived = put;
-                event(t, "you", if put { "archive" } else { "unarchive" }, None);
-            }
-            let active = l.items.iter().filter(|t| !t.archived).count();
-            if put {
-                // At the end of the 完成區.
-                l.items.extend(moved);
-            } else {
-                let first = l.items.iter().position(|t| t.state == TaskState::Todo && !t.archived).unwrap_or(active);
-                let mut at = index.unwrap_or(active).min(active);
-                for t in moved {
-                    if t.state == TaskState::Todo {
-                        at = at.max(first);
-                    }
-                    l.items.insert(at, t);
-                    at += 1;
-                }
-            }
-            Ok(())
-        })
-    }
-
-    /// The human takes a task to do it themselves (agents then leave it), or lets it go.
-    pub fn todo_hold(&self, panel: &str, list: &str, item: &str, on: bool) -> Result<(), String> {
-        self.with_list(panel, list, |l| {
-            let i = find_task(l, item).ok_or("No such task.")?;
-            let t = &mut l.items[i];
-            match (on, t.state, t.worker.as_deref()) {
-                (true, TaskState::Doing, Some(w)) if w != "you" => Err("An agent is on it.".into()),
-                (true, TaskState::Done, _) => Err("It's done.".into()),
-                (true, _, _) => {
-                    t.state = TaskState::Doing;
-                    t.worker = Some("you".into());
-                    event(t, "you", "claim", None);
-                    Ok(())
-                }
-                (false, TaskState::Doing, Some("you")) => {
-                    t.state = TaskState::Todo;
-                    t.worker = None;
-                    event(t, "you", "release", None);
-                    Ok(())
-                }
-                (false, _, _) => Ok(()),
-            }
-        })
-    }
-
-    /// A todo list's task, dragged to `index` (in the list without it): only one not started, and
-    /// not above the ones that have.
-    pub fn todo_move(&self, panel: &str, list: &str, item: &str, index: usize) -> Result<(), String> {
-        self.with_list(panel, list, |l| {
-            if l.kind != PlanKind::Todo {
-                return Err("Use todo_place for a workflow.".into());
-            }
-            let from = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
-            if l.items[from].state != TaskState::Todo {
-                return Err("It has started: it stays where it is.".into());
-            }
-            if l.items[from].archived {
-                return Err("It's put away: take it out first.".into());
-            }
-            let t = l.items.remove(from);
-            let active = l.items.iter().filter(|t| !t.archived).count();
-            let first = l.items.iter().position(|t| t.state == TaskState::Todo && !t.archived).unwrap_or(active);
-            l.items.insert(index.clamp(first.min(active), active), t);
-            Ok(())
-        })
-    }
-
-    /// A workflow's task, dragged before it has started: into step `step`'s group at `into`, or as
-    /// a step of its own before step `step` (past the end: the last). Places are as they were
-    /// before it was taken out.
-    pub fn todo_place(&self, panel: &str, list: &str, item: &str, step: usize, into: Option<usize>) -> Result<(), String> {
-        self.with_list(panel, list, |l| {
-            if l.kind != PlanKind::Workflow {
-                return Err("Use todo_move for a todo list.".into());
-            }
-            if started(&l.items) {
-                return Err("The workflow has started: its order stays as it is.".into());
-            }
-            let from = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
-            let mut st: Vec<Vec<Option<Task>>> = steps(&l.items).iter().map(|s| s.iter().map(|&i| Some(l.items[i].clone())).collect()).collect();
-            let t = st.iter_mut().flatten().find(|x| x.as_ref().is_some_and(|x| x.id == l.items[from].id)).and_then(Option::take).unwrap();
-            match into {
-                Some(k) if step < st.len() && st[step].len() > 1 => {
-                    let at = k.min(st[step].len());
-                    st[step].insert(at, Some(t))
-                }
-                _ => st.insert(step.min(st.len()), vec![Some(t)]),
-            }
-            // The steps again, each group a group of its own.
-            l.items.clear();
-            for s in st.into_iter().map(|s| s.into_iter().flatten().collect::<Vec<_>>()).filter(|s| !s.is_empty()) {
-                let g = if s.len() > 1 {
-                    l.next_group += 1;
-                    l.next_group
-                } else {
-                    0
-                };
-                l.items.extend(s.into_iter().map(|mut t| {
-                    t.group = g;
-                    t
-                }));
             }
             Ok(())
         })
@@ -1513,24 +1341,6 @@ mod tests {
     }
 
     #[test]
-    fn a_workflow_task_moves_into_a_group_or_a_step_of_its_own() {
-        use TaskState::*;
-        let hub = Hub::new();
-        let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "w".into(), items: vec![task("a", 0, false, Todo), task("b", 1, false, Todo), task("c", 1, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Workflow, next_group: 1, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
-        let order = || hub.with_ws(p, |ws| labels(&ws.todo_lists[0].items).iter().zip(&ws.todo_lists[0].items).map(|(l, t)| format!("{l}{}", t.id)).collect::<Vec<_>>().join(" "));
-        hub.todo_place(p, "l", "d", 1, Some(1)).unwrap(); // into the group, between b and c
-        assert_eq!(order(), "1a 2.1b 2.2d 2.3c");
-        hub.todo_place(p, "l", "b", 0, None).unwrap(); // out, a step of its own first
-        assert_eq!(order(), "1b 2a 3.1d 3.2c");
-        hub.todo_place(p, "l", "a", 3, None).unwrap(); // to the end
-        assert_eq!(order(), "1b 2.1d 2.2c 3a");
-        // Once anything has started, the order stays.
-        hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state = Doing);
-        assert!(hub.todo_place(p, "l", "a", 0, None).is_err());
-    }
-
-    #[test]
     fn an_outcome_ends_the_run_or_skips_ahead_and_a_failure_with_a_way_on_takes_it() {
         use crate::workflows::{Branch, Cond, Goto};
         use TaskState::*;
@@ -1587,43 +1397,29 @@ mod tests {
     }
 
     #[test]
-    fn a_todo_task_moves_only_below_the_ones_started() {
-        use TaskState::*;
-        let hub = Hub::new();
-        let p = "p";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
-        let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.id.clone()).collect::<String>());
-        hub.todo_move(p, "l", "d", 0).unwrap();
-        assert_eq!(order(), "abdc");
-        assert!(hub.todo_move(p, "l", "b", 3).is_err());
-        // A todo list takes no groups, nor don't-wait tasks.
-        assert!(hub.todo_group(p, "l", &["c".into(), "d".into()]).is_err());
-        assert!(hub.todo_add(p, "l", "you", vec![vec![NewTask { text: "x".into(), detach: true, ..Default::default() }]]).is_err());
-    }
-
-    #[test]
-    fn put_away_tasks_are_not_waited_for_and_come_back() {
+    fn put_away_tasks_are_not_waited_for() {
         use TaskState::*;
         let hub = Hub::new();
         let p = "p2";
-        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Todo), task("c", 0, false, Doing), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
-        let order = || hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| format!("{}{}", t.id, if t.archived { "*" } else { "" })).collect::<String>());
-        // One of them can't go (someone is on it): none goes.
-        assert!(hub.todo_archive(p, "l", &["b".into(), "c".into()], true, None).is_err());
-        assert_eq!(order(), "abcd");
-        hub.todo_archive(p, "l", &["a".into(), "b".into()], true, None).unwrap();
-        assert_eq!(order(), "cda*b*");
+        let away = |id: &str, s| Task { archived: true, ..task(id, 0, false, s) };
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("c", 0, false, Doing), task("d", 0, false, Todo), away("a", Done), away("b", Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
         hub.with_ws(p, |ws| {
             let it = &ws.todo_lists[0].items;
             assert_eq!(labels(it), ["1", "2", "", ""]);
             assert_eq!(open_step(it, &steps(it)), 0);
         });
-        // Taken out above the one started, a task not done lands below it.
-        hub.todo_archive(p, "l", &["b".into()], false, Some(0)).unwrap();
-        assert_eq!(order(), "cbda*");
-        // New tasks go above the 完成區.
+        // New tasks go above those.
         hub.todo_add(p, "l", "you", vec![vec![NewTask { text: "e".into(), ..Default::default() }]]).unwrap();
-        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.text.clone()).collect::<String>()), "cbdea");
+        assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items.iter().map(|t| t.text.clone()).collect::<String>()), "cdeab");
+    }
+
+    #[test]
+    fn a_todo_list_takes_no_tasks_not_waited_for() {
+        use TaskState::*;
+        let hub = Hub::new();
+        let p = "p";
+        hub.with_ws(p, |ws| ws.todo_lists.push(Plan { id: "l".into(), num: 1, name: "t".into(), items: vec![task("a", 0, false, Done), task("b", 0, false, Doing), task("c", 0, false, Todo), task("d", 0, false, Todo)], next_item: 0, kind: PlanKind::Todo, next_group: 0, v: 1, created: 0, auto: None, from: None, vars: Default::default(), ended: None, lead: None }));
+        assert!(hub.todo_add(p, "l", "you", vec![vec![NewTask { text: "x".into(), detach: true, ..Default::default() }]]).is_err());
     }
 
     #[test]

@@ -734,38 +734,6 @@ impl Hub {
         Ok(())
     }
 
-    /// The human gives a task of a running plan to someone else (a member, a role, or anyone):
-    /// whoever was on it lets go of it, and it is handed out again.
-    pub fn plan_task_assign(&self, panel: &str, list: &str, item: &str, assign: Assign) -> Result<(), String> {
-        let who = match &assign {
-            Assign::Member(m) => format!("@{}", self.alias_of(panel, m).unwrap_or_default()),
-            Assign::Role(r) => self.project_lookup.get().and_then(|f| f(panel)).and_then(|p| crate::roles::list(p.store()).into_iter().find(|x| &x.id == r)).map(|x| x.name).unwrap_or_else(|| r.clone()),
-            Assign::Anyone => tr!("auto.anyone"),
-            Assign::Agent(p) => model_words(p),
-        };
-        let line = self.with_list(panel, list, |l| {
-            let lb = labels(&l.items);
-            let (id, name) = (l.id.clone(), l.name.clone());
-            let i = l.items.iter().position(|t| t.id == item).ok_or("No such task.")?;
-            let t = &mut l.items[i];
-            if through(t) {
-                return Err("It is through: have it done again instead.".into());
-            }
-            t.assign = assign;
-            if matches!(t.state, TaskState::Doing | TaskState::Waiting) {
-                t.state = TaskState::Todo;
-                t.worker = None;
-                t.wait.clear();
-            }
-            event(t, "you", "reassign", None);
-            let task = format!("{}「{}」", lb[i], t.text);
-            Ok((id, task.clone(), tr!("auto.reassigned", plan = name, task = task, who = who)))
-        })?;
-        self.run_line(panel, &line.0, Some(line.1), line.2);
-        self.kick(panel);
-        Ok(())
-    }
-
     /// A member did something (a model call): a sign of life for a task's time limit.
     pub(super) fn touch(&self, panel: &str, member: &str) {
         self.active.lock().unwrap().insert(format!("{panel}/{member}"), now_ms());
@@ -1069,11 +1037,6 @@ pub fn out_path(dir: &str, o: &str) -> String {
         Some(p) => p.to_string(),
         None => format!("{dir}/{o}"),
     }
-}
-
-/// A run's own folder, for the files its steps make.
-pub fn run_dir(cwd: &str, plan: &str) -> std::path::PathBuf {
-    std::path::Path::new(cwd).join(".recursion").join("runs").join(plan)
 }
 
 fn done_count(l: &Plan) -> usize {
@@ -2201,21 +2164,6 @@ mod tests {
         });
         hub.plan_task_resume(p, "p", "a").unwrap();
         assert_eq!(hub.with_ws(p, |ws| ws.todo_lists[0].items[0].state), TaskState::Todo);
-    }
-
-    #[test]
-    fn a_task_given_to_someone_else_is_let_go_and_handed_out_again() {
-        let hub = Hub::new();
-        let p = "assign";
-        let mut t = task("a", 0, TaskState::Doing);
-        t.worker = Some("m1".into());
-        hub.with_ws(p, |ws| ws.todo_lists.push(plan(vec![t, task("d", 0, TaskState::Done)])));
-        hub.plan_task_assign(p, "p", "a", Assign::Member("m2".into())).unwrap();
-        hub.with_ws(p, |ws| {
-            let t = &ws.todo_lists[0].items[0];
-            assert_eq!((t.state, t.worker.clone(), t.assign.clone()), (TaskState::Todo, None, Assign::Member("m2".into())));
-        });
-        assert!(hub.plan_task_assign(p, "p", "d", Assign::Anyone).is_err(), "one done is done again instead");
     }
 
     #[test]

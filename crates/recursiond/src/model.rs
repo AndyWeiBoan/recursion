@@ -497,18 +497,6 @@ impl Node {
         }
     }
 
-    /// The same splits with the panels put in its leaves in `order` (the same panels, in order).
-    fn refill(&mut self, order: &mut std::slice::Iter<'_, String>) {
-        match self {
-            Node::Leaf { panel } => {
-                if let Some(p) = order.next() {
-                    *panel = p.clone();
-                }
-            }
-            Node::Split { children, .. } => children.iter_mut().for_each(|c| c.refill(order)),
-        }
-    }
-
     /// Split the leaf holding `target`, putting `new_panel` after it in direction `dir`.
     /// Returns true if the target was found.
     fn split(&mut self, target: &str, dir: Dir, new_panel: &str) -> bool {
@@ -916,17 +904,6 @@ impl State {
         Ok(())
     }
 
-    pub fn set_group(&mut self, id: &str, group: String) -> Res<()> {
-        self.session_mut(id)?.group = group;
-        Ok(())
-    }
-
-    pub fn select_session(&mut self, id: &str) -> Res<()> {
-        self.session_mut(id)?;
-        self.active_session = Some(id.into());
-        Ok(())
-    }
-
     pub fn create_window(&mut self, session: &str, kind: PanelKind) -> Res<String> {
         if kind.is_home_page() {
             return Err(ModelError::Home);
@@ -940,43 +917,9 @@ impl State {
         Ok(wid)
     }
 
-    /// A task's chat, out of the project agent's chat `chat`: the window already open for it, or a
-    /// new one (a sub-window of that chat, named after the task). Shown; its window's id.
-    pub fn open_task_chat(&mut self, chat: &str, list: &str, task: &str, title: String) -> Res<String> {
-        let session = self.sessions.iter().find(|s| s.windows.iter().any(|w| w.panel_ids().iter().any(|p| p == chat))).map(|s| s.id.clone()).ok_or(ModelError::NotFound("panel"))?;
-        let want = TaskChat { list: list.into(), task: task.into() };
-        let open = self.sessions.iter().find(|s| s.id == session).and_then(|s| {
-            s.windows.iter().find(|w| w.panel_ids().iter().any(|p| self.panels.get(p).is_some_and(|x| x.from.as_deref() == Some(chat) && x.task.as_ref() == Some(&want)))).map(|w| w.id.clone())
-        });
-        if let Some(w) = open {
-            self.select_session(&session)?;
-            self.select_window(&session, &w)?;
-            return Ok(w);
-        }
-        let w = self.create_window(&session, PanelKind::Workspace)?;
-        let p = self.sessions.iter().find(|s| s.id == session).and_then(|s| s.windows.iter().find(|x| x.id == w)).map(|x| x.focus.clone()).ok_or(ModelError::NotFound("window"))?;
-        if let Some(x) = self.panels.get_mut(&p) {
-            x.from = Some(chat.into());
-            x.task = Some(want);
-            x.title = title;
-        }
-        self.follow(&p, chat);
-        self.select_session(&session)?;
-        Ok(w)
-    }
-
     /// Whether this panel is a task's chat (project mode), not a chat of its own.
     pub fn is_task_chat(&self, panel: &str) -> bool {
         self.panels.get(panel).is_some_and(|p| p.task.is_some())
-    }
-
-    pub fn select_window(&mut self, session: &str, window: &str) -> Res<()> {
-        let s = self.session_mut(session)?;
-        if !s.windows.iter().any(|w| w.id == window) {
-            return Err(ModelError::NotFound("window"));
-        }
-        s.active_window = Some(window.into());
-        Ok(())
     }
 
     pub fn rename_window(&mut self, session: &str, window: &str, name: String) -> Res<()> {
@@ -1073,32 +1016,6 @@ impl State {
         Ok(())
     }
 
-    /// A window to place `to` among its project's (the tabs' order, and the sidebar's).
-    pub fn move_window(&mut self, session: &str, window: &str, to: usize) -> Res<()> {
-        let s = self.session_mut(session)?;
-        let i = s.windows.iter().position(|w| w.id == window).ok_or(ModelError::NotFound("window"))?;
-        let w = s.windows.remove(i);
-        s.windows.insert(to.min(s.windows.len()), w);
-        self.pin_home_pages();
-        Ok(())
-    }
-
-    /// A window's panels in another order, its splits as they are: each place in the layout gets
-    /// the next panel of `order`, which must be the same panels.
-    pub fn order_panels(&mut self, window: &str, order: &[String]) -> Res<()> {
-        let w = self.sessions.iter_mut().flat_map(|s| s.windows.iter_mut()).find(|w| w.id == window).ok_or(ModelError::NotFound("window"))?;
-        let mut now = vec![];
-        w.root.leaves(&mut now);
-        let (mut a, mut b) = (now.clone(), order.to_vec());
-        a.sort();
-        b.sort();
-        if a != b {
-            return Err(ModelError::NotFound("panel"));
-        }
-        w.root.refill(&mut order.iter());
-        Ok(())
-    }
-
     pub fn move_panel(&mut self, panel: &str, target: &str, side: Side) -> Res<()> {
         let (si, wi) = self.locate_panel(panel)?;
         let w = &mut self.sessions[si].windows[wi];
@@ -1185,15 +1102,6 @@ impl State {
         Ok(())
     }
 
-    pub fn set_panel_kind(&mut self, panel: &str, kind: PanelKind) -> Res<()> {
-        let p = self.panels.get_mut(panel).ok_or(ModelError::NotFound("panel"))?;
-        if kind.is_home_page() || p.kind.is_home_page() {
-            return Err(ModelError::Home);
-        }
-        p.kind = kind;
-        Ok(())
-    }
-
     pub fn set_panel_url(&mut self, panel: &str, url: String) -> Res<()> {
         self.panels.get_mut(panel).ok_or(ModelError::NotFound("panel"))?.url = Some(url);
         Ok(())
@@ -1237,16 +1145,6 @@ impl State {
         Ok((d, true))
     }
 
-    /// Show a doc next to `from` (a panel in the same session): focus the panel already showing
-    /// it, otherwise split `from` and open it there. With `focus: false` the keyboard stays put.
-    pub fn open_doc(&mut self, from: &str, doc: &str, focus: bool) -> Res<String> {
-        let (si, _) = self.locate_panel(from)?;
-        if !self.sessions[si].docs.iter().any(|d| d.id == doc) {
-            return Err(ModelError::NotFound("doc"));
-        }
-        self.open_beside(from, doc_url(doc), focus)
-    }
-
     /// A document in a window of its own (a new tab of the session), shown there.
     pub fn open_doc_window(&mut self, from: &str, doc: &str) -> Res<String> {
         let (si, _) = self.locate_panel(from)?;
@@ -1254,16 +1152,6 @@ impl State {
             return Err(ModelError::NotFound("doc"));
         }
         self.open_in_window(from, doc_url(doc))
-    }
-
-    /// A project file in a window of its own (`path` relative to the session's folder).
-    pub fn open_file_window(&mut self, from: &str, path: &str) -> Res<String> {
-        self.open_in_window(from, format!("file:{path}"))
-    }
-
-    /// The settings of chat `from` in a window of its own (its sub-window): one per chat.
-    pub fn open_settings_window(&mut self, from: &str) -> Res<String> {
-        self.open_in_window(from, format!("settings:{from}"))
     }
 
     /// Whether `panel` shows `url` as `from` means it: two Home chats' `file:notes.md` are two files.
@@ -1288,47 +1176,6 @@ impl State {
         s.active_window = Some(wid);
         self.set_panel_url(&p, url)?;
         self.mark_from(&p, from);
-        Ok(p)
-    }
-
-    /// A project file in the viewer next to `from` (`path` relative to the session's folder).
-    pub fn open_file(&mut self, from: &str, path: &str, focus: bool) -> Res<String> {
-        self.open_beside(from, format!("file:{path}"), focus)
-    }
-
-    /// Shows `url` (a document or a file) next to `from`: focus the panel already showing it,
-    /// else switch a viewer panel (this window's first), else split `from`.
-    fn open_beside(&mut self, from: &str, url: String, focus: bool) -> Res<String> {
-        let (si, wi) = self.locate_panel(from)?;
-        let existing = self.sessions[si]
-            .windows
-            .iter()
-            .flat_map(|w| w.panel_ids())
-            .find(|p| self.shows(p, &url, from));
-        // Not open yet: switch a panel that shows another document or file (this window's first),
-        // so they take turns in one panel instead of piling up.
-        let is_doc = |p: &String| self.panels.get(p).is_some_and(|x| x.kind == PanelKind::Browser && x.url.as_deref().is_some_and(|u| u.starts_with("doc:") || (u.starts_with("file:") && !u.starts_with("file://"))));
-        let windows = &self.sessions[si].windows;
-        let reuse = existing.clone().or_else(|| {
-            windows[wi].panel_ids().into_iter().find(|p| is_doc(p)).or_else(|| windows.iter().flat_map(|w| w.panel_ids()).find(|p| is_doc(p)))
-        });
-        if let Some(p) = reuse {
-            if existing.is_none() {
-                self.set_panel_url(&p, url)?;
-                self.follow(&p, from);
-            }
-            if focus {
-                self.focus_panel(&p)?;
-            }
-            return Ok(p);
-        }
-        let prev = self.sessions[si].windows[wi].focus.clone();
-        let p = self.split_panel(from, Dir::Row, PanelKind::Browser)?;
-        self.set_panel_url(&p, url)?;
-        self.mark_from(&p, from);
-        if !focus {
-            self.sessions[si].windows[wi].focus = prev;
-        }
         Ok(p)
     }
 
@@ -1380,14 +1227,11 @@ mod tests {
         let beside = st.split_panel(&a, Dir::Row, PanelKind::Workspace).unwrap();
         assert!(st.wants_folder(&beside), "another chat gets one of its own");
         // The same name in two chats is two files; in one chat it is opened once.
-        let fa = st.open_file_window(&a, "notes.md").unwrap();
-        let fb = st.open_file_window(&b, "notes.md").unwrap();
+        let fa = st.open_in_window(&a, "file:notes.md".into()).unwrap();
+        let fb = st.open_in_window(&b, "file:notes.md".into()).unwrap();
         assert_ne!(fa, fb);
         assert_eq!((cwd(&st, &fa), cwd(&st, &fb)), ("/r/a".into(), "/r/b".into()));
-        assert_eq!(st.open_file_window(&a, "notes.md").unwrap(), fa);
-        // A viewer another chat turns to its file is in that chat's folder from then on.
-        let p = st.open_file(&b, "other.md", true).unwrap();
-        assert_eq!(cwd(&st, &p), "/r/b");
+        assert_eq!(st.open_in_window(&a, "file:notes.md".into()).unwrap(), fa);
         // Closed and opened again.
         let gone = st.closing_chats(std::slice::from_ref(&b), 1);
         st.close_panel(&b).unwrap();
@@ -1419,44 +1263,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tasks_chat_opens_once_under_the_agents_chat_and_is_no_chat_of_the_projects() {
-        let mut st = State::default();
-        let s = st.create_session("p".into(), "/tmp/p".into(), PanelKind::Workspace);
-        let chat = st.sessions.iter().find(|x| x.id == s).unwrap().windows[0].focus.clone();
-        let w = st.open_task_chat(&chat, "l1", "t1", "修好 sum.js".into()).unwrap();
-        let again = st.open_task_chat(&chat, "l1", "t1", "修好 sum.js".into()).unwrap();
-        assert_eq!(w, again, "the one open is shown again");
-        let other = st.open_task_chat(&chat, "l1", "t2", "寫測試".into()).unwrap();
-        assert_ne!(w, other);
-        let sess = st.sessions.iter().find(|x| x.id == s).unwrap();
-        assert_eq!(sess.active_window.as_deref(), Some(other.as_str()));
-        let p = sess.windows.iter().find(|x| x.id == w).unwrap().focus.clone();
-        assert_eq!(st.panels[&p].from.as_deref(), Some(chat.as_str()), "a sub-window of the agent's chat");
-        assert_eq!(st.panels[&p].title, "修好 sum.js");
-        assert!(st.is_task_chat(&p));
-        assert_eq!(st.chats_of(&s), vec![chat], "frozen, listed or read as the project's chats: never a task's");
-    }
-
-    #[test]
-    fn panels_reordered_keep_the_splits() {
-        let leaf = |p: &str| Node::Leaf { panel: p.into() };
-        let mut root = Node::Split { id: "s".into(), dir: Dir::Row, children: vec![leaf("a"), Node::Split { id: "t".into(), dir: Dir::Column, children: vec![leaf("b"), leaf("c")], sizes: vec![0.3, 0.7] }], sizes: vec![0.5, 0.5] };
-        root.refill(&mut ["c".to_string(), "a".to_string(), "b".to_string()].iter());
-        let mut out = vec![];
-        root.leaves(&mut out);
-        assert_eq!(out, ["c", "a", "b"]);
-        let Node::Split { children, sizes, .. } = &root else { panic!() };
-        assert_eq!(sizes, &vec![0.5, 0.5]);
-        assert!(matches!(&children[1], Node::Split { sizes, .. } if sizes == &vec![0.3, 0.7]));
-    }
-
-    #[test]
     fn closing_a_sub_window_goes_back_to_its_chat() {
         let mut st = State::default();
         let s = st.create_session("p".into(), "/tmp/p".into(), PanelKind::Workspace);
         let chat = st.sessions[0].windows[0].focus.clone();
         st.create_window(&s, PanelKind::Terminal).unwrap();
-        let sub = st.open_settings_window(&chat).unwrap();
+        let sub = st.open_in_window(&chat, format!("settings:{chat}")).unwrap();
         st.focus_panel(&sub).unwrap();
         st.close_panel(&sub).unwrap();
         let s = &st.sessions[0];
@@ -1692,7 +1504,7 @@ mod tests {
         assert_eq!(st.agent_browser(&chat, "m1").unwrap(), (b.clone(), false));
         let (other, _) = st.agent_browser(&chat, "m2").unwrap();
         assert_ne!(other, b, "each agent gets its own browser");
-        st.set_panel_kind(&b, PanelKind::Terminal).unwrap();
+        st.panels.get_mut(&b).unwrap().kind = PanelKind::Terminal;
         assert!(st.agent_browser(&chat, "m1").unwrap().1, "a panel turned into something else no longer counts");
     }
 
@@ -1717,37 +1529,28 @@ mod tests {
         let sid = st.create_session("s".into(), "/tmp".into(), PanelKind::Workspace);
         let chat = st.sessions[0].windows[0].focus.clone();
         let (d, _) = st.write_doc(&sid, None, DocKind::Html, "T".into(), "claude".into(), &chat, "m1", 1).unwrap();
-        let beside = st.open_doc(&chat, &d.id, false).unwrap();
-        let tab = st.open_file_window(&beside, "a.md").unwrap();
+        let beside = st.open_doc_window(&chat, &d.id).unwrap();
+        let tab = st.open_in_window(&beside, "file:a.md".into()).unwrap();
         assert_eq!(st.panels[&beside].from.as_deref(), Some(chat.as_str()));
         // Opened out of the doc: still the chat's.
         assert_eq!(st.panels[&tab].from.as_deref(), Some(chat.as_str()));
         assert_eq!(st.panels[&chat].from, None);
         // Opened again: the one already open, no second window.
         let n = st.sessions[0].windows.len();
-        assert_eq!(st.open_file_window(&chat, "a.md").unwrap(), tab);
+        assert_eq!(st.open_in_window(&chat, "file:a.md".into()).unwrap(), tab);
         assert_eq!(st.sessions[0].windows.len(), n);
     }
 
     #[test]
-    fn docs_open_beside_the_chat_once() {
+    fn a_document_written_again_is_the_same_one() {
         let mut st = State::default();
         let sid = st.create_session("s".into(), "/tmp".into(), PanelKind::Workspace);
         let chat = st.sessions[0].windows[0].focus.clone();
         let (d, created) = st.write_doc(&sid, None, DocKind::Html, "T".into(), "claude".into(), &chat, "m1", 1).unwrap();
         assert!(created);
-        let p = st.open_doc(&chat, &d.id, false).unwrap();
-        assert_eq!(st.panels[&p].url.as_deref(), Some(doc_url(&d.id).as_str()));
-        assert_eq!(st.sessions[0].windows[0].focus, chat, "focus stays on the chat");
-        assert_eq!(st.open_doc(&chat, &d.id, true).unwrap(), p, "reuses the open panel");
-        assert_eq!(st.sessions[0].windows[0].focus, p);
         let (d2, created) = st.write_doc(&sid, Some(&d.id), DocKind::Html, "T2".into(), "codex".into(), &chat, "m2", 2).unwrap();
         assert!(!created);
         assert_eq!((d2.rev, d2.author.as_str(), st.sessions[0].docs.len()), (2, "codex", 1));
-        let (other, _) = st.write_doc(&sid, None, DocKind::Html, "Other".into(), "claude".into(), &chat, "m1", 3).unwrap();
-        assert_eq!(st.open_doc(&chat, &other.id, false).unwrap(), p, "another document switches the same panel");
-        assert_eq!(st.panels[&p].url.as_deref(), Some(doc_url(&other.id).as_str()));
-        assert_eq!(st.sessions[0].windows[0].panel_ids().len(), 2, "no new split");
     }
     #[test]
     fn home_comes_first_and_stays() {
@@ -1780,21 +1583,12 @@ mod tests {
     fn home_pages_keep_their_places() {
         let mut st = State::default();
         st.ensure_home("/tmp/home".into(), "Home".into());
-        let home = st.home().unwrap().id.clone();
-        let chat = st.home_chat("q".into()).unwrap();
+        st.home_chat("q".into()).unwrap();
         let kinds = |st: &State| st.home().unwrap().windows.iter().map(|w| st.panels[&w.focus].kind).collect::<Vec<_>>();
         // Closed and opened again, the Welcome goes back first, not after the chat.
         let welcome = st.home_page(PanelKind::Welcome).unwrap();
         st.close_panel(&welcome).unwrap();
         st.open_home_page(PanelKind::Welcome).unwrap();
-        assert_eq!(kinds(&st), [PanelKind::Welcome, PanelKind::Dashboard, PanelKind::Workspace]);
-        // Dragged before them, a chat stays after them; they can't be dragged away either.
-        let (si, wi) = st.locate_panel(&chat).unwrap();
-        let cw = st.sessions[si].windows[wi].id.clone();
-        st.move_window(&home, &cw, 0).unwrap();
-        assert_eq!(kinds(&st), [PanelKind::Welcome, PanelKind::Dashboard, PanelKind::Workspace]);
-        let dw = st.home().unwrap().windows[1].id.clone();
-        st.move_window(&home, &dw, 2).unwrap();
         assert_eq!(kinds(&st), [PanelKind::Welcome, PanelKind::Dashboard, PanelKind::Workspace]);
     }
 
@@ -1808,7 +1602,6 @@ mod tests {
         assert_eq!(st.panels[&o].kind, PanelKind::Terminal, "a project never starts on a Home page");
         let a = st.sessions.iter().find(|s| s.id == sid).unwrap().windows[0].panel_ids()[0].clone();
         assert!(matches!(st.split_panel(&a, Dir::Row, PanelKind::Dashboard), Err(ModelError::Home)));
-        assert!(matches!(st.set_panel_kind(&a, PanelKind::Welcome), Err(ModelError::Home)));
         let welcome = st.home_page(PanelKind::Welcome).unwrap();
         st.close_panel(&welcome).unwrap();
         let dashboard = st.home().unwrap().windows[0].id.clone();

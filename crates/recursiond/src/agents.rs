@@ -26,7 +26,6 @@ mod find;
 mod rate;
 mod acp;
 mod codex;
-mod info;
 mod models;
 mod polls;
 mod rewind;
@@ -44,7 +43,6 @@ mod tidy;
 mod split;
 mod steps;
 mod stuck;
-pub use auto::run_dir;
 pub use plans::{place as task_place, tools as todo_tools, NewTask, TaskPatch};
 pub use polls::tools as poll_tools;
 pub use chat::tools as chat_tools;
@@ -309,8 +307,6 @@ struct Runtime {
     /// Bumped when the chat's rules change; each member gets them again once (see `deliver`).
     rules_version: u64,
     rules_seen: HashMap<String, u64>,
-    /// What each member's CLI said it has when it last started (see info.rs).
-    cli_info: HashMap<String, Value>,
     /// What each member was last told about the project (see `project_lookup`).
     project_seen: HashMap<String, String>,
     /// The memory index each member was last given (`memory_index`): again only when it changed.
@@ -1244,10 +1240,6 @@ impl Hub {
         self.emit(ev);
         self.mark_dirty(panel);
         Ok(())
-    }
-
-    pub fn artifact(&self, panel: &str, id: &str) -> Option<crate::workspace::Artifact> {
-        self.with_ws(panel, |ws| ws.artifacts.iter().find(|a| a.id == id).cloned())
     }
 
     /// An agent's change to Knowledge in the chat: its card (or line). The message's id.
@@ -2189,29 +2181,6 @@ impl Hub {
         crate::roles::allows(&self.member_roles(panel, member), tool)
     }
 
-    /// The human puts roles on an agent (none: as it always was). What its roles let it do with
-    /// files reaches it when its process next starts, before its next turn.
-    pub fn set_roles(&self, panel: &str, member: &str, roles: Vec<String>) -> Result<(), String> {
-        let (alias, old) = self.with_ws(panel, |ws| ws.members.iter().find(|m| m.id == member).map(|m| (m.alias.clone(), m.roles.clone()))).ok_or_else(|| tr!("err.noAgent"))?;
-        let mut roles = roles;
-        roles.dedup();
-        if roles == old {
-            return Ok(());
-        }
-        self.update_member(panel, member, |m| m.roles = roles.clone());
-        // The member list every agent is told shows roles: told again.
-        self.rt(panel, |r| r.roster_version += 1);
-        let store = self.project_lookup.get().and_then(|f| f(panel)).map(|p| p.store().to_string()).unwrap_or_default();
-        let all = crate::roles::list(&store);
-        let names: Vec<String> = roles.iter().filter_map(|id| all.iter().find(|r| &r.id == id).map(|r| r.name.clone())).collect();
-        let line = if names.is_empty() { tr!("role.cleared", alias = alias) } else { tr!("role.set", alias = alias, roles = names.join(&tr!("common.listSep"))) };
-        self.system(panel, "system", line, false);
-        // Home's 任務 lists who holds each role, from every chat: told too.
-        self.broadcast(json!({ "t": "workflows_changed" }));
-        self.kick(panel);
-        Ok(())
-    }
-
     /// Changes what an agent may do without asking. Its process restarts (the conversation is
     /// resumed) so the next turn runs under the new mode; not while it is answering.
     pub async fn set_mode(&self, panel: &str, member: &str, mode: PermMode) -> Result<(), String> {
@@ -2372,66 +2341,6 @@ impl Hub {
             Some(cwd) => self.pump(panel, &cwd).await,
             None => self.emit_round(panel),
         }
-    }
-
-    /// An agent to place `to` among its chat's (the order they are shown in; who answers first
-    /// doesn't change). Everyone gets the new order.
-    pub fn move_agent(&self, panel: &str, member: &str, to: usize) {
-        let moved = self.with_ws(panel, |ws| {
-            let i = ws.members.iter().position(|m| m.id == member)?;
-            let m = ws.members.remove(i);
-            ws.members.insert(to.min(ws.members.len()), m);
-            Some(())
-        });
-        if moved.is_some() {
-            self.emit(json!({ "t": "ws_order", "panel": panel, "members": self.with_ws(panel, |ws| ws.members.iter().map(|m| m.id.clone()).collect::<Vec<_>>()) }));
-            self.mark_dirty(panel);
-        }
-    }
-
-    /// A chat's own changes to its project's files, servers, Skills and rules.
-    pub fn chat_overrides(&self, panel: &str) -> Value {
-        self.with_ws(panel, |ws| json!({ "panel": panel, "guides": ws.settings.guides, "mcp": ws.settings.mcp, "skills": ws.settings.skills, "rule_picks": ws.settings.rule_picks }))
-    }
-
-    /// The layer above changed a row for everyone, these too: a chat's (`member` None) or an
-    /// agent's own setting of `names` in `field` goes, so they follow the layer above again.
-    /// A chat's or an agent's own changes to one list (`field`): `names` go (back to following
-    /// the layer above), `set` are set (on or off).
-    pub fn clear_overrides(&self, panel: &str, member: Option<&str>, field: &str, names: &[String], set: &crate::workspace::Overrides) -> Result<(), String> {
-        let pick = |o: &mut crate::workspace::Overrides| {
-            names.iter().for_each(|n| {
-                o.remove(n);
-            });
-            o.extend(set.iter().map(|(k, v)| (k.clone(), *v)));
-        };
-        match member {
-            Some(m) => {
-                let mut ok = true;
-                self.update_member(panel, m, |x| match field {
-                    "guides" => pick(&mut x.guides),
-                    "mcp" => pick(&mut x.mcp),
-                    "skills" => pick(&mut x.skills),
-                    "rule_picks" => pick(&mut x.rule_picks),
-                    _ => ok = false,
-                });
-                if !ok {
-                    return Err(format!("unknown field {field}"));
-                }
-            }
-            None => {
-                let mut s = self.with_ws(panel, |ws| ws.settings.clone());
-                match field {
-                    "guides" => pick(&mut s.guides),
-                    "mcp" => pick(&mut s.mcp),
-                    "skills" => pick(&mut s.skills),
-                    "rule_picks" => pick(&mut s.rule_picks),
-                    _ => return Err(format!("unknown field {field}")),
-                }
-                self.set_chat_settings(panel, s);
-            }
-        }
-        Ok(())
     }
 
     /// A chat's agents as they are now (for keeping removed ones whole, see `restore_agents`).
@@ -2677,11 +2586,6 @@ impl Hub {
             self.preempt(panel, to, cwd).await;
         }
         Ok(())
-    }
-
-    /// The human is typing in the chat's box: what they sent last waits for what they type next.
-    pub fn typing(&self, panel: &str) {
-        self.rt(panel, |r| r.typing_at = crate::workspace::now_ms());
     }
 
     /// Something for the agents arrived (`targets` None = everyone): it joins the batch still in
@@ -4216,7 +4120,6 @@ impl ClaudeReader {
                 }
             }
             "system" if v["subtype"] == "init" => {
-                hub.claude_started(&panel, &member, &v);
                 if let Some(model) = v["model"].as_str().filter(|s| !s.is_empty()) {
                     let model = model.to_string();
                     hub.update_member(&panel, &member, |m| m.running_model = Some(model));

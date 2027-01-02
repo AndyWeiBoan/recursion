@@ -36,10 +36,9 @@ function connect(d) {
 const { p, d } = await startDaemon();
 const c = await connect(d);
 await c.until((m) => m.t === "state");
-c.send({ t: "session_create", name: "agent", cwd: proj });
+c.send({ t: "session_create", name: "agent", cwd: proj, kind: "workspace" });
 const st = await c.until((m) => m.t === "state" && m.state.sessions.filter((s) => !s.home).length === 1);
 const panel = st.state.sessions.find((s) => !s.home).windows[0].focus;
-c.send({ t: "panel_kind", panel, kind: "workspace" });
 c.send({ t: "ws_attach", panel });
 check(!!(await c.until((m) => m.t === "ws_state" && m.panel === panel, 3000)), "workspace snapshot on attach");
 

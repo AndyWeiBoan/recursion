@@ -38,11 +38,10 @@ const until = async (pred, ms = 120000, from = 0) => {
   return null;
 };
 
-send({ t: "session_create", name: "doc", cwd: proj });
+send({ t: "session_create", name: "doc", cwd: proj, kind: "workspace" });
 const st = await until((m) => m.t === "state" && m.state.sessions.filter((s) => !s.home).length === 1);
 const session = st.state.sessions.find((s) => !s.home).id;
 const panel = st.state.sessions.find((s) => !s.home).windows[0].focus;
-send({ t: "panel_kind", panel, kind: "workspace" });
 send({ t: "ws_attach", panel });
 send({ t: "ws_add_agent", panel, kind: "claude", alias: "claude", model: "haiku" });
 const claude = (await until((m) => m.t === "ws_member" && m.member.alias === "claude", 5000)).member.id;
@@ -65,10 +64,6 @@ const got = await until((m) => m.t === "doc" && m.doc === docId, 5000);
 check(/<table/i.test(got?.html ?? ""), "doc HTML saved and served");
 const art = await until((m) => m.t === "ws_artifact" && m.panel === panel && m.artifact.kind === "doc" && m.artifact.target === docId, 5000);
 check(art?.artifact.by === claude && art.artifact.title === card?.msg.title, "doc listed in the chat's 產出");
-const before = msgs.length;
-send({ t: "artifact_open", panel, artifact: art?.artifact.id });
-const shown = await until((m) => m.t === "state" && Object.values(m.state.panels).some((x) => x.url === `doc:${docId}`), 5000, before);
-check(!!shown, "產出 opens the doc");
 const cardAt = msgs.indexOf(card);
 await until((m) => m.t === "ws_member" && m.member.id === claude && m.member.status === "idle", 60000, cardAt);
 send({ t: "ws_roster" });

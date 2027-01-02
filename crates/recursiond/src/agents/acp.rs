@@ -373,9 +373,6 @@ impl Hub {
             }
         }
         let running = options.as_array().and_then(|a| a.iter().find(|o| o["category"] == "model" || o["id"] == "model")).and_then(|o| o["currentValue"].as_str()).map(str::to_string);
-        let mut info = json!({ "agent": init["agentInfo"].clone(), "protocolVersion": init["protocolVersion"].clone(), "command": spec.command, "configOptions": options });
-        info["mcp_servers"] = json!(enabled.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>());
-        self.rt(panel, |r| r.cli_info.insert(m.id.clone(), info));
         *rpc.session_id.lock().unwrap() = Some(sid.clone());
         self.update_member(panel, &m.id, |m| {
             m.cli_session_id = Some(sid);

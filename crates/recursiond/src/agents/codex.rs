@@ -342,7 +342,6 @@ impl Hub {
             None => rpc.call(self, panel, &m.id, "thread/start", params.clone()).await?,
         };
         let tid = result["thread"]["id"].as_str().ok_or("Codex returned no thread id")?.to_string();
-        self.codex_started(panel, &m.id, &result, enabled.clone());
         if let Some(model) = result["model"].as_str().filter(|s| !s.is_empty()) {
             let model = model.to_string();
             let effort = result["reasoningEffort"].as_str().map(str::to_string);
