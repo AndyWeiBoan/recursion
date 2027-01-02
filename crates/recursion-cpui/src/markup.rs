@@ -10,6 +10,7 @@ use crate::view::{Act, Draft, Window};
 use base64::Engine;
 use cpui::{App, Bitmap, Color, CursorIcon, Font, FontKind, FontWeight, Key, LineCap, LineJoin, Painter, Path, Rect, Shortcut, Sizing, StrokeStyle, Ui};
 use serde_json::{json, Value};
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -22,6 +23,10 @@ const LINE: f64 = 23.0;
 const NEAR: f64 = 10.0;
 /// A second press within this long gives the marks up.
 const SURE: Duration = Duration::from_secs(3);
+/// The daemon is given up on after this.
+const LATE: Duration = Duration::from_secs(30);
+/// Askings of this kind are numbered from here on, apart from the files sent up from a browser.
+const KEYS: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tool {
@@ -72,6 +77,12 @@ pub struct Sheet {
     sure: Option<Instant>,
     /// Drawn on again: the picture it takes the place of, and what was on that.
     old: Option<(String, Marks)>,
+    /// The message being written anew that it is for, if it is for one.
+    pub of: Option<String>,
+    /// On its way since; a message waits for it; its picture was taken out of the box meanwhile.
+    since: Option<Instant>,
+    taken: bool,
+    gone: bool,
 }
 
 /// Words being written: where, and over which mark.
@@ -87,6 +98,8 @@ struct Words {
 pub struct Markup {
     /// Being drawn on now, by page.
     pub on: HashMap<String, Sheet>,
+    /// Back from the daemon while another was begun on their page: they are next there.
+    more: Vec<Sheet>,
     /// On their way to the daemon.
     sent: HashMap<u64, Sheet>,
     /// In a box, by the picture's path: they can be drawn on again.
@@ -239,6 +252,10 @@ impl Sheet {
             words: None,
             sure: None,
             old: None,
+            of: None,
+            since: None,
+            taken: false,
+            gone: false,
         }
     }
 
@@ -513,70 +530,194 @@ impl Window {
         }
     }
 
+    /// What the box of this chat is for now: a message being written anew, by its id, or none.
+    fn mark_of(&self, panel: &str) -> Option<String> {
+        self.rewinding.as_ref().filter(|r| r.0 == panel).map(|r| r.1.clone())
+    }
+
+    /// What `s` was drawn for: what is in the box, or what the box held before a message was taken
+    /// up again. None: that is no longer written.
+    fn mark_draft(&mut self, s: &Sheet) -> Option<&mut Draft> {
+        if s.of == self.mark_of(&s.panel) {
+            return Some(self.drafts.entry(s.panel.clone()).or_default());
+        }
+        if s.of.is_none() { Some(self.held.get_or_insert_default()) } else { None }
+    }
+
     /// A page drawn on goes into its chat's box; whether all is well, so that what is written there can go.
     pub fn marked(&mut self, name: &str) -> bool {
-        let Some(mut s) = self.markup.on.remove(name) else { return true };
+        let Some(s) = self.markup.on.remove(name) else { return true };
+        match self.mark_done(s) {
+            None => true,
+            Some(s) => {
+                self.markup.on.insert(name.into(), *s);
+                false
+            }
+        }
+    }
+
+    /// The same of a sheet; it comes back if it can't go.
+    fn mark_done(&mut self, mut s: Sheet) -> Option<Box<Sheet>> {
         s.lift();
         s.written(true);
         if s.marks.is_empty() {
             if let Some((old, _)) = &s.old {
+                if let Some(d) = self.mark_draft(&s) {
+                    d.files.retain(|f| f != old);
+                    untie(d);
+                }
                 self.markup.kept.remove(old);
-                let d = self.drafts.entry(s.panel.clone()).or_default();
-                d.files.retain(|f| f != old);
-                untie(d);
                 self.acts.push(Act::Say(tr!("已移除標示").into()));
             }
-            return true;
+            return None;
         }
         if s.same() {
-            return true;
+            return None;
         }
         let png = if self.away.is_some() { Err(tr!("還沒連上 daemon，標示先留著")) } else { s.png().ok_or(tr!("這張圖存不下來，標示先留著")) };
         let png = match png {
             Ok(p) => p,
             Err(why) => {
-                self.markup.on.insert(name.into(), s);
                 self.acts.push(Act::Say(why.into()));
-                return false;
+                return Some(Box::new(s));
             }
         };
         self.markup.next += 1;
-        let key = self.markup.next;
+        let key = KEYS + self.markup.next;
         self.acts.push(Act::Send(json!({ "t": "doc_mark", "panel": s.panel, "key": key, "session": s.project, "doc": s.doc, "rev": s.rev, "html": &*s.html, "data": base64::engine::general_purpose::STANDARD.encode(png) })));
         self.acts.push(Act::Marked(s.panel.clone()));
+        s.since = Some(Instant::now());
         self.markup.sent.insert(key, s);
-        true
+        None
     }
 
-    /// Pages drawn on for this box go with what is sent from it.
+    /// All that is being drawn on for what is written in this box now goes with it.
     pub fn marked_for(&mut self, panel: &str) -> bool {
-        let all: Vec<String> = self.markup.on.iter().filter(|(_, s)| s.panel == panel).map(|(k, _)| k.clone()).collect();
-        all.iter().fold(true, |ok, k| self.marked(k) && ok)
+        let of = self.mark_of(panel);
+        let all: Vec<String> = self.markup.on.iter().filter(|(_, s)| s.panel == panel && s.of == of).map(|(k, _)| k.clone()).collect();
+        let mut ok = all.iter().fold(true, |ok, k| self.marked(k) && ok);
+        for s in std::mem::take(&mut self.markup.more) {
+            let mine = s.panel == panel && s.of == of;
+            if let Some(s) = if mine { self.mark_done(s) } else { Some(Box::new(s)) } {
+                ok &= !mine;
+                self.markup.more.push(*s);
+            }
+        }
+        ok
     }
 
-    /// Something drawn is there for this box, not in it yet.
-    pub fn marking_for(&self, panel: &str) -> bool {
-        self.markup.on.values().any(|s| s.panel == panel && !s.same())
+    /// What is being drawn on for what is written in this box now: how many pages, and how many of them
+    /// have something that isn't in the box yet.
+    pub fn marking_for(&self, panel: &str) -> (usize, usize) {
+        let of = self.mark_of(panel);
+        let mine = || self.markup.on.values().chain(&self.markup.more).filter(|s| s.panel == panel && s.of == of);
+        (mine().count(), mine().filter(|s| !s.same()).count())
     }
 
-    /// The daemon has a picture: it is about to be put in its box.
-    pub fn mark_came(&mut self, paths: &[String], m: &Value) {
-        let Some(path) = paths.first() else { return };
+    /// A message waits for the pictures under way: they are its, whatever the box is for next.
+    pub fn marks_taken(&mut self, panel: &str) {
+        let of = self.mark_of(panel);
+        self.markup.sent.values_mut().filter(|s| s.panel == panel && s.of == of).for_each(|s| s.taken = true);
+    }
+
+    /// The daemon has a picture: its paths, as far as they are for the box. None: it was given up on,
+    /// and is on its page again.
+    pub fn mark_came(&mut self, paths: Vec<String>, m: &Value) -> Option<(u64, Vec<String>)> {
+        let key = m["key"].as_u64()?;
+        let s = self.markup.sent.remove(&key)?;
+        // Taken out of the box meanwhile: whoever waits goes on without it.
+        if s.gone {
+            return Some((key, vec![]));
+        }
+        let Some(path) = paths.first().cloned() else {
+            self.markup.more.push(s);
+            return Some((key, paths));
+        };
+        let here = s.taken || s.of == self.mark_of(&s.panel);
+        if !here {
+            self.mark_quiet(&s.panel, key);
+            if s.of.is_some() {
+                return Some((key, vec![]));
+            }
+        }
         self.markup.refs.insert(path.clone(), m["ref"].clone());
-        if let Some(s) = m["key"].as_u64().and_then(|k| self.markup.sent.remove(&k)) {
-            self.markup.kept.insert(path.clone(), s);
+        self.markup.kept.insert(path.clone(), s);
+        if here {
+            return Some((key, paths));
+        }
+        let d = self.held.get_or_insert_default();
+        d.files.push(path);
+        self.markup.tie(d);
+        Some((key, vec![]))
+    }
+
+    /// Nothing more is to come of this one for its box: whoever waits is not to take that for a loss.
+    fn mark_quiet(&mut self, panel: &str, key: u64) {
+        let Some(all) = self.letters.get(crate::cards::real(panel)) else { return };
+        let Some(i) = all.iter().filter(|l| l.to == panel).position(|l| l.id == key) else { return };
+        if let Some(n) = self.letting.get_mut(panel).and_then(|c| c.get_mut(i)) {
+            *n = 0;
         }
     }
 
-    /// The daemon didn't take them, or went: they are on their pages again.
-    pub fn marks_back(&mut self) {
-        for (_, s) in std::mem::take(&mut self.markup.sent) {
-            self.markup.on.entry(s.page.clone()).or_insert(s);
+    /// The daemon didn't take them, or went: they are on their pages again. What it still says of them
+    /// is no longer listened to.
+    pub fn marks_back(&mut self, panel: Option<&str>) {
+        let keys: Vec<u64> = self.markup.sent.iter().filter(|(_, s)| panel.is_none_or(|p| s.panel == p)).map(|(k, _)| *k).collect();
+        for k in keys {
+            let Some(mut s) = self.markup.sent.remove(&k).filter(|s| !s.gone) else { continue };
+            (s.since, s.taken) = (None, false);
+            match self.markup.on.entry(s.page.clone()) {
+                Entry::Vacant(at) => drop(at.insert(s)),
+                // Another was begun there meanwhile: this one is next.
+                Entry::Occupied(_) => self.markup.more.push(s),
+            }
         }
     }
 
-    /// What is in no box any longer is let go of: each holds a picture.
-    pub fn marks_rest(&mut self) {
+    /// Its picture is taken out of the box: what was being changed of it goes too.
+    pub fn unmark(&mut self, panel: &str, path: &str) {
+        let of = |s: &Sheet| s.old.as_ref().is_some_and(|o| o.0 == path);
+        self.markup.on.retain(|_, s| !of(s));
+        self.markup.more.retain(|s| !of(s));
+        let keys: Vec<u64> = self.markup.sent.iter_mut().filter(|(_, s)| of(s)).map(|(k, s)| {
+            s.gone = true;
+            *k
+        }).collect();
+        keys.into_iter().for_each(|k| self.mark_quiet(panel, k));
+    }
+
+    /// After each frame: one that waits for its page comes up, one the daemon says nothing of is on its
+    /// page again, and what is in no box any longer is let go of, as each holds a picture.
+    pub fn marks_rest(&mut self, ui: &mut Ui<'_>) {
+        if let Some(i) = self.markup.more.iter().position(|s| !self.markup.on.contains_key(&s.page)) {
+            let s = self.markup.more.remove(i);
+            self.markup.on.insert(s.page.clone(), s);
+            ui.request_repaint();
+        }
+        let late: Vec<(u64, String)> = self.markup.sent.iter().filter(|(_, s)| s.since.is_some_and(|t| t.elapsed() >= LATE)).map(|(k, s)| (*k, s.panel.clone())).collect();
+        for (k, panel) in late {
+            // A message that waits for it is given back by its own clock (`OnWay`), and this with it.
+            if self.markup.sent[&k].taken {
+                continue;
+            }
+            let all = self.letters.entry(crate::cards::real(&panel).into()).or_default();
+            if let Some(i) = all.iter().filter(|l| l.to == panel).position(|l| l.id == k) {
+                all.retain(|l| l.id != k);
+                if let Some(c) = self.letting.get_mut(&panel) {
+                    c.remove(i);
+                }
+            }
+            if let Some(mut s) = self.markup.sent.remove(&k).filter(|s| !s.gone) {
+                s.since = None;
+                self.markup.more.push(s);
+                self.acts.push(Act::Say(tr!("標示沒有存成，已放回文件上，請再按一次「完成」").into()));
+            }
+            ui.request_repaint();
+        }
+        if !self.markup.sent.is_empty() {
+            ui.request_repaint_after(Duration::from_secs(1));
+        }
         if self.markup.kept.is_empty() && self.markup.refs.is_empty() {
             return;
         }
@@ -589,22 +730,34 @@ impl Window {
         }
     }
 
-    /// A picture in the box is drawn on again.
+    /// A picture in the box is drawn on again, beside its chat, whatever it was drawn on in.
     pub fn mark_again(&mut self, path: &str) {
+        let of = |s: &Sheet| s.old.as_ref().is_some_and(|o| o.0 == path);
+        if self.markup.sent.values().any(of) {
+            return self.acts.push(Act::Say(tr!("剛改的那張還在存，等一下再改").into()));
+        }
+        // Being changed already: gone to, not begun again.
+        if let Some(s) = self.markup.on.values().chain(&self.markup.more).find(|s| of(s)) {
+            return self.acts.push(Act::Doc { panel: s.panel.clone(), id: s.doc.clone() });
+        }
         let Some(mut s) = self.markup.kept.get(path).cloned() else { return };
         s.old = Some((path.into(), s.marks.clone()));
-        let (page, panel, doc) = (s.page.clone(), s.panel.clone(), s.doc.clone());
+        s.page = page_key(&format!("beside:{}", s.doc), &s.panel);
+        (s.of, s.since, s.taken) = (self.mark_of(&s.panel), None, false);
         // What is being drawn on that page now goes in first.
+        let page = s.page.clone();
         if !self.marked(&page) {
             return;
         }
-        self.markup.on.insert(page.clone(), s);
-        if page.starts_with("beside:") {
-            self.acts.push(Act::Doc { panel, id: doc });
-        } else {
-            self.acts.push(Act::DocWindow { panel, id: doc });
-        }
+        self.acts.push(Act::Doc { panel: s.panel.clone(), id: s.doc.clone() });
+        self.markup.on.insert(page, s);
     }
+}
+
+/// What a page is known by here: its own name, and the panel it is seen from, as a document beside two
+/// chats is one page.
+pub fn page_key(name: &str, panel: &str) -> String {
+    format!("{name}|{panel}")
 }
 
 impl Markup {
@@ -726,7 +879,7 @@ mod tests {
     fn draw_on(h: &mut Harness<Window>) {
         h.app.acts.push(Act::Doc { panel: "p".into(), id: "d1".into() });
         let page = Bitmap::from_rgba(600, 800, vec![255; 600 * 800 * 4]).unwrap();
-        h.app.markup.on.insert("beside:d1".into(), Sheet::new("beside:d1", "p", ("s", "d1"), 1, "<p>v1", page, 2.0));
+        h.app.markup.on.insert("beside:d1|p".into(), Sheet::new("beside:d1|p", "p", ("s", "d1"), 1, "<p>v1", page, 2.0));
         h.app.mat.show(crate::materials::Thing::Doc("d1".into()));
         h.app.materials = Some(crate::materials::Tab::Docs);
         // It unfolds.
@@ -737,7 +890,7 @@ mod tests {
     }
 
     fn on(h: &Harness<Window>) -> &Sheet {
-        &h.app.markup.on["beside:d1"]
+        &h.app.markup.on["beside:d1|p"]
     }
 
     fn drag(h: &mut Harness<Window>, from: (f32, f32), to: (f32, f32)) {
@@ -795,7 +948,7 @@ mod tests {
         assert_eq!(on(&h).marks.len(), 1);
         // Given up only when asked twice.
         press(&mut h, "取消");
-        assert!(h.app.markup.on.contains_key("beside:d1"));
+        assert!(h.app.markup.on.contains_key("beside:d1|p"));
         press(&mut h, "再按一次取消");
         assert!(h.app.markup.on.is_empty() && sent(&h, "doc_mark").is_empty());
     }
@@ -852,7 +1005,7 @@ mod tests {
         drag(&mut h, (40.0, 60.0), (200.0, 60.0));
         press(&mut h, "完成");
         assert!(h.app.markup.on.is_empty());
-        h.app.marks_back();
+        h.app.marks_back(None);
         h.settle();
         assert_eq!(on(&h).marks.len(), 1);
     }
@@ -876,6 +1029,124 @@ mod tests {
         h.settle();
         assert!( h.find(Role::Label, "第 1 版，你標示時的樣子").is_some());
         assert!(h.find(Role::Button, "標示").is_none());
+    }
+
+    /// Drawn and finished; its number.
+    fn done(h: &mut Harness<Window>, y: f32) -> u64 {
+        drag(h, (40.0, y), (200.0, y));
+        press(h, "完成");
+        sent(h, "doc_mark").pop().unwrap()["key"].as_u64().unwrap()
+    }
+
+    /// One in the box, being drawn on again.
+    fn again(h: &mut Harness<Window>) {
+        let key = done(h, 60.0);
+        came(h, key, "/x/one.png");
+        h.app.acts.push(Act::MarkAgain("/x/one.png".into()));
+        h.settle();
+    }
+
+    #[test]
+    fn one_the_daemon_says_nothing_of_is_on_its_page_again_and_goes_with_what_is_sent_next() {
+        let mut h = window();
+        again(&mut h);
+        drag(&mut h, (40.0, 160.0), (200.0, 160.0));
+        press(&mut h, "送出");
+        let late = sent(&h, "doc_mark").pop().unwrap()["key"].as_u64().unwrap();
+        assert!(sent(&h, "ws_send").is_empty());
+        // The message's clock has run out.
+        let now = Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
+        h.app.on_way.iter_mut().for_each(|o| o.at = now);
+        h.app.got(json!({ "t": "nothing" }));
+        h.settle();
+        assert!(h.app.on_way.is_empty() && on(&h).marks.len() == 2 && h.app.drafts["p"].files == ["/x/one.png"]);
+        // Said too late, it is not put in beside the one that is made of it now.
+        came(&mut h, late, "/x/late.png");
+        assert_eq!(h.app.drafts["p"].files, ["/x/one.png"]);
+        press(&mut h, "送出");
+        let key = sent(&h, "doc_mark").pop().unwrap()["key"].as_u64().unwrap();
+        assert!(key != late && sent(&h, "ws_send").is_empty());
+        came(&mut h, key, "/x/two.png");
+        assert_eq!(sent(&h, "ws_send")[0]["files"], json!(["/x/two.png"]));
+        // The same of one only finished.
+        draw_on(&mut h);
+        let key = done(&mut h, 60.0);
+        h.app.markup.sent.get_mut(&key).unwrap().since = Some(now);
+        h.frame();
+        h.settle();
+        assert!(on(&h).marks.len() == 1 && h.app.files_coming("p") == 0);
+    }
+
+    #[test]
+    fn a_picture_taken_out_of_the_box_stays_out() {
+        let mut h = window();
+        again(&mut h);
+        drag(&mut h, (40.0, 160.0), (200.0, 160.0));
+        // Pressed again, it isn't begun again.
+        h.app.acts.push(Act::MarkAgain("/x/one.png".into()));
+        h.settle();
+        assert!(on(&h).marks.len() == 2 && sent(&h, "doc_mark").len() == 1);
+        let out = |h: &mut Harness<Window>, path: &str| {
+            h.app.drafts.get_mut("p").unwrap().files.retain(|f| f != path);
+            h.app.unmark("p", path);
+            h.settle();
+        };
+        out(&mut h, "/x/one.png");
+        assert!(h.app.markup.on.is_empty() && h.app.drafts["p"].refs.is_empty());
+        // While what it was changed to is under way: that doesn't come either, and nothing waits for it.
+        draw_on(&mut h);
+        again(&mut h);
+        let key = done(&mut h, 160.0);
+        out(&mut h, "/x/one.png");
+        h.app.drafts.get_mut("p").unwrap().text = "只有字".into();
+        h.frame();
+        press(&mut h, "送出");
+        came(&mut h, key, "/x/two.png");
+        let m = sent(&h, "ws_send").pop().expect("sent");
+        assert!(m["text"] == "只有字" && m["files"].is_null() && m["refs"].is_null(), "{m}");
+    }
+
+    #[test]
+    fn nothing_is_left_open_once_it_is_sent() {
+        let mut h = window();
+        again(&mut h);
+        press(&mut h, "送出");
+        assert!(h.app.markup.on.is_empty() && sent(&h, "doc_mark").len() == 1);
+        assert_eq!(sent(&h, "ws_send")[0]["files"], json!(["/x/one.png"]));
+    }
+
+    #[test]
+    fn two_of_one_page_both_come_back() {
+        let mut h = window();
+        done(&mut h, 60.0);
+        draw_on(&mut h);
+        drag(&mut h, (40.0, 160.0), (200.0, 160.0));
+        drag(&mut h, (40.0, 200.0), (200.0, 200.0));
+        h.app.marks_back(None);
+        h.settle();
+        assert!(on(&h).marks.len() == 2 && h.app.markup.more.len() == 1 && h.app.marking_for("p") == (2, 2));
+        press(&mut h, "完成");
+        assert!(on(&h).marks.len() == 1, "the other one is next");
+        press(&mut h, "完成");
+        assert!(h.app.markup.on.is_empty() && sent(&h, "doc_mark").len() == 3);
+    }
+
+    #[test]
+    fn what_is_drawn_for_one_message_goes_with_no_other() {
+        let mut h = window();
+        h.app.got(json!({ "t": "ws_msg", "panel": "p", "msg": { "id": "9", "seq": 9, "from": "you", "kind": "text", "text": "舊的" } }));
+        // One under way and one still being drawn, for what is in the box; then an old message is taken up.
+        let key = done(&mut h, 60.0);
+        draw_on(&mut h);
+        drag(&mut h, (40.0, 160.0), (200.0, 160.0));
+        h.app.acts.push(Act::Rewind(Some(("p".into(), "9".into()))));
+        h.settle();
+        assert_eq!(h.app.marking_for("p"), (0, 0));
+        came(&mut h, key, "/x/one.png");
+        assert!(h.app.drafts["p"].files.is_empty() && h.app.held.as_ref().unwrap().files == ["/x/one.png"]);
+        press(&mut h, "送出");
+        let m = sent(&h, "ws_rewind").pop().expect("sent");
+        assert!(m["files"].is_null() && m["refs"].is_null() && h.app.markup.on.len() == 1, "{m}");
     }
 
     #[test]

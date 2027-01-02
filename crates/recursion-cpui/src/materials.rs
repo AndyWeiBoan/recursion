@@ -2,7 +2,7 @@
 
 use crate::icons;
 use crate::file_icons;
-use crate::look::{ago, avatar, clock, look, tool, Icon, slide, Look};
+use crate::look::{ago, avatar, clock, look, tool, tool_if, Icon, slide, Look};
 use crate::markdown::{self, Block, Run};
 use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
@@ -898,7 +898,8 @@ impl Window {
                 let q = quoted(chat, it).map(|(what, _)| quote::button(ui, &mut self.acts, panel, what).hovered());
                 self.mark_button(ui, &format!("beside:{id}"), panel, id, self.mat.area.w > 560.0);
                 self.widths(ui, id);
-                let a = tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false);
+                // One as it was when it was drawn on has no window of its own.
+                let a = tool_if(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false, !id.contains('@'));
                 if a.clicked() {
                     self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
                 }

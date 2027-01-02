@@ -177,7 +177,7 @@ pub struct OnWay {
     /// The human's messages there were, and a number the new one comes after.
     known: Vec<String>,
     after: u64,
-    at: Instant,
+    pub at: Instant,
     /// The line dropped: the chat, once it is sent whole again, tells.
     lost: bool,
     /// Given back, as it was put in the box: taken out again if it got there after all.
@@ -806,7 +806,7 @@ impl Window {
                     self.on_way.iter_mut().for_each(|s| s.lost = true);
                     self.letting.clear();
                     self.letters.clear();
-                    self.marks_back();
+                    self.marks_back(None);
                     self.know.unlock();
                     self.ask.sending = false;
                     self.clis_asked = false;
@@ -867,10 +867,11 @@ impl Window {
             }
         }
         for (panel, paths, mark) in std::mem::take(&mut self.model.granted) {
-            if !mark.is_null() {
-                self.mark_came(&paths, &mark);
+            if mark.is_null() {
+                self.came(panel, 0, paths);
+            } else if let Some((key, paths)) = self.mark_came(paths, &mark) {
+                self.came(panel, key, paths);
             }
-            self.came(panel, 0, paths);
         }
         // No answer about its files: not kept from the human any longer.
         while let Some(i) = self.on_way.iter().position(|s| s.held() && s.at.elapsed() >= Duration::from_secs(30)) {
@@ -880,6 +881,7 @@ impl Window {
             let (gone, stay): (std::collections::VecDeque<_>, _) = all.into_iter().partition(|l| l.to == panel);
             self.letters.insert(real(&panel).into(), stay);
             self.not_sent(&panel);
+            self.marks_back(Some(&panel));
             // Those that did come, behind one that didn't.
             gone.into_iter().filter_map(|l| l.came).for_each(|paths| self.files_to_box(&panel, paths));
             self.hand_out(real(&panel));
@@ -996,6 +998,7 @@ impl Window {
         let left = self.files_coming(panel);
         if left > 0 || held().next().is_some() {
             s.waits = Some(left);
+            self.marks_taken(panel);
         } else {
             self.send(s.message());
         }
@@ -1013,7 +1016,7 @@ impl Window {
     /// Something was refused: all that may have been it is in the box again, the latest first, so
     /// that they stand there as written.
     fn refused(&mut self) {
-        self.marks_back();
+        self.marks_back(None);
         self.letting.clear();
         self.letters.clear();
         for i in (0..self.on_way.len()).rev() {
@@ -1267,7 +1270,7 @@ impl Window {
                     let panel = v["panel"].as_str().unwrap_or_default();
                     if let Some(n) = letting_in(&v, panel) {
                         self.letting.entry(panel.into()).or_default().push_back(n);
-                        self.letters.entry(real(panel).into()).or_default().push_back(Letter { to: panel.into(), id: 0, came: None });
+                        self.letters.entry(real(panel).into()).or_default().push_back(Letter { to: panel.into(), id: v["key"].as_u64().unwrap_or(0), came: None });
                     }
                     let v = crate::settings::settled(&self.model, &mut self.saving, v);
                     self.send(v);
@@ -1956,7 +1959,7 @@ impl App for Window {
         self.dialogs(ui);
         self.media_over(ui);
         self.web_rest();
-        self.marks_rest();
+        self.marks_rest(ui);
         self.set.fields.sweep(&mut self.acts);
         self.model.books.sweep();
         for a in std::mem::take(&mut self.acts) {

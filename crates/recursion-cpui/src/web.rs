@@ -352,7 +352,7 @@ pub struct Web {
     pages: HashMap<String, Page>,
     docs: HashMap<String, Text>,
     /// Pages to be drawn on once their picture is there, and from which panel.
-    marks: HashMap<String, String>,
+    marks: HashMap<String, (String, u64)>,
     /// Documents asked for to be opened in the system's browser.
     pub outside: HashSet<String>,
     /// Documents asked for to be saved, and by what name.
@@ -601,6 +601,11 @@ impl Window {
                 continue;
             }
             let id = m["id"].as_u64().unwrap_or(0);
+            if m["t"] == "noshot" {
+                self.web.marks.retain(|k, _| self.web.pages.get(k).is_none_or(|p| p.id != id));
+                self.acts.push(Act::Say(tr!("這一頁拍不下來，請再按一次「標示」").into()));
+                continue;
+            }
             let Some((name, p)) = self.web.pages.iter_mut().find(|(_, p)| p.id == id) else { continue };
             let text = |k: &str| m[k].as_str().unwrap_or_default().to_string();
             let num = |k: &str| m[k].as_u64().unwrap_or(0) as usize;
@@ -728,7 +733,7 @@ impl Window {
         if crate::sys::WEB || id.contains('@') {
             return;
         }
-        let on = self.markup.on.contains_key(name);
+        let on = self.markup.on.contains_key(&crate::markup::page_key(name, panel));
         let can = on || self.web.pages.get(name).is_some_and(|p| p.id != 0 && !p.loading && p.failed.is_none() && !p.asleep && (p.picture.is_some() || OVER));
         let tip = tr!("在這一頁上畫記號，再寄給 agent");
         let hit = if words {
@@ -740,7 +745,7 @@ impl Window {
             return;
         }
         let Some(p) = self.web.pages.get(name) else { return };
-        self.web.marks.insert(name.into(), panel.into());
+        self.web.marks.insert(name.into(), (panel.into(), p.rev));
         // The system's own view has to be asked for its picture.
         if OVER && !light(p.id) {
             self.web.tell(p.id, json!({ "t": "shot" }));
@@ -752,11 +757,13 @@ impl Window {
 
     /// The page stands still from here on, to be drawn on.
     fn mark_page(&mut self, name: &str, scale: f32) {
-        let Some(panel) = self.web.marks.remove(name) else { return };
+        let Some((panel, asked)) = self.web.marks.remove(name) else { return };
+        let key = crate::markup::page_key(name, &panel);
         let Some((project, doc)) = self.doc_of_panel(name.rsplit(':').next().unwrap_or(name)) else { return };
         let Some(p) = self.web.pages.get(name) else { return };
         let (rev, picture) = (p.rev, Bitmap::from_rgba(p.wide.0, p.wide.1, p.px.as_slice()));
-        let html = self.web.docs.get(&doc).filter(|t| t.rev == rev).and_then(|t| t.html.clone());
+        // Another edition came while its picture was taken: that may be of either.
+        let html = self.web.docs.get(&doc).filter(|t| t.rev == rev && rev == asked).and_then(|t| t.html.clone());
         let (Some(picture), Some(html)) = (picture.filter(|b| b.size().0 > 16), html) else {
             return self.acts.push(Act::Say(tr!("這份文件剛好在更新，請再按一次「標示」").into()));
         };
@@ -770,7 +777,9 @@ impl Window {
                 None => return self.acts.push(Act::Say(tr!("寫這份文件的聊天已經不在了，沒有地方可以寄").into())),
             }
         };
-        self.markup.on.insert(name.into(), crate::markup::Sheet::new(name, &to, (&project, &doc), rev, &html, picture, scale));
+        let mut s = crate::markup::Sheet::new(&key, &to, (&project, &doc), rev, &html, picture, scale);
+        s.of = self.rewinding.as_ref().filter(|r| r.0 == to).map(|r| r.1.clone());
+        self.markup.on.insert(key, s);
     }
 
     /// The project and the document of a page: a document's own, or a browser's panel, which has it
@@ -1020,12 +1029,13 @@ impl Window {
 
     /// The page, in all of its place.
     fn sheet(&mut self, ui: &mut Ui<'_>, name: &str, panel: &str, of: Of<'_>, l: Look) {
-        if self.markup.on.contains_key(name) {
+        let key = crate::markup::page_key(name, panel);
+        if self.markup.on.contains_key(&key) {
             // Kept as it is under it: where it was scrolled to is where it goes on.
             if let Some(p) = self.web.pages.get_mut(name) {
                 p.seen = true;
             }
-            return ui.key("marking", |ui| self.marking(ui, name, l));
+            return ui.key("marking", |ui| self.marking(ui, &key, l));
         }
         let doc = matches!(of, Of::Doc { .. });
         // Where else it can be seen.

@@ -54,16 +54,41 @@ fn edition(doc: &str) -> (&str, Option<u64>) {
     }
 }
 
-/// Keeps the edition the human drew on, as they saw it: the next one is written over it.
+/// An edition put aside waits this long for the message it is to go with.
+const ASIDE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+fn aside(session: &str, doc: &str, rev: u64) -> PathBuf {
+    dir(session).join(format!("{doc}@{rev}.tmp"))
+}
+
+/// Puts the edition the human drew on aside, as they saw it: the next one is written over it. It is
+/// kept once a message with it is sent (`settle`), and gone after a while if none is.
 pub fn keep(session: &str, doc: &str, rev: u64, html: &str) -> Result<(), String> {
-    if !ours(session) || !ours(doc) || html.len() > MAX_KEPT {
+    if !ours(session) || !ours(doc) {
+        return Err(crate::i18n::t("err.noDoc"));
+    }
+    if html.len() > MAX_KEPT {
         return Err(crate::i18n::t("image.err.big"));
     }
-    let to = file(session, &format!("{doc}@{rev}"));
-    if to.exists() {
+    for f in std::fs::read_dir(dir(session)).into_iter().flatten().flatten() {
+        let old = || f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > ASIDE);
+        if f.file_name().to_string_lossy().split_once('@').is_some_and(|(_, n)| n.ends_with(".tmp")) && old() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    if file(session, &format!("{doc}@{rev}")).exists() {
         return Ok(());
     }
-    std::fs::create_dir_all(dir(session)).and_then(|_| std::fs::write(to, html)).map_err(|e| e.to_string())
+    std::fs::create_dir_all(dir(session)).and_then(|_| std::fs::write(aside(session, doc, rev), html)).map_err(|e| e.to_string())
+}
+
+/// A message with it is sent: it is kept with the document. Whether it is there.
+pub fn settle(session: &str, doc: &str, rev: u64) -> bool {
+    if !ours(session) || !ours(doc) {
+        return false;
+    }
+    let to = file(session, &format!("{doc}@{rev}"));
+    to.exists() || std::fs::rename(aside(session, doc, rev), to).is_ok()
 }
 
 pub fn delete_session(session: &str) {
@@ -697,6 +722,25 @@ mod tests {
         for bad in ["abc@", "abc@+1", "abc@1/../x", "@1", "../abc", "a@01"] {
             assert!(read("s", bad).is_none(), "{bad}");
         }
-        assert!(keep("s", "a/b", 1, "x").is_err() && keep("..", "a", 1, "x").is_err());
+        assert!(keep("s", "a/b", 1, "x").is_err() && keep("..", "a", 1, "x").is_err() && !settle("s", "../a", 1));
+    }
+
+    #[test]
+    fn an_edition_is_kept_once_it_is_sent() {
+        let s = format!("keep{}", crate::model::new_id().replace(|c: char| !c.is_ascii_alphanumeric(), ""));
+        keep(&s, "abc", 1, "one").unwrap();
+        assert!(read(&s, "abc@1").is_none(), "only put aside");
+        assert!(settle(&s, "abc", 1) && read(&s, "abc@1").as_deref() == Some("one"));
+        // Drawn on again, it is what it was.
+        keep(&s, "abc", 1, "other").unwrap();
+        assert!(settle(&s, "abc", 1) && read(&s, "abc@1").as_deref() == Some("one"));
+        assert!(!settle(&s, "abc", 2));
+        // One never sent goes after a while.
+        keep(&s, "abc", 3, "three").unwrap();
+        let old = std::fs::File::options().write(true).open(aside(&s, "abc", 3)).unwrap();
+        old.set_modified(std::time::SystemTime::now() - ASIDE - std::time::Duration::from_secs(9)).unwrap();
+        keep(&s, "abc", 4, "four").unwrap();
+        assert!(!aside(&s, "abc", 3).exists() && aside(&s, "abc", 4).exists());
+        delete_session(&s);
     }
 }

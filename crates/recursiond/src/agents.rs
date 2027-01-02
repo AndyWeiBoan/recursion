@@ -2496,6 +2496,8 @@ impl Hub {
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
         // Only this chat's outputs.
         let refs: Vec<_> = self.with_ws(panel, |ws| refs.iter().filter_map(|r| ws.resolve_ref(r)).collect());
+        // What is said of a picture goes only with the picture.
+        let refs: Vec<_> = refs.into_iter().filter(|r| r.rev.is_none() || r.item.as_ref().is_some_and(|p| files.contains(p))).collect();
         if text.is_empty() && files.is_empty() && refs.is_empty() && sel.is_empty() {
             return Ok(());
         }

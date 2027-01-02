@@ -1724,5 +1724,9 @@
   "在這一頁上畫記號，再寄給 agent": "Draw on this page, then send it to an agent",
   "這份文件剛好在更新，請再按一次「標示」": "This document is just being updated; press “Mark up” again",
   "寫這份文件的聊天已經不在了，沒有地方可以寄": "The chat this document was written in is gone, so there is nowhere to send it",
-  "第 {n} 版，你標示時的樣子": "Edition {n}, as it was when you marked it up"
+  "第 {n} 版，你標示時的樣子": "Edition {n}, as it was when you marked it up",
+  "標示沒有存成，已放回文件上，請再按一次「完成」": "The markup wasn't saved; it is back on the document. Press “Done” again",
+  "剛改的那張還在存，等一下再改": "The one you just changed is still being saved; try again in a moment",
+  "這一頁拍不下來，請再按一次「標示」": "This page couldn't be captured; press “Mark up” again",
+  "有 {marking} 頁還在標示，送出時會一起寄": "Pages still being marked up: {marking}. They go with the message when you send it"
 }

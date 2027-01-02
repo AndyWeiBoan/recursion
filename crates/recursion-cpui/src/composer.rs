@@ -472,7 +472,7 @@ impl Window {
                             Some(lists)
                         };
                         ui.row().w(4).children(|_| {});
-                        let empty = speaking || chat.members.is_empty() || !draft.ready() && self.files_coming(panel) == 0 && !self.marking_for(panel);
+                        let empty = speaking || chat.members.is_empty() || !draft.ready() && self.files_coming(panel) == 0 && self.marking_for(panel).1 == 0;
                         let mut th = ui.theme();
                         (th.radius, th.control_height_sm, th.font_size_sm) = (16.0, 32.0, 14.0);
                         ui.with_theme(th, |ui| {
@@ -552,7 +552,7 @@ impl Window {
             }
         }
         // A page being drawn on goes too, as it is now.
-        if go && !away && self.marking_for(panel) {
+        if go && !away && self.marking_for(panel).0 > 0 {
             self.drafts.insert(panel.into(), draft);
             go = self.marked_for(panel);
             draft = self.drafts.remove(panel).unwrap_or_default();
@@ -599,10 +599,12 @@ impl Window {
 
     /// What goes with the words: files, spells, a Skill. Each is taken off by a click.
     pub fn with_it(&mut self, ui: &mut Ui<'_>, panel: &str, d: &mut Draft, l: Look) {
-        if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() {
+        let marking = self.marking_for(panel).1;
+        if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() && marking == 0 {
             return;
         }
         let root = self.root_of(panel);
+        let mut gone = Vec::new();
         ui.flow().w_fill().px(6).gap(6).children(|ui| {
             let media = &mut self.media;
             let markup = &self.markup;
@@ -651,6 +653,9 @@ impl Window {
             d.files.retain(|f| {
                 if crate::media::kind_of(f) == Some(crate::media::Kind::Picture) {
                     if let (true, off) = picture(ui, f) {
+                        if off {
+                            gone.push(f.clone());
+                        }
                         return !off;
                     }
                 }
@@ -675,10 +680,14 @@ impl Window {
             if d.skill.as_ref().is_some_and(|s| chip(ui, icons::SKILL, s)) {
                 d.skill = None;
             }
-            if let Some(path) = again {
+            if marking > 0 {
+                ui.text(tr!("有 {marking} 頁還在標示，送出時會一起寄")).text_size(12).text_color(l.dim);
+            }
+            if let Some(path) = again.filter(|p| !gone.contains(p)) {
                 self.acts.push(Act::MarkAgain(path));
             }
         });
+        gone.iter().for_each(|p| self.unmark(panel, p));
     }
 
     /// The buttons under the words, as many as there is room for; of these, the two that open a list over the box.

@@ -1203,6 +1203,8 @@ fn act(m: &Value) {
         "shot" => p.clone().picture(None, move |shot| {
             if let Some((w, h, px)) = shot {
                 say_with(json!({ "t": "frame", "id": id, "w": w, "h": h, "x": 0, "y": 0, "dw": w, "dh": h, "len": px.len(), "shot": true }), px);
+            } else {
+                say(json!({ "t": "noshot", "id": id }));
             }
         }),
         "agent" => step(p, m),
