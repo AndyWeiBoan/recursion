@@ -189,8 +189,12 @@ pub fn key_bind(account: &str, url: &str) -> Result<(), String> {
 pub fn set_aside() -> Result<Option<std::path::PathBuf>, String> {
     let _g = KEYS_LOCK.lock().unwrap();
     let (path, aside) = (keys_path(), keys_path().with_extension("was"));
-    let _ = std::fs::remove_file(&aside);
-    if !path.exists() {
+    let there = |p: &std::path::Path| p.try_exists().map_err(|e| crate::tr!("server.err.keyFile", error = e));
+    // Left by one that couldn't be put back: now, or nothing is changed and it stays.
+    if there(&aside)? {
+        std::fs::rename(&aside, &path).map_err(|e| crate::tr!("server.err.keyFile", error = e))?;
+    }
+    if !there(&path)? {
         return Ok(None);
     }
     // The same file twice: a change writes a new one in place of the first.
@@ -202,8 +206,10 @@ pub fn put_back(aside: Option<std::path::PathBuf>) -> Result<(), String> {
     let _g = KEYS_LOCK.lock().unwrap();
     match aside {
         Some(a) => std::fs::rename(a, keys_path()).map_err(|e| e.to_string()),
-        None if keys_path().exists() => std::fs::remove_file(keys_path()).map_err(|e| e.to_string()),
-        None => Ok(()),
+        None => match std::fs::remove_file(keys_path()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        },
     }
 }
 
@@ -288,6 +294,12 @@ mod tests {
         put_back(was).unwrap();
         assert_eq!((key_get("old", a).as_deref(), key_get("a2", a).as_deref()), (Some("k"), Some("k2")));
         assert!(!keys_path().with_extension("was").exists());
+        // One that couldn't be put back then is put back before the next change.
+        set_aside().unwrap();
+        key_del("a2", None).unwrap();
+        let was = set_aside().unwrap();
+        assert_eq!(key_get("a2", a).as_deref(), Some("k2"));
+        put_back(was).unwrap();
         // Not understood: said, and left as it is.
         std::fs::write(keys_path(), "{ broken").unwrap();
         assert!(key_set("a3", a, "k").is_err() && key_del("a2", None).is_err() && key_bind("a2", a).is_err());

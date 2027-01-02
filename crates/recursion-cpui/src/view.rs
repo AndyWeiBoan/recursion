@@ -3443,7 +3443,28 @@ pub mod tests {
             h.settle();
             assert_eq!((h.find(Role::Label, "很久以前").is_some(), asks(&h)), (there, 1));
             assert!(h.app.find.latest.is_none());
+            // Gone to, the log is near its first line and asks for those before it itself.
+            assert_eq!(h.app.model.chats["p"].loading_older, there);
         }
+        // Words of its are here, but a card from before them was answered since.
+        let mut here = many(801..1001, "you");
+        here[50] = msg("w", 851, "a", "text", "先說的");
+        let mut h = window(here);
+        h.app.model.chats.get_mut("p").unwrap().older = 800;
+        h.settle();
+        h.app.acts.push(Act::Latest { panel: "p".into(), member: "a".into() });
+        h.settle();
+        let mut old = msg("q", 800, "b", "inquiry", "看一下");
+        (old["whom"], old["state"], old["answer"], old["ended"]) = ("a".into(), "answered".into(), "看過了".into(), 5000.into());
+        h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": [old], "older": 799 }));
+        h.settle();
+        // In the middle of a turn, which is shown once its beginning is here.
+        assert!(h.app.find.jump.is_some() && h.app.model.chats["p"].loading_older);
+        let mut begun = msg("t", 799, "b", "text", "開始");
+        begun["turn"] = true.into();
+        h.app.model.apply(json!({ "t": "ws_older", "panel": "p", "messages": [begun], "older": 798 }));
+        h.settle();
+        assert!(h.find(Role::Label, "看過了").is_some());
     }
 
     /// The names, thoughts and tools that turn, by their messages.

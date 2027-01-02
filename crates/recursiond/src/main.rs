@@ -1618,7 +1618,8 @@ impl App {
                 changed = false;
             }
             WsMessages { panel, before, from, around, last_of, limit } => {
-                let around = around.or_else(|| self.hub.latest_reply(&panel, last_of.as_deref()?));
+                // None of it before those there are: nothing more is sent.
+                let around = around.or_else(|| Some(self.hub.latest_reply(&panel, last_of.as_deref()?).unwrap_or_default()));
                 reply = Some(self.hub.messages_slice(&panel, before, from, around.as_deref(), limit.unwrap_or(300)).to_string());
                 changed = false;
             }

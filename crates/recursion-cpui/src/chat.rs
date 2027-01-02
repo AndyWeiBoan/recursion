@@ -760,6 +760,9 @@ impl Window {
                     (n, ..) => self.find.jump = Some(crate::find::Jump { drawn: n.map(|n| n.saturating_add(1)), ..j.clone() }).filter(|_| n < Some(60)),
                 }
                 ui.request_repaint();
+            } else if jump.as_ref().is_some_and(|j| j.drawn.is_none()) && !chat.loading_older {
+                // Not among the lines made just now: `find_line` sees to it.
+                ui.request_repaint();
             } else if let Some(i) = go {
                 ui.scroll_to_row(&log, i);
             }
@@ -838,22 +841,28 @@ impl Window {
     /// The latest reply of an agent to go to, once it is known which.
     fn find_latest(&mut self, panel: &str) {
         let Some((_, who, asked)) = self.find.latest.clone().filter(|l| l.0 == panel) else { return };
+        if self.model.chats[panel].loading_older {
+            return;
+        }
+        // The daemon says first, where there are earlier messages: a card made before those here may
+        // have been answered after them.
+        if !asked {
+            if let Some(mut ask) = self.model.ask_older(panel) {
+                ask["last_of"] = json!(who);
+                self.find.fetched = Some(panel.into());
+                self.find.latest = Some((panel.into(), who, true));
+                self.send(ask);
+                return;
+            }
+        }
         let chat = &self.model.chats[panel];
         if let Some(m) = chat.latest(&who) {
             if m.kind == "inquiry" {
                 self.unfolded.insert(format!("ask:{}", m.id));
             }
             self.find.jump = Some(crate::find::Jump { panel: panel.into(), id: m.id.clone(), seq: m.seq, top: true, own: true, drawn: None });
-        } else if chat.loading_older {
-            return;
-        } else if let Some(mut ask) = self.model.ask_older(panel).filter(|_| !asked) {
-            ask["last_of"] = json!(who);
-            self.find.fetched = Some(panel.into());
-            self.find.latest = Some((panel.into(), who, true));
-            self.send(ask);
-            return;
         } else {
-            self.acts.push(Act::Say(tr!("@{} 在這個聊天裡還沒有回覆", self.model.chats[panel].name(&who))));
+            self.acts.push(Act::Say(tr!("@{} 在這個聊天裡還沒有回覆", chat.name(&who))));
         }
         self.find.latest = None;
     }
@@ -893,6 +902,13 @@ impl Window {
             Some(at) => {
                 self.unfolded.insert(earlier(&chat.messages[at]));
                 self.lines.remove(panel);
+            }
+            // Cut in the middle, its turn isn't shown (`rows`): what is before it is fetched first.
+            None if chat.older > 0 && !chat.messages[..=i].iter().any(|m| m.turn && m.from == *from) => {
+                if let Some(ask) = self.model.ask_older(panel) {
+                    self.find.fetched = Some(panel.into());
+                    self.send(ask);
+                }
             }
             None => {
                 self.find.jump = None;
