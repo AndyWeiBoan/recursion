@@ -1411,7 +1411,7 @@ mod tests {
         let (news, last) = hub.recap_news(&panel, "a").unwrap();
         assert!(news.contains("#1–#8") && news.contains("recap 1") && !news.contains("Chapters"), "{news}");
         hub.with_ws(&panel, |ws| ws.recaps_told.insert("a".into(), last));
-        let line = hub.with_ws(&panel, |ws| ws.ref_line(&crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: "1".into(), item: None, title: String::new() }));
+        let line = hub.with_ws(&panel, |ws| ws.ref_line(&crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: "1".into(), item: None, title: String::new(), rev: None, now: None }));
         assert!(line.contains("#1–#8") && line.contains("chat_read"), "{line}");
 
         // Summed up later: the draft is checked against the recap's own messages (and their threads).
@@ -1478,7 +1478,7 @@ mod tests {
         assert_eq!(recaps::index(&project).iter().map(|x| x.id).collect::<Vec<_>>(), vec![2]);
         assert!(hub.with_ws(&panel, |ws| ws.recaps[0].deleted));
         assert!(read(json!({"around": 3, "radius": 0})).contains("No messages"), "deleted");
-        let gone = hub.with_ws(&panel, |ws| ws.resolve_ref(&crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: "1".into(), item: None, title: String::new() }));
+        let gone = hub.with_ws(&panel, |ws| ws.resolve_ref(&crate::workspace::OutputRef { kind: crate::workspace::RefKind::Recap, id: "1".into(), item: None, title: String::new(), rev: None, now: None }));
         assert!(gone.is_none());
         assert!(hub.recap_summarize(&panel, 1, None, "/tmp".into()).is_err());
         let _ = std::fs::remove_dir_all(recaps::dir(&project));

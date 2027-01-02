@@ -2,7 +2,7 @@
 
 use crate::icons;
 use crate::file_icons;
-use crate::look::{ago, avatar, clock, look, tool, Icon, slide, Look};
+use crate::look::{ago, avatar, clock, look, tool, tool_if, Icon, slide, Look};
 use crate::markdown::{self, Block, Run};
 use crate::media::{self, Share};
 use crate::model::{Artifact, Chat, Plan, Poll, Task, Thread};
@@ -896,8 +896,10 @@ impl Window {
         let (a, b) = match it {
             Thing::Doc(id) => {
                 let q = quoted(chat, it).map(|(what, _)| quote::button(ui, &mut self.acts, panel, what).hovered());
+                self.mark_button(ui, &format!("beside:{id}"), panel, id, self.mat.area.w > 560.0);
                 self.widths(ui, id);
-                let a = tool(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false);
+                // One as it was when it was drawn on has no window of its own.
+                let a = tool_if(ui, icons::OPEN.at(14.0), tr!("在新視窗打開"), false, !id.contains('@'));
                 if a.clicked() {
                     self.acts.push(Act::DocWindow { panel: panel.into(), id: id.into() });
                 }
@@ -991,10 +993,11 @@ impl Window {
         // Of another chat, or taken away since: nothing to show.
         let head = match &it {
             Thing::Doc(id) => {
+                let (id, was) = id.split_once('@').map_or((id.as_str(), None), |(i, n)| (i, Some(n)));
                 let a = chat.artifacts.iter().find(|a| a.target == *id && a.kind != "file");
                 let named = self.project_of(panel).and_then(|p| p.docs.iter().find(|d| d.id == *id)).map(|d| d.title.clone());
                 let (icon, kind) = a.map_or((icons::DOC.into(), tr!("網頁").into()), kind_of);
-                Some((icon, named.or(a.map(|a| a.title.clone())).unwrap_or(tr!("文件").into()), kind, a.map(by).unwrap_or_default()))
+                Some((icon, named.or(a.map(|a| a.title.clone())).unwrap_or(tr!("文件").into()), kind, was.map(|n| tr!("第 {n} 版，你標示時的樣子").to_string()).or(a.map(by)).unwrap_or_default()))
             }
             Thing::File(id) => file(id).map(|a| {
                 let (icon, kind) = kind_of(a);

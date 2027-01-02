@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_HTML: usize = 2 * 1024 * 1024;
+/// A diagram's drawing is longer than what it was drawn from.
+const MAX_KEPT: usize = 8 * 1024 * 1024;
 
 fn dir(session: &str) -> PathBuf {
     crate::home().join("docs").join(session)
@@ -33,11 +35,60 @@ fn spec_file(session: &str, doc: &str) -> PathBuf {
 
 pub fn read(session: &str, doc: &str) -> Option<String> {
     // Ids are ours (alphanumeric), but they also arrive from clients and agents.
-    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
-    if !ok(session) || !ok(doc) {
+    let (id, rev) = edition(doc);
+    if !ours(session) || !ours(id) || (rev.is_none() && id != doc) {
         return None;
     }
     std::fs::read_to_string(file(session, doc)).ok()
+}
+
+fn ours(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// A document's id, and the edition asked for: `abc@2` is `abc` as it was when the human drew on it.
+fn edition(doc: &str) -> (&str, Option<u64>) {
+    match doc.split_once('@') {
+        Some((id, n)) => (id, n.parse().ok().filter(|r: &u64| r.to_string() == n)),
+        None => (doc, None),
+    }
+}
+
+/// An edition put aside waits this long for the message it is to go with.
+const ASIDE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+fn aside(session: &str, doc: &str, rev: u64) -> PathBuf {
+    dir(session).join(format!("{doc}@{rev}.tmp"))
+}
+
+/// Puts the edition the human drew on aside, as they saw it: the next one is written over it. It is
+/// kept once a message with it is sent (`settle`), and gone after a while if none is.
+pub fn keep(session: &str, doc: &str, rev: u64, html: &str) -> Result<(), String> {
+    if !ours(session) || !ours(doc) {
+        return Err(crate::i18n::t("err.noDoc"));
+    }
+    if html.len() > MAX_KEPT {
+        return Err(crate::i18n::t("image.err.big"));
+    }
+    for f in std::fs::read_dir(dir(session)).into_iter().flatten().flatten() {
+        let old = || f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t > ASIDE);
+        if f.file_name().to_string_lossy().split_once('@').is_some_and(|(_, n)| n.ends_with(".tmp")) && old() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    if file(session, &format!("{doc}@{rev}")).exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir(session)).and_then(|_| std::fs::write(aside(session, doc, rev), html)).map_err(|e| e.to_string())
+}
+
+/// A message with it is sent: it is kept with the document. Whether it is there.
+pub fn settle(session: &str, doc: &str, rev: u64) -> bool {
+    if !ours(session) || !ours(doc) {
+        return false;
+    }
+    let to = file(session, &format!("{doc}@{rev}"));
+    to.exists() || std::fs::rename(aside(session, doc, rev), to).is_ok()
 }
 
 pub fn delete_session(session: &str) {
@@ -319,7 +370,7 @@ impl App {
                         Err(_) => text(format!("Diagram `{id}` has no saved JSON."), true),
                     };
                 }
-                match docs.iter().any(|d| d.id == id).then(|| read(&session, id)).flatten() {
+                match docs.iter().any(|d| d.id == edition(id).0).then(|| read(&session, id)).flatten() {
                     Some(html) => text(html, false),
                     None => text(format!("No document with id `{id}`. Use doc_list to see what exists."), true),
                 }
@@ -657,5 +708,39 @@ impl App {
             self.hub.decisions_opened(panel, member, &seen);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edition_is_asked_for_by_its_number() {
+        assert_eq!(edition("abc@12"), ("abc", Some(12)));
+        assert_eq!(edition("abc"), ("abc", None));
+        for bad in ["abc@", "abc@+1", "abc@1/../x", "@1", "../abc", "a@01"] {
+            assert!(read("s", bad).is_none(), "{bad}");
+        }
+        assert!(keep("s", "a/b", 1, "x").is_err() && keep("..", "a", 1, "x").is_err() && !settle("s", "../a", 1));
+    }
+
+    #[test]
+    fn an_edition_is_kept_once_it_is_sent() {
+        let s = format!("keep{}", crate::model::new_id().replace(|c: char| !c.is_ascii_alphanumeric(), ""));
+        keep(&s, "abc", 1, "one").unwrap();
+        assert!(read(&s, "abc@1").is_none(), "only put aside");
+        assert!(settle(&s, "abc", 1) && read(&s, "abc@1").as_deref() == Some("one"));
+        // Drawn on again, it is what it was.
+        keep(&s, "abc", 1, "other").unwrap();
+        assert!(settle(&s, "abc", 1) && read(&s, "abc@1").as_deref() == Some("one"));
+        assert!(!settle(&s, "abc", 2));
+        // One never sent goes after a while.
+        keep(&s, "abc", 3, "three").unwrap();
+        let old = std::fs::File::options().write(true).open(aside(&s, "abc", 3)).unwrap();
+        old.set_modified(std::time::SystemTime::now() - ASIDE - std::time::Duration::from_secs(9)).unwrap();
+        keep(&s, "abc", 4, "four").unwrap();
+        assert!(!aside(&s, "abc", 3).exists() && aside(&s, "abc", 4).exists());
+        delete_session(&s);
     }
 }

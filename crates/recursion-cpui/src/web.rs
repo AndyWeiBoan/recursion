@@ -51,7 +51,7 @@ fn program() -> Option<&'static PathBuf> {
 
 /// Whether a document has nothing in it that is known to be WebKit's alone: the net, another page
 /// or a drawing in it, a question its script waits for, a file to save, `:has()` in its styles, things
-/// that move.
+/// that move, or that stay as the rest is scrolled: Blitz draws those over what is around their box.
 fn plain(html: &str) -> bool {
     let low = html.to_ascii_lowercase();
     let has = |all: &[&str]| all.iter().any(|w| low.contains(w));
@@ -62,8 +62,10 @@ fn plain(html: &str) -> bool {
     let asks = |w: &str| low.match_indices(w).any(|(i, _)| !low[..i].ends_with("send") && !low[..i].ends_with(|c: char| c.is_ascii_alphanumeric()));
     // What only comes in, once, does with Blitz.
     let moves = low.contains("@keyframes") && low.contains("infinite");
+    let pinned = low.match_indices("sticky").any(|(i, _)| low[..i].trim_end_matches("-webkit-").trim_end().strip_suffix(':').is_some_and(|b| b.trim_end().ends_with("position")));
     !from_net
         && !moves
+        && !pinned
         && !asks("confirm(")
         && !asks("prompt(")
         && !has(&[":has(", "requestanimationframe", ".animate(", "<canvas", "getcontext(", "<iframe", "<video", "<audio", "<select multiple", "<object", "<embed", "new worker(", "createobjecturl", "new blob(", "dispatchevent(", "observer(", "domparser", "createrange(", "showpopover", " popover", " download", ".download", "intl.", "tolocaledatestring", "tolocaletimestring", "indexeddb", "contenteditable", "designmode", "type=\"range", "type=\"date", "type=\"color", "type=\"file", "type=range", "type=date", "type=color", "type=file"])
@@ -349,6 +351,8 @@ pub struct Web {
     next: u64,
     pages: HashMap<String, Page>,
     docs: HashMap<String, Text>,
+    /// Pages to be drawn on once their picture is there, and from which panel.
+    marks: HashMap<String, (String, u64)>,
     /// Documents asked for to be opened in the system's browser.
     pub outside: HashSet<String>,
     /// Documents asked for to be saved, and by what name.
@@ -572,6 +576,7 @@ impl Window {
 
     /// What the pages said since the last frame.
     pub fn web_news(&mut self, ui: &mut Ui<'_>) {
+        let mut shots = Vec::new();
         let all: Vec<_> = [(false, &self.web.engine), (true, &self.web.light)].into_iter().filter_map(|(l, e)| Some((l, e.as_ref()?))).flat_map(|(l, e)| e.from.try_iter().map(move |m| (l, m)).collect::<Vec<_>>()).collect();
         for (by, (m, bytes)) in all {
             if m["t"] == "end" {
@@ -596,6 +601,11 @@ impl Window {
                 continue;
             }
             let id = m["id"].as_u64().unwrap_or(0);
+            if m["t"] == "noshot" {
+                self.web.marks.retain(|k, _| self.web.pages.get(k).is_none_or(|p| p.id != id));
+                self.acts.push(Act::Say(tr!("這一頁拍不下來，請再按一次「標示」").into()));
+                continue;
+            }
             let Some((name, p)) = self.web.pages.iter_mut().find(|(_, p)| p.id == id) else { continue };
             let text = |k: &str| m[k].as_str().unwrap_or_default().to_string();
             let num = |k: &str| m[k].as_u64().unwrap_or(0) as usize;
@@ -629,6 +639,9 @@ impl Window {
                         }
                     }
                     p.fresh = true;
+                    if m["shot"] == true {
+                        shots.push(name.clone());
+                    }
                     self.web.tell(id, json!({ "t": "got" }));
                 }
                 "info" => {
@@ -709,6 +722,64 @@ impl Window {
                 _ => {}
             }
         }
+        for name in shots {
+            self.mark_page(&name, ui.scale_factor());
+        }
+    }
+
+    /// The button that has a document drawn on. Not where a browser draws it: that gives no picture.
+    pub fn mark_button(&mut self, ui: &mut Ui<'_>, name: &str, panel: &str, id: &str, words: bool) {
+        // One as it was when it was drawn on is only looked at.
+        if crate::sys::WEB || id.contains('@') {
+            return;
+        }
+        let on = self.markup.on.contains_key(&crate::markup::page_key(name, panel));
+        let can = on || self.web.pages.get(name).is_some_and(|p| p.id != 0 && !p.loading && p.failed.is_none() && !p.asleep && (p.picture.is_some() || OVER));
+        let tip = tr!("在這一頁上畫記號，再寄給 agent");
+        let hit = if words {
+            ui.button(tr!("標示")).icon(icons::BOARD_PENCIL).small().ghost().disabled(!can || on).tooltip(tip).clicked()
+        } else {
+            tool_if(ui, icons::BOARD_PENCIL.at(14.0), tip, on, can).clicked()
+        };
+        if !hit || on {
+            return;
+        }
+        let Some(p) = self.web.pages.get(name) else { return };
+        self.web.marks.insert(name.into(), (panel.into(), p.rev));
+        // The system's own view has to be asked for its picture.
+        if OVER && !light(p.id) {
+            self.web.tell(p.id, json!({ "t": "shot" }));
+        } else {
+            self.mark_page(name, ui.scale_factor());
+        }
+        ui.request_repaint();
+    }
+
+    /// The page stands still from here on, to be drawn on.
+    fn mark_page(&mut self, name: &str, scale: f32) {
+        let Some((panel, asked)) = self.web.marks.remove(name) else { return };
+        let key = crate::markup::page_key(name, &panel);
+        let Some((project, doc)) = self.doc_of_panel(name.rsplit(':').next().unwrap_or(name)) else { return };
+        let Some(p) = self.web.pages.get(name) else { return };
+        let (rev, picture) = (p.rev, Bitmap::from_rgba(p.wide.0, p.wide.1, p.px.as_slice()));
+        // Another edition came while its picture was taken: that may be of either.
+        let html = self.web.docs.get(&doc).filter(|t| t.rev == rev && rev == asked).and_then(|t| t.html.clone());
+        let (Some(picture), Some(html)) = (picture.filter(|b| b.size().0 > 16), html) else {
+            return self.acts.push(Act::Say(tr!("這份文件剛好在更新，請再按一次「標示」").into()));
+        };
+        // One in a window of its own goes to the chat it is of.
+        let to = if self.model.chats.contains_key(&panel) {
+            panel
+        } else {
+            let own = self.model.projects.iter().find(|p| p.id == project).and_then(|p| p.docs.iter().find(|d| d.id == doc)?.chat.clone());
+            match own.filter(|c| self.entry(c).is_some()) {
+                Some(c) => c,
+                None => return self.acts.push(Act::Say(tr!("寫這份文件的聊天已經不在了，沒有地方可以寄").into())),
+            }
+        };
+        let mut s = crate::markup::Sheet::new(&key, &to, (&project, &doc), rev, &html, picture, scale);
+        s.of = self.rewinding.as_ref().filter(|r| r.0 == to).map(|r| r.1.clone());
+        self.markup.on.insert(key, s);
     }
 
     /// The project and the document of a page: a document's own, or a browser's panel, which has it
@@ -958,6 +1029,14 @@ impl Window {
 
     /// The page, in all of its place.
     fn sheet(&mut self, ui: &mut Ui<'_>, name: &str, panel: &str, of: Of<'_>, l: Look) {
+        let key = crate::markup::page_key(name, panel);
+        if self.markup.on.contains_key(&key) {
+            // Kept as it is under it: where it was scrolled to is where it goes on.
+            if let Some(p) = self.web.pages.get_mut(name) {
+                p.seen = true;
+            }
+            return ui.key("marking", |ui| self.marking(ui, &key, l));
+        }
         let doc = matches!(of, Of::Doc { .. });
         // Where else it can be seen.
         let outside = |me: &mut Window| match of {
@@ -973,8 +1052,10 @@ impl Window {
         // What it is to show.
         let (mut what, mut rev) = (None, 0);
         if let Of::Doc { project, id } = of {
-            let doc = self.model.projects.iter().find(|p| p.id == project).and_then(|p| p.docs.iter().find(|d| d.id == id));
-            rev = doc.map_or(1, |d| d.rev.max(1));
+            // `abc@2`: `abc` as it was when it was drawn on.
+            let own = id.split('@').next().unwrap_or(id);
+            let doc = self.model.projects.iter().find(|p| p.id == project).and_then(|p| p.docs.iter().find(|d| d.id == own));
+            rev = if own == id { doc.map_or(1, |d| d.rev.max(1)) } else { 1 };
             let pic = doc.is_some_and(|d| d.kind == "diagram");
             // Another edition may do better.
             if self.web.pages.get(name).is_some_and(|p| p.failed.is_some() && p.rev != rev) {
@@ -1338,6 +1419,7 @@ impl Window {
                     self.mark(ui, panel, Some(id));
                     ui.text(&c.title).text_size(13).text_color(l.dim).truncate();
                     ui.spacer();
+                    self.mark_button(ui, panel, panel, id, true);
                     self.widths(ui, id);
                     if tool(ui, icons::BROWSER.at(14.0), tr!("用外部瀏覽器打開"), false).clicked() {
                         self.acts.push(Act::DocOutside { panel: panel.into(), id: id.into() });
@@ -1916,6 +1998,75 @@ mod tests {
 <script>setTimeout(()=>{document.title='later'},50)</script>"#;
 
     #[test]
+    fn a_page_stands_still_while_it_is_drawn_on() {
+        const HERE: &str = "beside:d1";
+        let Some(mut h) = window() else { return };
+        *crate::board::FONTS.lock().unwrap() = cpui_test::fonts();
+        h.settle();
+        h.app.materials = Some(crate::materials::Tab::Docs);
+        h.app.mat.show(crate::materials::Thing::Doc("d1".into()));
+        until(&mut h, "asked for", &|w| w.sent.borrow().iter().any(|m| m["t"] == "doc_get"));
+        h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": "<body style='background:rgb(0,200,0)'>" }));
+        until(&mut h, "drawn", &|w| w.web.pages.get(HERE).is_some_and(|p| p.picture.is_some() && !p.loading) && dot(w, HERE, 100, 300) == [0, 200, 0]);
+        h.advance(Duration::from_millis(400));
+        h.click(Role::Button, "在這一頁上畫記號，再寄給 agent");
+        h.settle();
+        let r = h.find(Role::Image, "標示層").expect("it stands still").rect();
+        // Written anew meanwhile, it stays what is being drawn on.
+        h.app.model.apply(state("", 2));
+        h.settle();
+        h.press_at((r.x + 40.0, r.y + 100.0));
+        h.move_to((r.x + 80.0, r.y + 100.0));
+        h.move_to((r.x + 140.0, r.y + 100.0));
+        h.release_at((r.x + 140.0, r.y + 100.0));
+        h.settle();
+        look_at(&h, "web-markup");
+        let begun = Instant::now();
+        h.click(Role::Button, "完成");
+        eprintln!("put together in {:?}", begun.elapsed());
+        let m = sent(&h, "doc_mark").pop().expect("sent");
+        assert_eq!((&m["rev"], &m["html"]), (&json!(1), &json!("<body style='background:rgb(0,200,0)'>")));
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD.decode(m["data"].as_str().unwrap()).unwrap();
+        let p = image::load_from_memory(&png).unwrap().to_rgb8();
+        // Shown a little smaller, for the bar to be under it; sent as large as it was.
+        let k = p.width() as f32 / r.w;
+        assert!(k > 2.0);
+        assert_eq!((p.get_pixel((90.0 * k) as u32, (100.0 * k) as u32).0, p.get_pixel(180, 300).0), ([0xe0, 0x31, 0x31], [0, 200, 0]));
+        // Then the page goes on, as it is now.
+        until(&mut h, "asked for anew", &|w| w.sent.borrow().iter().filter(|m| m["t"] == "doc_get").count() == 2);
+    }
+
+    #[test]
+    fn in_a_window_of_its_own_it_is_drawn_on_for_the_chat_it_is_of() {
+        let Some(mut h) = window() else { return };
+        h.app.model.apply(state("doc:d1", 1));
+        h.app.acts.push(Act::DocWindow { panel: "p".into(), id: "d1".into() });
+        until(&mut h, "asked for", &|w| w.sent.borrow().iter().any(|m| m["t"] == "doc_get"));
+        h.app.model.apply(json!({ "t": "doc", "session": "s", "doc": "d1", "html": "<body style='background:rgb(0,200,0)'>" }));
+        until(&mut h, "drawn", &|w| w.web.pages.get("b").is_some_and(|p| p.picture.is_some() && !p.loading));
+        h.advance(Duration::from_millis(400));
+        h.click(Role::Button, "標示");
+        h.settle();
+        look_at(&h, "web-markup-window");
+        // The bar is there, all of it, however high the page is.
+        for name in ["畫筆", "箭頭", "文字", "橡皮擦", "復原", "取消", "完成"] {
+            let b = h.find(Role::Button, name).unwrap_or_else(|| panic!("no {name}")).rect();
+            assert!(b.y > 500.0 && b.y + b.h <= 700.0, "{name} {b:?}");
+        }
+        let r = h.find(Role::Image, "標示層").unwrap().rect();
+        assert!(r.y + r.h <= 665.0, "{r:?}");
+        h.press_at((r.x + 40.0, r.y + 100.0));
+        h.move_to((r.x + 140.0, r.y + 100.0));
+        h.release_at((r.x + 140.0, r.y + 100.0));
+        h.settle();
+        h.click(Role::Button, "完成");
+        h.settle();
+        assert_eq!(sent(&h, "doc_mark")[0]["panel"], json!("p"));
+        assert_eq!(h.app.open.as_deref(), Some("p"));
+    }
+
+    #[test]
     fn words_in_a_document_are_picked_copied_and_cut_by_keys() {
         let Some(mut h) = window() else { return };
         const HERE: &str = "beside:d1";
@@ -2065,6 +2216,9 @@ mod tests {
             ("<style>@keyframes in { from { opacity: 0 } } .a { animation: in .3s both }</style>", true),
             ("<style>@keyframes turn { to { rotate: 1turn } } .a { animation: turn 1s linear infinite }</style>", false),
             ("<script>requestAnimationFrame(draw)</script>", false),
+            ("<style>th{position:sticky;left:0}</style>", false),
+            ("<style>th { position : -webkit-sticky }</style>", false),
+            ("<p>a position that is sticky: sticky notes</p>", true),
         ] {
             assert_eq!(plain(html), is, "{html}");
         }

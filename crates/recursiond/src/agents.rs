@@ -633,6 +633,12 @@ fn media_owners(ws: &Workspace, files: &[String], refs: &[crate::workspace::Outp
         }
     };
     for r in refs {
+        // A document drawn on: whoever wrote it.
+        if r.rev.is_some() {
+            if let Some(a) = ws.artifacts.iter().find(|a| a.target == r.id) {
+                add(&a.by);
+            }
+        }
         if let Some(a) = ws.artifacts.iter().find(|a| a.id == r.id && matches!(r.kind, crate::workspace::RefKind::File) && is_media(&a.target)) {
             add(&a.by);
         }
@@ -2490,6 +2496,8 @@ impl Hub {
         let files: Vec<String> = files.into_iter().filter(|f| self.usable_file(panel, &cwd, f).is_some()).collect();
         // Only this chat's outputs.
         let refs: Vec<_> = self.with_ws(panel, |ws| refs.iter().filter_map(|r| ws.resolve_ref(r)).collect());
+        // What is said of a picture goes only with the picture.
+        let refs: Vec<_> = refs.into_iter().filter(|r| r.rev.is_none() || r.item.as_ref().is_some_and(|p| files.contains(p))).collect();
         if text.is_empty() && files.is_empty() && refs.is_empty() && sel.is_empty() {
             return Ok(());
         }

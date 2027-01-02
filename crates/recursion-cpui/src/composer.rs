@@ -472,7 +472,7 @@ impl Window {
                             Some(lists)
                         };
                         ui.row().w(4).children(|_| {});
-                        let empty = speaking || chat.members.is_empty() || !draft.ready() && self.files_coming(panel) == 0;
+                        let empty = speaking || chat.members.is_empty() || !draft.ready() && self.files_coming(panel) == 0 && self.marking_for(panel).1 == 0;
                         let mut th = ui.theme();
                         (th.radius, th.control_height_sm, th.font_size_sm) = (16.0, 32.0, 14.0);
                         ui.with_theme(th, |ui| {
@@ -551,6 +551,12 @@ impl Window {
                 None => (go, _) = (false, self.acts.push(Act::Say(tr!("請描述要畫的內容，並指定一位可用的 Agent").into()))),
             }
         }
+        // A page being drawn on goes too, as it is now.
+        if go && !away && self.marking_for(panel).0 > 0 {
+            self.drafts.insert(panel.into(), draft);
+            go = self.marked_for(panel);
+            draft = self.drafts.remove(panel).unwrap_or_default();
+        }
         if go && !away && (draft.ready() || self.files_coming(panel) > 0) {
             let mut from = None;
             if back.is_some() {
@@ -593,19 +599,26 @@ impl Window {
 
     /// What goes with the words: files, spells, a Skill. Each is taken off by a click.
     pub fn with_it(&mut self, ui: &mut Ui<'_>, panel: &str, d: &mut Draft, l: Look) {
-        if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() {
+        let marking = self.marking_for(panel).1;
+        if d.files.is_empty() && d.spells.is_empty() && d.skill.is_none() && d.refs.is_empty() && d.asks.is_empty() && marking == 0 {
             return;
         }
         let root = self.root_of(panel);
+        let (mut gone, mut seek) = (Vec::new(), false);
         ui.flow().w_fill().px(6).gap(6).children(|ui| {
             let media = &mut self.media;
+            let markup = &self.markup;
+            let mut again = None;
             // A picture is seen, not named; its cross always there, as nothing else says it can go.
             let mut picture = |ui: &mut Ui<'_>, f: &str| {
                 ui.key(("picture", f), |ui| {
                     let mut off = false;
                     let shown = ui.stack().children(|ui| {
                         let (shown, pressed) = media.chip(ui, f, &root, (120.0, 60.0));
-                        if pressed {
+                        let drawn = markup.can_again(f);
+                        if pressed && drawn {
+                            again = Some(f.to_string());
+                        } else if pressed {
                             media.look_at(crate::media::Share::of(f, f).into_iter().collect(), 0, panel, &root);
                         }
                         if shown {
@@ -614,6 +627,13 @@ impl Window {
                             let (_, r) = ui.row().absolute().top(4).right(4).size(18, 18).center().rounded_full().bg(l.raised).border(1, l.line_strong).hover(|s| s.bg(l.sel)).children_with_response(|ui| drop(ui.icon(icons::CLOSE).size(10).text_color(ink)));
                             ui.tooltip(&r, tr!("拿掉「{name}」"));
                             off = r.clicked();
+                            if drawn {
+                                let (_, r) = ui.row().absolute().top(4).right(26).size(18, 18).center().rounded_full().bg(l.raised).border(1, l.line_strong).hover(|s| s.bg(l.sel)).children_with_response(|ui| drop(ui.icon(icons::EDIT).size(10).text_color(ink)));
+                                ui.tooltip(&r, tr!("再改標示"));
+                                if r.clicked() {
+                                    again = Some(f.to_string());
+                                }
+                            }
                         }
                         shown
                     });
@@ -633,12 +653,29 @@ impl Window {
             d.files.retain(|f| {
                 if crate::media::kind_of(f) == Some(crate::media::Kind::Picture) {
                     if let (true, off) = picture(ui, f) {
+                        if off {
+                            gone.push(f.clone());
+                        }
                         return !off;
                     }
                 }
-                !chip(ui, icons::ATTACH, f)
+                let stays = !chip(ui, icons::ATTACH, f);
+                if !stays {
+                    gone.push(f.clone());
+                }
+                stays
             });
-            d.refs.retain(|r| !chip(ui, icons::QUOTE, r["title"].as_str().filter(|t| !t.is_empty()).or(r["id"].as_str()).unwrap_or("?")));
+            crate::markup::untie(d);
+            // Drawn on an edition that is no longer the latest.
+            for r in d.refs.iter().filter(|r| !r["rev"].is_null()) {
+                let now = self.model.projects.iter().flat_map(|p| &p.docs).find(|d| r["id"] == d.id.as_str()).map(|d| d.rev);
+                if let (Some(was), Some(now)) = (r["rev"].as_u64(), now) {
+                    if was != now {
+                        ui.text(tr!("這張圖是第 {was} 版，現在是第 {now} 版")).text_size(12).text_color(l.warn);
+                    }
+                }
+            }
+            d.refs.retain(|r| !r["rev"].is_null() || !chip(ui, icons::QUOTE, r["title"].as_str().filter(|t| !t.is_empty()).or(r["id"].as_str()).unwrap_or("?")));
             d.asks.retain(|a| {
                 let (icon, name) = crate::chat::asked(a);
                 !chip(ui, icon, name)
@@ -647,7 +684,17 @@ impl Window {
             if d.skill.as_ref().is_some_and(|s| chip(ui, icons::SKILL, s)) {
                 d.skill = None;
             }
+            if marking > 0 {
+                seek = ui.button(tr!("有 {marking} 頁還在標示，送出時會一起寄")).icon(icons::BOARD_PENCIL).ghost().small().clicked();
+            }
+            if let Some(path) = again.filter(|p| !gone.contains(p)) {
+                self.acts.push(Act::MarkAgain(path));
+            }
         });
+        gone.iter().for_each(|p| self.unmark(panel, p));
+        if seek {
+            self.acts.push(Act::MarkSeek(panel.into()));
+        }
     }
 
     /// The buttons under the words, as many as there is room for; of these, the two that open a list over the box.

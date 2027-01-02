@@ -28,6 +28,11 @@ pub const BAR: u32 = 40;
 /// What a click asks for, done once the frame's parts are drawn.
 #[derive(Debug, Clone)]
 pub enum Act {
+    /// A document drawn on is on its way to this box; one in a box is drawn on again, by its path.
+    Marked(String),
+    MarkAgain(String),
+    /// To a page still being drawn on for this box.
+    MarkSeek(String),
     Send(Value),
     /// To the change of daemons (update.rs).
     Update(crate::update::Say),
@@ -167,14 +172,14 @@ impl Draft {
 
 /// What was sent, until it is seen in its chat: one that doesn't get there is given back.
 pub struct OnWay {
-    panel: String,
-    draft: Draft,
+    pub panel: String,
+    pub draft: Draft,
     /// The message the chat was to begin again from.
-    from: Option<String>,
+    pub from: Option<String>,
     /// The human's messages there were, and a number the new one comes after.
     known: Vec<String>,
     after: u64,
-    at: Instant,
+    pub at: Instant,
     /// The line dropped: the chat, once it is sent whole again, tells.
     lost: bool,
     /// Given back, as it was put in the box: taken out again if it got there after all.
@@ -218,7 +223,7 @@ pub struct Letter {
 /// How many files the daemon is asked to let in to a chat: it answers with their paths.
 fn letting_in(m: &Value, panel: &str) -> Option<usize> {
     match m["t"].as_str()? {
-        "image_paste" if m["panel"] == panel => Some(1),
+        "image_paste" | "doc_mark" if m["panel"] == panel => Some(1),
         "files_grant" if m["panel"] == panel => Some(m["paths"].as_array().map_or(0, Vec::len)),
         _ => None,
     }
@@ -444,6 +449,7 @@ pub struct Window {
     /// One has the keyboard, or a page.
     pub in_term: bool,
     pub web: crate::web::Web,
+    pub markup: crate::markup::Markup,
     pub media: crate::media::Media,
     pub recaps: crate::recaps::State,
     /// An agent's changes, while they are looked at.
@@ -576,6 +582,7 @@ impl Window {
             terms: HashMap::new(),
             in_term: false,
             web: Default::default(),
+            markup: Default::default(),
             media: Default::default(),
             recaps: Default::default(),
             changes: None,
@@ -801,6 +808,7 @@ impl Window {
                     self.on_way.iter_mut().for_each(|s| s.lost = true);
                     self.letting.clear();
                     self.letters.clear();
+                    self.marks_back(None);
                     self.know.unlock();
                     self.ask.sending = false;
                     self.clis_asked = false;
@@ -860,8 +868,12 @@ impl Window {
                 v.gone = Some(e.clone());
             }
         }
-        for (panel, paths) in std::mem::take(&mut self.model.granted) {
-            self.came(panel, 0, paths);
+        for (panel, paths, mark) in std::mem::take(&mut self.model.granted) {
+            if mark.is_null() {
+                self.came(panel, 0, paths);
+            } else if let Some((key, paths)) = self.mark_came(paths, &mark) {
+                self.came(panel, key, paths);
+            }
         }
         // No answer about its files: not kept from the human any longer.
         while let Some(i) = self.on_way.iter().position(|s| s.held() && s.at.elapsed() >= Duration::from_secs(30)) {
@@ -871,6 +883,7 @@ impl Window {
             let (gone, stay): (std::collections::VecDeque<_>, _) = all.into_iter().partition(|l| l.to == panel);
             self.letters.insert(real(&panel).into(), stay);
             self.not_sent(&panel);
+            self.marks_back(Some(&panel));
             // Those that did come, behind one that didn't.
             gone.into_iter().filter_map(|l| l.came).for_each(|paths| self.files_to_box(&panel, paths));
             self.hand_out(real(&panel));
@@ -919,16 +932,17 @@ impl Window {
 
     /// Files into what is being written, whatever else waits.
     fn files_to_box(&mut self, panel: &str, paths: Vec<String>) {
-        let files = &mut self.drafts.entry(panel.into()).or_default().files;
+        let d = self.drafts.entry(panel.into()).or_default();
         for p in paths {
-            if !files.contains(&p) {
-                files.push(p);
+            if !d.files.contains(&p) {
+                d.files.push(p);
             }
         }
+        self.markup.tie(d);
     }
 
     /// What is there of a chat's askings, as far as nothing before it is still to come.
-    fn hand_out(&mut self, chat: &str) {
+    pub fn hand_out(&mut self, chat: &str) {
         while let Some(l) = self.letters.get_mut(chat).and_then(|all| all.pop_front_if(|l| l.came.is_some())) {
             self.let_in(l.to, l.came.unwrap_or_default());
         }
@@ -939,15 +953,16 @@ impl Window {
         let asked = self.letting.get_mut(&panel).and_then(|c| c.pop_front()).unwrap_or(0);
         let held = self.on_way.iter().position(|s| s.panel == panel && s.held() && s.waits > Some(0));
         let short = paths.len() < asked;
-        let files = match held {
-            Some(i) => &mut self.on_way[i].draft.files,
-            None => &mut self.drafts.entry(panel.clone()).or_default().files,
+        let d = match held {
+            Some(i) => &mut self.on_way[i].draft,
+            None => self.drafts.entry(panel.clone()).or_default(),
         };
         for p in paths {
-            if !files.contains(&p) {
-                files.push(p);
+            if !d.files.contains(&p) {
+                d.files.push(p);
             }
         }
+        self.markup.tie(d);
         let Some(i) = held else { return };
         self.on_way[i].waits = self.on_way[i].waits.map(|n| n - 1);
         if short {
@@ -985,6 +1000,7 @@ impl Window {
         let left = self.files_coming(panel);
         if left > 0 || held().next().is_some() {
             s.waits = Some(left);
+            self.marks_taken(panel, s.from.as_deref());
         } else {
             self.send(s.message());
         }
@@ -1002,6 +1018,7 @@ impl Window {
     /// Something was refused: all that may have been it is in the box again, the latest first, so
     /// that they stand there as written.
     fn refused(&mut self) {
+        self.marks_back(None);
         self.letting.clear();
         self.letters.clear();
         for i in (0..self.on_way.len()).rev() {
@@ -1015,7 +1032,8 @@ impl Window {
     }
 
     /// What a chat still held never left: in the box again, as written.
-    fn not_sent(&mut self, panel: &str) {
+    pub fn not_sent(&mut self, panel: &str) {
+        self.marks_freed(panel);
         for i in (0..self.on_way.len()).rev() {
             if self.on_way[i].panel == panel && self.on_way[i].held() {
                 self.give_back(i);
@@ -1255,7 +1273,7 @@ impl Window {
                     let panel = v["panel"].as_str().unwrap_or_default();
                     if let Some(n) = letting_in(&v, panel) {
                         self.letting.entry(panel.into()).or_default().push_back(n);
-                        self.letters.entry(real(panel).into()).or_default().push_back(Letter { to: panel.into(), id: 0, came: None });
+                        self.letters.entry(real(panel).into()).or_default().push_back(Letter { to: panel.into(), id: v["key"].as_u64().unwrap_or(0), came: None });
                     }
                     let v = crate::settings::settled(&self.model, &mut self.saving, v);
                     self.send(v);
@@ -1473,6 +1491,12 @@ impl Window {
                 self.act(ui, Act::Quote { panel: panel.clone(), seq, who, text, doubt: false });
                 self.open(&panel);
             }
+            Act::Marked(panel) => {
+                self.to_box(&panel);
+                self.open(&panel);
+            }
+            Act::MarkAgain(path) => self.mark_again(&path),
+            Act::MarkSeek(panel) => self.mark_seek(&panel),
             Act::Discuss { panel, msg, quote } => {
                 if self.open.as_ref() == Some(&panel) {
                     self.materials = Some(Tab::Threads);
@@ -1939,6 +1963,7 @@ impl App for Window {
         self.dialogs(ui);
         self.media_over(ui);
         self.web_rest();
+        self.marks_rest(ui);
         self.set.fields.sweep(&mut self.acts);
         self.model.books.sweep();
         for a in std::mem::take(&mut self.acts) {

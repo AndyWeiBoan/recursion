@@ -519,10 +519,13 @@ fn part(all: &[(f32, f32)], of: std::ops::Range<usize>) -> Path {
 /// How many stretches of a line being drawn are drawn anew with each move of the hand.
 const PART: usize = 16;
 
+/// How wide a pen's line is.
+pub const PEN: f32 = 2.7;
+
 /// A line being drawn, in parts with their places: all but the last stay as they are.
-pub fn parts(points: &[At], v: &View) -> Vec<(Rect, Vec<(f32, f32)>, std::ops::Range<usize>)> {
+pub fn parts(points: &[At], v: &View, wide: f32) -> Vec<(Rect, Vec<(f32, f32)>, std::ops::Range<usize>)> {
     let all = places(points, v);
-    let room = 2.7 * v.k as f32 + 2.0;
+    let room = wide * v.k as f32 + 2.0;
     (1..all.len())
         .step_by(PART)
         .map(|a| {
@@ -536,8 +539,8 @@ pub fn parts(points: &[At], v: &View) -> Vec<(Rect, Vec<(f32, f32)>, std::ops::R
         .collect()
 }
 
-pub fn paint_part(p: &mut Painter<'_>, all: &[(f32, f32)], of: std::ops::Range<usize>, k: f64, color: Color) {
-    stroke(p, &part(all, of), 2.7 * k as f32, color);
+pub fn paint_part(p: &mut Painter<'_>, all: &[(f32, f32)], of: std::ops::Range<usize>, wide: f32, color: Color) {
+    stroke(p, &part(all, of), wide, color);
 }
 
 fn along(p: &mut Painter<'_>, r: &Route, v: &View, color: Color, active: bool) {

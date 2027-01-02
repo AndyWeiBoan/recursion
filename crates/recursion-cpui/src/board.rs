@@ -1262,9 +1262,9 @@ impl Window {
             let i = &s.items[many];
             let color = scene::tone(&i.color, light);
             ui.stack().fill().overflow_hidden().children(|ui| {
-                for (n, (at, places, of)) in scene::parts(&i.points, &v).into_iter().enumerate() {
+                for (n, (at, places, of)) in scene::parts(&i.points, &v, scene::PEN).into_iter().enumerate() {
                     ui.key(n, |ui| ui.column().fill().pl(at.x).pt(at.y).children(|ui| {
-                        ui.canvas(at.w, at.h).pointer_events_none().paint(|p| scene::paint_part(p, &places, of, v.k, color));
+                        ui.canvas(at.w, at.h).pointer_events_none().paint(|p| scene::paint_part(p, &places, of, scene::PEN * v.k as f32, color));
                     }));
                 }
             });

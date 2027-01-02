@@ -70,7 +70,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, Notify};
 
 /// Bump whenever the client↔daemon protocol changes; the app restarts an older daemon.
-pub const PROTOCOL: u32 = 32;
+pub const PROTOCOL: u32 = 33;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
@@ -377,6 +377,9 @@ enum In {
     FilesGrant { panel: String, paths: Vec<String> },
     /// A picture pasted into the composer (base64): kept, granted to the chat, path sent back.
     ImagePaste { panel: String, data: String, mime: String },
+    /// A document the human drew on: the picture (base64 PNG) is kept as a pasted one is, and so is
+    /// the edition drawn on. Answers `files_granted` with `mark`: its `key` and the reference.
+    DocMark { panel: String, key: u64, session: String, doc: String, rev: u64, html: String, data: String },
     WsPerm { request_id: String, decision: String },
     WsStop { panel: String },
     /// Start a poll; `vote` is the human's own pick (option index), if any.
@@ -527,6 +530,28 @@ enum Out<'a> {
 }
 
 impl App {
+    /// The document a picture was drawn on, of the project this chat is in, and its edition now; none if
+    /// that edition never was.
+    fn drawn_on(&self, panel: &str, doc: &str, rev: u64) -> Option<(String, String, u64)> {
+        let st = self.state.lock().unwrap();
+        let s = st.session_of_panel(panel)?;
+        let d = s.docs.iter().find(|d| d.id == doc)?;
+        (1..=d.rev).contains(&rev).then(|| (s.id.clone(), d.title.clone(), d.rev))
+    }
+
+    /// References to documents drawn on, with the edition each is at now, which is kept from here on;
+    /// not without their picture, nor of another project.
+    fn marked(&self, panel: &str, refs: Vec<workspace::OutputRef>, files: &[String]) -> Vec<workspace::OutputRef> {
+        refs.into_iter()
+            .filter_map(|r| {
+                let Some(rev) = r.rev else { return Some(r) };
+                let (session, title, now) = self.drawn_on(panel, &r.id, rev)?;
+                let there = r.item.as_ref().is_some_and(|p| files.contains(p)) && docs::settle(&session, &r.id, rev);
+                there.then(|| workspace::OutputRef { title, now: Some(now), ..r })
+            })
+            .collect()
+    }
+
     fn snapshot(&self) -> String {
         let st = self.state.lock().unwrap();
         let infos = self.term_infos.lock().unwrap();
@@ -2104,6 +2129,7 @@ impl App {
                     return Err(tr!("project.err.taskChat"));
                 }
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                let refs = self.marked(&panel, refs, &files);
                 // Knowledge put in a message is referenced by the chat from then on: its agents may read what they were pointed at.
                 let know: Vec<knowledge::Ref> = refs.iter().filter(|r| r.kind == workspace::RefKind::Knowledge).map(|r| knowledge::Ref { id: r.id.clone(), v: knowledge::items().iter().find(|x| x.id == r.id).map(|x| x.version).unwrap_or(0) }).collect();
                 for r in &know {
@@ -2133,6 +2159,7 @@ impl App {
             }
             WsRewind { panel, msg, text, reply_to, files, refs, asks, skill, spells, to } => {
                 let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                let refs = self.marked(&panel, refs, &files);
                 self.hub.rewind(&panel, &msg, to.as_deref(), text, cwd, reply_to.as_deref(), files, refs, asks, skill, spells).await?;
                 changed = false;
             }
@@ -2150,6 +2177,17 @@ impl App {
                 let path = save_image(&data, &mime)?;
                 let paths = self.hub.grant(&panel, &cwd, &[path]);
                 reply = Some(serde_json::json!({ "t": "files_granted", "panel": panel, "paths": paths }).to_string());
+                changed = false;
+            }
+            DocMark { panel, key, session, doc, rev, html, data } => {
+                let cwd = self.state.lock().unwrap().panel_cwd(&panel).ok_or("panel not found")?;
+                let (own, title, _) = self.drawn_on(&panel, &doc, rev).filter(|d| d.0 == session).ok_or(tr!("err.noDoc"))?;
+                let path = save_image(&data, "image/png")?;
+                docs::keep(&own, &doc, rev, &html)?;
+                let paths = self.hub.grant(&panel, &cwd, &[path]);
+                let item = paths.first();
+                let mark = serde_json::json!({ "key": key, "ref": { "kind": "doc", "id": doc, "item": item, "title": title, "rev": rev } });
+                reply = Some(serde_json::json!({ "t": "files_granted", "panel": panel, "paths": paths, "mark": mark }).to_string());
                 changed = false;
             }
             WsPerm { request_id, decision } => {
@@ -2899,6 +2937,9 @@ fn save_image(data: &str, mime: &str) -> Result<String, String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| e.to_string())?;
     if bytes.len() > 20 * 1024 * 1024 {
         return Err(i18n::t("image.err.big"));
+    }
+    if ext == "png" && !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(i18n::t("image.err.type"));
     }
     let dir = home().join("images");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

@@ -1076,7 +1076,7 @@ pub struct Model {
     pub steps: Vec<Value>,
     /// Answers about whiteboards, and drawings for them.
     pub boards: Vec<Value>,
-    pub granted: Vec<(String, Vec<String>)>,
+    pub granted: Vec<(String, Vec<String>, Value)>,
     pub thread: Option<(String, String)>,
 }
 
@@ -1239,7 +1239,7 @@ impl Model {
         let Some(panel) = m["panel"].as_str().map(str::to_string) else { return };
         match kind.as_str() {
             "ws_skills" => return drop(self.skills.insert(panel, list(&mut m["skills"]))),
-            "files_granted" => return self.granted.push((panel, list(&mut m["paths"]))),
+            "files_granted" => return self.granted.push((panel, list(&mut m["paths"]), m["mark"].take())),
             "thread_opened" => {
                 self.thread = Some((panel, m["thread"].as_str().unwrap_or_default().into()));
                 return;
