@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/recursiond", "crates/recursion-agent"]
 
 [workspace.package]
-version = "2.1.29"
+version = "2.1.30"
 edition = "2021"
 license = "UNLICENSED"
 

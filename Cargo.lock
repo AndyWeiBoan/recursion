@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "recursion-agent"
-version = "2.1.29"
+version = "2.1.30"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2424,7 +2424,7 @@ dependencies = [
 
 [[package]]
 name = "recursiond"
-version = "2.1.29"
+version = "2.1.30"
 dependencies = [
  "anyhow",
  "axum",
