@@ -4,13 +4,24 @@
 //! agent keeps while the subject is the same.
 
 use crate::tasks::{asked, asks, cut, own_words, own_words_up_to, words};
-use crate::workspace::{Body, MemberStatus, Message, Workspace};
+use crate::workspace::{ArtifactKind, Body, MemberStatus, Message, Workspace};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// How many of a chat's are told, and how many rounds of one: the latest.
 const MOST: usize = 300;
 const ROUNDS: usize = 40;
+/// The time chart: so many of the last days something was done on, and no more stretches than this.
+const DAYS: usize = 3;
+const SPANS: usize = 600;
+/// An agent that says and runs nothing for longer isn't at it.
+const PAUSE: u64 = 20 * 60_000;
+/// No single thing an agent runs takes longer than this.
+const LONGEST: u64 = 48 * 3_600_000;
+/// Two turns on one thing no further apart are drawn as one.
+const NEAR: u64 = 12 * 60_000;
+/// A chat's documents, the latest.
+const DOCS: usize = 6;
 
 /// What the human said that a round answers.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +51,8 @@ pub struct Round {
     /// Where its closing line is (0: none).
     closed: u64,
     at: u64,
+    /// When it was at it, from and to.
+    spans: Vec<(u64, u64)>,
     topic: String,
     summary: String,
     needs: String,
@@ -78,6 +91,13 @@ pub fn rounds(all: &[Message], recap: Option<u64>) -> Vec<Round> {
         };
         let r = &mut out[at];
         r.at = r.at.max(m.ts);
+        // A time that can't be is no time it ran.
+        let end = if let Body::Tool { ended: Some(e), .. } = m.body { e.max(m.ts) } else { m.ts };
+        let end = if end - m.ts > LONGEST { m.ts } else { end };
+        match r.spans.last_mut().filter(|s| m.ts <= s.1.saturating_add(PAUSE)) {
+            Some(s) => s.1 = s.1.max(end),
+            None => r.spans.push((m.ts, end)),
+        }
         r.cut |= m.cut;
         if let Some(a) = &m.about {
             if !a.topic.is_empty() {
@@ -277,8 +297,8 @@ fn sorted(rounds: Vec<Round>, going: &[usize]) -> Vec<Matter> {
     out
 }
 
-/// A chat's matters, the latest first. `away`: the rounds put away before what it has.
-pub fn told(ws: &Workspace, away: Vec<Round>) -> Vec<Value> {
+/// A chat's rounds, those put away before (`away`) too, and the places of those still at work.
+fn every(ws: &Workspace, away: Vec<Round>) -> (Vec<Round>, Vec<usize>) {
     let mut all = away;
     all.extend(rounds(&ws.messages, None));
     // Who is at work: one that said nothing yet has a round all the same.
@@ -295,6 +315,12 @@ pub fn told(ws: &Workspace, away: Vec<Round>) -> Vec<Value> {
             all.len() - 1
         }));
     }
+    (all, going)
+}
+
+/// A chat's matters, the latest first. `away`: the rounds put away before what it has.
+pub fn told(ws: &Workspace, away: Vec<Round>) -> Vec<Value> {
+    let (all, going) = every(ws, away);
     let heard = ws.messages.iter().rev().find(|m| m.from == "you" && matches!(m.body, Body::Text { .. })).map_or(0, |m| m.seq);
     let replies = ws.messages.iter().filter(|m| m.from == "you").flat_map(|m| m.reply_to.iter().chain(&m.replies)).map(|r| r.msg.clone());
     let answered: HashSet<String> = replies.chain(all.iter().flat_map(|r| &r.asked).flat_map(|a| a.to.clone())).collect();
@@ -328,13 +354,19 @@ fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>, took:
     // All that answered the same words may each wait for something. One without a closing line
     // waits until the human says anything.
     let same = |r: &&Round| r.asked.as_ref().map(|a| a.seq) == last.asked.as_ref().map(|a| a.seq);
-    // Asked when its list was ticked through, nothing stood still for it: past, once the human went
-    // on with that agent. (Woken by its background work, it asks in a later round than its list's.)
-    let past = |r: &Round| took.get(&r.from).is_some_and(|t| *t > r.said)
-        && latest().find(|l| l.from == r.from && l.seq <= r.seq && !l.steps.is_empty() && l.asked.as_ref().map(|a| a.seq) == r.asked.as_ref().map(|a| a.seq)).is_some_and(|l| l.steps.iter().all(|s| s.1 == "done"));
-    let needs = latest().take_while(same).find(|r| !r.needs.is_empty() && !r.texts.iter().any(|t| answered.contains(t)) && !past(r)).or(Some(last).filter(|r| r.asking && r.recap.is_none() && r.seq > heard));
+    // Once the human went on with that agent it waits no more: it stands still, unless its list was
+    // ticked through. (Woken by its background work, it asks in a later round than its list's.)
+    let past = |r: &Round| took.get(&r.from).is_some_and(|t| *t > r.said);
+    let ticked = |r: &Round| latest().find(|l| l.from == r.from && l.seq <= r.seq && !l.steps.is_empty() && l.asked.as_ref().map(|a| a.seq) == r.asked.as_ref().map(|a| a.seq)).is_some_and(|l| l.steps.iter().all(|s| s.1 == "done"));
+    let open = || latest().take_while(same).filter(|r| !r.needs.is_empty() && !r.texts.iter().any(|t| answered.contains(t)));
+    let needs = open().find(|r| !past(r)).or(Some(last).filter(|r| r.asking && r.recap.is_none() && r.seq > heard));
+    let dropped = open().find(|r| past(r) && !ticked(r)).map_or_else(String::new, |r| picks(&r.needs).0);
     let list = latest().find(|r| !r.steps.is_empty());
     let step = list.and_then(|r| r.steps.iter().find(|s| s.1 == "doing").or(r.steps.iter().find(|s| s.1 != "done"))).map_or("", |s| &s.0);
+    // Steps never ticked, but a later turn of its own agent closed it with nothing left to ask:
+    // over, as far as it says, and nothing shows that all of it was done.
+    let through = list.is_some_and(|l| l.from == last.from && l.seq < last.seq && !l.broken_off() && !last.broken_off() && last.needs.is_empty());
+    let all = list.is_some_and(|l| l.steps.iter().all(|s| s.1 == "done"));
     let closed = ws.closed.get(&m.key).is_some_and(|c| *c >= at);
     let (text, of) = needs.map_or_else(Default::default, |r| picks(if r.needs.is_empty() { &r.summary } else { &r.needs }));
     let (state, now) = match () {
@@ -342,7 +374,8 @@ fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>, took:
         _ if !live.is_empty() => ("doing", if live.iter().any(|r| !r.steps.is_empty()) { step } else { "" }),
         _ if closed => ("done", last.summary.as_str()),
         _ if needs.is_some() => ("you", text.as_str()),
-        _ if !step.is_empty() => (if list.is_some_and(Round::broken_off) { "cut" } else { "left" }, step),
+        _ if !dropped.is_empty() => ("left", dropped.as_str()),
+        _ if !step.is_empty() && !through => (if list.is_some_and(Round::broken_off) { "cut" } else { "left" }, step),
         _ if last.cut && list.is_none() => ("cut", ""),
         _ => ("done", last.summary.as_str()),
     };
@@ -362,6 +395,8 @@ fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>, took:
     })).collect();
     (at, json!({
         "key": m.key, "topic": m.topic, "state": state, "at": at, "since": since, "now": now, "from": from, "closed": closed,
+        // Done, and something shows it: else it was only answered.
+        "proof": state == "done" && (closed || all),
         "goal": goal.map(|a| json!({ "seq": a.seq, "text": a.text.chars().take(600).collect::<String>() })),
         "needs": needs.filter(|_| state == "you").map(|r| json!({ "text": text, "of": of, "from": r.from, "msg": r.texts.last() })),
         "last": latest().find_map(|r| Some(json!({ "from": r.from, "msg": r.texts.last()? }))),
@@ -370,6 +405,60 @@ fn one(ws: &Workspace, m: &Matter, heard: u64, answered: &HashSet<String>, took:
         "done": list.map_or(0, done), "of": list.map_or(0, |r| r.steps.len()),
         "count": m.rounds.len(), "rounds": rounds,
     }))
+}
+
+/// When each agent of a chat was on which matter, the last days something was done on; and its
+/// documents. `of`: the matter of which every turn is told too.
+pub fn times(ws: &Workspace, away: Vec<Round>, of: Option<&str>) -> Value {
+    let (all, going) = every(ws, away);
+    let matters = sorted(all, &going);
+    let mut spans: Vec<(u64, u64, &str, usize, bool)> = vec![];
+    for (i, m) in matters.iter().enumerate() {
+        for (r, going) in &m.rounds {
+            let n = spans.len();
+            spans.extend(r.spans.iter().map(|s| (s.0, s.1, r.from.as_str(), i, false)));
+            // At it with nothing said for long, or nothing yet: since then, or since it began.
+            if *going {
+                let since = ws.members.iter().find(|m| m.id == r.from).map_or(r.at, |m| m.busy_at.max(1));
+                match spans[n..].last_mut() {
+                    Some(s) => s.4 = true,
+                    None => spans.push((since, since, &r.from, i, true)),
+                }
+            }
+        }
+    }
+    let now = crate::workspace::now_ms().saturating_add(LONGEST);
+    spans.retain(|s| s.0 > 0 && s.1 <= now);
+    spans.sort_by_key(|s| (s.0, s.1));
+    let mut days: Vec<i64> = spans.iter().map(|s| crate::recaps::day(s.0)).collect();
+    days.dedup();
+    let from = days.iter().rev().nth(DAYS - 1).copied().unwrap_or(i64::MIN);
+    // One that went on past midnight is of the day it ended on too.
+    spans.retain(|s| s.4 || crate::recaps::day(s.1) >= from);
+    // One after the other on the same: one stretch.
+    let mut near: HashMap<&str, usize> = HashMap::new();
+    let mut out: Vec<(u64, u64, &str, usize, bool)> = vec![];
+    for s in spans {
+        match near.get(s.2).map(|&i| &mut out[i]).filter(|l| l.3 == s.3 && s.0 <= l.1.saturating_add(NEAR)) {
+            Some(l) => (l.1, l.4) = (l.1.max(s.1), l.4 | s.4),
+            None => {
+                near.insert(s.2, out.len());
+                out.push(s);
+            }
+        }
+    }
+    out.drain(..out.len().saturating_sub(SPANS));
+    let told: Vec<Value> = out.iter().map(|s| json!({ "at": s.0, "to": s.1, "from": s.2, "key": matters[s.3].key, "topic": matters[s.3].topic, "going": s.4 })).collect();
+    let mut docs: Vec<_> = ws.artifacts.iter().filter(|a| !a.removed && matches!(a.kind, ArtifactKind::Doc | ArtifactKind::Diagram)).collect();
+    docs.sort_by_key(|a| std::cmp::Reverse(a.updated));
+    let docs: Vec<Value> = docs.iter().take(DOCS).map(|a| json!({ "id": a.target, "title": a.title, "by": a.by, "at": a.updated })).collect();
+    let turns: Vec<Value> = of.and_then(|k| matters.iter().find(|m| m.key == k)).map_or_else(Vec::new, |m| m.rounds.iter().rev().map(|(r, going)| json!({
+        "from": r.from, "msg": r.texts.last().unwrap_or(&r.first), "at": r.at, "recap": r.recap, "going": going,
+        "took": r.spans.iter().map(|s| s.1 - s.0).sum::<u64>(), "title": r.title, "summary": r.summary,
+        "steps": r.steps.iter().map(|s| json!({ "text": s.0, "state": s.1 })).collect::<Vec<_>>(),
+        "asked": r.asked.as_ref().and_then(|a| own_words(&a.text)),
+    })).collect());
+    json!({ "spans": told, "docs": docs, "turns": turns })
 }
 
 /// The human says a matter is over, or that it isn't.
@@ -533,7 +622,7 @@ mod tests {
             you(1, "素材要能另存新檔"),
             reply(2, "a", "做好了。", json!({ "topic": "另存新檔", "summary": "做好了", "needs": "要現在發版嗎？ [發 / 等下一批]" })),
             you(3, "先看別的東西吧"),
-            reply(4, "a", "要用哪一種？", json!({ "topic": "看板" })),
+            reply(4, "b", "要用哪一種？", json!({ "topic": "看板" })),
             reply(5, "b", "看了，要順便改嗎？", json!({ "topic": "登入", "summary": "沒問題" })),
         ]));
         let all = told(&ws, vec![]);
@@ -559,8 +648,8 @@ mod tests {
             of(&told(&chat("idle", json!([base, more].concat())), vec![]), "登入")["state"].clone()
         };
         let other = || vec![you(4, "再來看看板"), reply(5, "a", "看了", json!({ "topic": "看板", "summary": "看了" }))];
-        // Not before they went on, nor with a step that waits for them.
-        assert_eq!((state(vec![], "done"), state(other(), "doing"), state(other(), "done")), (json!("you"), json!("you"), json!("done")));
+        // Not before they went on; with a step that waited for them it stands still.
+        assert_eq!((state(vec![], "done"), state(other(), "doing"), state(other(), "done")), (json!("you"), json!("left"), json!("done")));
         // They went on with another agent, not with the one that asked.
         let mut b = you(4, "你呢");
         b["to"] = json!(["b"]);
@@ -582,9 +671,64 @@ mod tests {
         let mut end = list(5, "a", "登入", &[("找", "done"), ("修", "done")]);
         end["about"] = json!({ "topic": "登入", "summary": "發了" });
         assert_eq!(state(vec![you(4, "發"), end], "doing"), "done");
-        // No list: it can't be told whether it stands still.
+        // No list: nothing shows it was done.
         let none = chat("idle", json!([vec![you(1, "修登入"), ask(3)], other()].concat()));
-        assert_eq!(of(&told(&none, vec![]), "登入")["state"], "you");
+        let all = told(&none, vec![]);
+        assert_eq!((&of(&all, "登入")["state"], &of(&all, "登入")["now"]), (&json!("left"), &json!("畫面對嗎？")));
+        // What was only answered is done with nothing to show for it.
+        assert_eq!((&of(&all, "看板")["state"], &of(&all, "看板")["proof"]), (&json!("done"), &json!(false)));
+    }
+
+    #[test]
+    fn steps_never_ticked_are_past_once_a_later_turn_closes_it() {
+        let about = |s: &str, n: &str| json!({ "topic": "發版", "summary": s, "needs": n });
+        let mut start = list(2, "a", "發版", &[("合併", "done"), ("打包", "doing")]);
+        start["about"] = about("打包中", "");
+        let at = |more: Vec<Value>| { let all = told(&chat("idle", json!([vec![you(1, "發一版新的"), start.clone()], more].concat())), vec![]); (all[0]["state"].clone(), all[0]["proof"].clone()) };
+        assert_eq!(at(vec![]), (json!("left"), json!(false)));
+        assert_eq!(at(vec![reply(5, "a", "發好了", about("發好了", ""))]), (json!("done"), json!(false)));
+        // Another's word on it says nothing of its steps.
+        assert_eq!(at(vec![reply(5, "b", "測試仍失敗", about("測試仍失敗", ""))]), (json!("left"), json!(false)));
+        assert_eq!(at(vec![reply(5, "a", "發好了？", about("包好了", "上傳嗎？"))]).0, "you");
+    }
+
+    #[test]
+    fn the_times_are_by_agent_and_matter_without_the_long_pauses() {
+        let (min, day) = (60_000u64, 86_400_000u64);
+        let t0 = 1_700_000_000_000;
+        let at = |mut m: Value, ts: u64, turn: bool| { (m["ts"], m["turn"]) = (ts.into(), turn.into()); m };
+        let about = |t: &str| json!({ "topic": t, "summary": "好" });
+        let mut all = vec![at(you(1, "把任務頁重新畫一次"), t0 - 6 * day, false)];
+        for d in (1..6).rev() {
+            all.push(at(reply(10 - d, "b", "舊的", about("舊事")), t0 - d * day, true));
+        }
+        all.extend([
+            at(reply(20, "a", "先看", Value::Null), t0, true),
+            at(reply(21, "a", "看好了", about("任務頁")), t0 + 10 * min, false),
+            at(reply(22, "a", "再畫", about("任務頁")), t0 + 15 * min, true),
+            at(reply(23, "a", "等很久", Value::Null), t0 + 60 * min, true),
+            at(reply(24, "a", "畫好了", about("任務頁")), t0 + 61 * min, false),
+        ]);
+        let mut ws = chat("idle", json!(all));
+        ws.artifacts = serde_json::from_value(json!([{ "id": "x", "kind": "doc", "target": "d1", "title": "樣稿", "by": "a", "created": 1, "updated": 2 }, { "id": "y", "kind": "page", "target": "http://x", "title": "x", "by": "a", "created": 1, "updated": 3 }])).unwrap();
+        let v = times(&ws, vec![], Some("任務頁"));
+        let spans: Vec<(u64, u64, String)> = v["spans"].as_array().unwrap().iter().map(|s| (s["at"].as_u64().unwrap(), s["to"].as_u64().unwrap(), s["topic"].as_str().unwrap().into())).collect();
+        let old = |d: u64| (t0 - d * day, t0 - d * day, "舊事".to_string());
+        let own = |a: u64, b: u64| (t0 + a * min, t0 + b * min, "任務頁".to_string());
+        assert_eq!(spans, [old(2), old(1), own(0, 15), own(60, 61)]);
+        assert_eq!((v["turns"].as_array().unwrap().len(), &v["turns"][0]["summary"], &v["turns"][0]["took"]), (3, &json!("好"), &json!(min)));
+        assert_eq!((v["docs"].as_array().unwrap().len(), &v["docs"][0]["id"]), (1, &json!("d1")));
+        // An end that can't be, as in other units, is none; a stretch past midnight is of both days.
+        let mut odd = vec![at(json!({ "id": "t", "seq": 1, "from": "a", "kind": "tool", "tool_use_id": "u", "name": "Bash", "summary": "", "ended": t0 * 1000 }), t0, true)];
+        odd.push(at(reply(2, "b", "x", about("甲")), 0, true));
+        odd.push(at(reply(3, "a", "x", about("乙")), t0 + min, false));
+        let v = times(&chat("idle", json!(odd)), vec![], None);
+        assert_eq!(v["spans"].as_array().unwrap().iter().map(|s| (s["at"].as_u64().unwrap(), s["to"].as_u64().unwrap())).collect::<Vec<_>>(), [(t0, t0 + min)]);
+        // At work and nothing said yet: since it began.
+        (ws.members[0].status, ws.members[0].busy_at) = (MemberStatus::Thinking, t0 + 90 * min);
+        let v = times(&ws, vec![], None);
+        let last = v["spans"].as_array().unwrap().last().unwrap();
+        assert_eq!((&last["at"], &last["going"], v["turns"].as_array().unwrap().len()), (&json!(t0 + 90 * min), &json!(true), 0));
     }
 
     #[test]

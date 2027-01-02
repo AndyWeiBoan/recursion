@@ -5,7 +5,7 @@ use crate::matters::{self, Round};
 use crate::recaps::{self, RecapRef};
 use crate::workspace::{Body, Member, MemberStatus, Message, PermState, Workspace};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -142,13 +142,14 @@ struct Read {
     done: Vec<Done>,
     names: Value,
     matters: Vec<Value>,
+    days: Days,
 }
 
 fn read(ws: &Workspace) -> Read {
     let former = ws.former.iter().map(|(id, f)| (id.clone(), json!({ "alias": f.alias, "kind": f.kind, "gone": true })));
-    let names = former.chain(ws.members.iter().map(|m| (m.id.clone(), json!({ "alias": m.alias, "kind": m.kind })))).collect::<serde_json::Map<_, _>>();
+    let names = former.chain(ws.members.iter().map(|m| (m.id.clone(), json!({ "alias": m.alias, "kind": m.kind, "model": m.model.as_ref().or(m.running_model.as_ref()) })))).collect::<serde_json::Map<_, _>>();
     let (mut all, mut away) = (vec![], vec![]);
-    for (d, r) in ws.recaps.iter().filter(|r| !r.deleted).map(put_away) {
+    for (d, r, _) in ws.recaps.iter().filter(|r| !r.deleted).map(put_away) {
         all.extend(d);
         away.extend(r);
     }
@@ -156,11 +157,22 @@ fn read(ws: &Workspace) -> Read {
     // One still worked on is not over: it is told by its agent.
     let runs = runs(ws);
     all.retain(|d| d.recap.is_some() || !runs.iter().any(|r| r["msg"] == d.msg));
-    Read { runs, rest: rests(ws, &all), done: all, names: names.into(), matters: matters::told(ws, away) }
+    Read { runs, rest: rests(ws, &all), done: all, names: names.into(), matters: matters::told(ws, away), days: days(ws) }
 }
 
-/// What a stretch put away had done, and its rounds.
-type Away = (Vec<Done>, Vec<Round>);
+/// How often agents replied, by the day it was here, counted from 1970.
+type Days = BTreeMap<i64, u32>;
+
+fn replied(messages: &[Message]) -> Days {
+    let mut days = Days::new();
+    for m in messages.iter().filter(|m| !matches!(m.from.as_str(), "you" | "system") && matches!(&m.body, Body::Text { text } if !text.trim().is_empty())) {
+        *days.entry(recaps::day(m.ts)).or_default() += 1;
+    }
+    days
+}
+
+/// What a stretch put away had done, its rounds and its replies.
+type Away = (Vec<Done>, Vec<Round>, Days);
 
 /// A stretch put away doesn't change, so it is read once.
 fn put_away(r: &RecapRef) -> Away {
@@ -170,7 +182,7 @@ fn put_away(r: &RecapRef) -> Away {
         return d.clone();
     }
     let Ok(all) = recaps::messages(&r.project, r.id) else { return Default::default() };
-    let d = (done(&all, Some(r.id)), matters::rounds(&all, Some(r.id)));
+    let d = (done(&all, Some(r.id)), matters::rounds(&all, Some(r.id)), replied(&all));
     kept.lock().unwrap().insert(key, d.clone());
     d
 }
@@ -190,9 +202,31 @@ fn from_file(panel: &str) -> Value {
     v
 }
 
+/// A closed chat's replies: it doesn't change, so its file is read once.
+fn closed_days(panel: &str) -> Days {
+    static KEPT: OnceLock<Mutex<HashMap<String, (Option<SystemTime>, Days)>>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    let when = std::fs::metadata(Workspace::path(panel)).and_then(|m| m.modified()).ok();
+    if let Some((_, d)) = kept.lock().unwrap().get(panel).filter(|k| k.0 == when) {
+        return d.clone();
+    }
+    let days = if when.is_some() { days(&Workspace::load(panel)) } else { Days::new() };
+    kept.lock().unwrap().insert(panel.into(), (when, days.clone()));
+    days
+}
+
+/// A chat's replies, those put away too.
+fn days(ws: &Workspace) -> Days {
+    let mut days = replied(&ws.messages);
+    for (day, n) in ws.recaps.iter().filter(|r| !r.deleted).flat_map(|r| put_away(r).2) {
+        *days.entry(day).or_default() += n;
+    }
+    days
+}
+
 fn told(panel: &str, r: Read) -> Value {
     let done: Vec<Value> = r.done.iter().map(|d| json!({ "msg": d.msg, "text": d.text, "from": d.from, "at": d.at, "took": d.took, "done": d.done, "of": d.of, "recap": d.recap })).collect();
-    json!({ "panel": panel, "names": r.names, "runs": r.runs, "rest": r.rest, "done": done, "matters": r.matters })
+    json!({ "panel": panel, "names": r.names, "runs": r.runs, "rest": r.rest, "done": done, "matters": r.matters, "days": r.days.iter().collect::<Vec<_>>() })
 }
 
 /// Marks an answer by what is in it; only the mark if the page has it already.
@@ -207,8 +241,9 @@ fn marked(mut v: Value, have: &str) -> Value {
     v
 }
 
-/// Every chat's; `open`: looks in one that is in memory.
-pub fn report(panels: &[String], have: &str, open: impl Fn(&str, &mut dyn FnMut(&Workspace)) -> bool) -> Value {
+/// Every chat's; `gone`: the closed ones, each with its project, whose replies count in its days;
+/// `open`: looks in one that is in memory.
+pub fn report(panels: &[String], gone: &[(String, String)], have: &str, open: impl Fn(&str, &mut dyn FnMut(&Workspace)) -> bool) -> Value {
     let mut chats: Vec<Value> = panels.iter().map(|p| {
         let mut out = None;
         open(p, &mut |ws| out = Some(told(p, read(ws))));
@@ -221,7 +256,55 @@ pub fn report(panels: &[String], have: &str, open: impl Fn(&str, &mut dyn FnMut(
         let least = at[MOST - 1];
         chats.iter_mut().filter_map(|c| c["done"].as_array_mut()).for_each(|d| d.retain(|d| d["at"].as_u64() >= Some(least)));
     }
-    marked(json!({ "t": "tasks", "chats": chats }), have)
+    let mut past: BTreeMap<&str, Days> = BTreeMap::new();
+    for (panel, project) in gone {
+        let days = past.entry(project).or_default();
+        for (day, n) in closed_days(panel) {
+            *days.entry(day).or_default() += n;
+        }
+    }
+    let past: Vec<Value> = past.iter().filter(|(_, d)| !d.is_empty()).map(|(p, d)| json!({ "project": p, "days": d.iter().collect::<Vec<_>>() })).collect();
+    marked(json!({ "t": "tasks", "chats": chats, "gone": past }), have)
+}
+
+/// When the agents of these chats were on what (matters.rs `times`); `of`: a chat's matter, of which
+/// every turn is told.
+pub fn times(panels: &[String], of: Option<(String, String)>, have: &str, open: impl Fn(&str, &mut dyn FnMut(&Workspace)) -> bool) -> Value {
+    let chats: Vec<Value> = panels.iter().map(|p| {
+        let key = of.as_ref().filter(|o| o.0 == *p).map(|o| o.1.as_str());
+        let tell = |ws: &Workspace| {
+            let away = ws.recaps.iter().filter(|r| !r.deleted).flat_map(|r| put_away(r).1).collect();
+            matters::times(ws, away, key)
+        };
+        let mut out = Value::Null;
+        if !open(p, &mut |ws| out = tell(ws)) {
+            out = cold(p, key.unwrap_or_default(), &tell);
+        }
+        out["panel"] = p.as_str().into();
+        out
+    }).collect();
+    let of = of.map(|o| json!({ "panel": o.0, "key": o.1 }));
+    marked(json!({ "t": "task_times", "chats": chats, "of": of }), have)
+}
+
+/// What is told of a chat no one has open: kept while its file doesn't change.
+fn cold(panel: &str, of: &str, tell: &dyn Fn(&Workspace) -> Value) -> Value {
+    type Kept = HashMap<(String, String), (Option<SystemTime>, Value)>;
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    let when = std::fs::metadata(Workspace::path(panel)).and_then(|m| m.modified()).ok();
+    let key = (panel.to_string(), of.to_string());
+    if let Some((_, v)) = kept.lock().unwrap().get(&key).filter(|k| k.0 == when) {
+        return v.clone();
+    }
+    let v = tell(&Workspace::load(panel));
+    let mut kept = kept.lock().unwrap();
+    // Of many matters looked at one after the other, only the chats themselves stay.
+    if kept.len() > 200 {
+        kept.retain(|k, _| k.1.is_empty());
+    }
+    kept.insert(key, (when, v.clone()));
+    v
 }
 
 pub fn cut(s: &mut String) {
@@ -290,6 +373,15 @@ mod tests {
         let is = |msg: &str, text: &str, at, took, done, of| (msg.to_string(), text.to_string(), at, took, done, of);
         // The second has only again what the first had done; "好" is no name.
         assert_eq!(got, [is("1", "把任務頁 重畫", 26, 11, 1, 2), is("3", "寫", 60, 10, 2, 2), is("4", "畫圖", 95, 25, 2, 2)]);
+    }
+
+    #[test]
+    fn replies_are_counted_by_the_day() {
+        let (day, t0) = (86_400_000u64, 1_700_000_000_000u64);
+        let text = |id: u32, from: &str, ts: u64, text: &str| json!({ "id": id.to_string(), "ts": ts, "from": from, "kind": "text", "text": text });
+        let days = replied(&msgs(json!([text(1, "you", t0, "go"), text(2, "a", t0 + 1, "ok"), text(3, "b", t0 + 2, "done"), text(4, "a", t0 + 3, " "), text(5, "system", t0 + 4, "x"), text(6, "a", t0 + 2 * day, "more")])));
+        let first = recaps::day(t0);
+        assert_eq!(days.into_iter().collect::<Vec<_>>(), [(first, 2), (first + 2, 1)]);
     }
 
     #[test]

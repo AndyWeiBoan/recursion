@@ -6278,6 +6278,13 @@ pub mod tests {
 
     /// The Tasks page by matter, over two projects.
     fn with_matters(size: (u32, u32)) -> Harness<Window> {
+        let mut h = with_projects(size);
+        h.click(Role::Label, "清單");
+        h.settle();
+        h
+    }
+
+    fn with_projects(size: (u32, u32)) -> Harness<Window> {
         let mut h = with_tasks(size);
         let now = crate::look::now();
         let names = json!({ "a": { "alias": "claude", "kind": "claude" }, "b": { "alias": "codex", "kind": "codex" } });
@@ -6296,10 +6303,175 @@ pub mod tests {
         p.extend((0..12).map(done));
         let ask = json!({ "id": "ask", "from": "b", "kind": "permission", "ts": 2, "tool": "Bash", "summary": "pnpm update", "detail": "pnpm update vite", "request_id": "r1", "state": "pending" });
         h.app.model.apply(json!({ "t": "tasks", "mark": "2", "chats": [
-            { "panel": "p", "names": names, "matters": p },
+            { "panel": "p", "names": names, "matters": p, "days": (0..40).map(|i| json!([crate::look::today() - i, i * i % 37 * 12])).collect::<Vec<_>>(), "runs": [{ "n": 0, "from": "a", "status": "thinking", "since": now }], "rest": [{ "n": 1, "from": "b", "status": "idle", "at": now - 7_200_000 }] },
             { "panel": "q", "names": names, "matters": [{ "key": "pay", "topic": "更新套件", "state": "you", "at": now - 700_000, "since": now - 700_000, "from": ["b"], "done": 1, "of": 3, "count": 1, "permits": [ask], "steps": steps(&[("找過期的", "done"), ("安裝", "doing"), ("測試", "todo")]), "rounds": [] }] }] }));
         h.settle();
         h
+    }
+
+    #[test]
+    fn the_first_view_is_the_projects_by_their_days_and_opened_by_their_chats() {
+        let mut h = with_projects((1280, 800));
+        // The sidebar has the same names.
+        let over = |h: &mut Harness<Window>, name: &str| {
+            let at = h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            h.click_at((at.x + 4.0, at.y + 4.0));
+            h.settle();
+        };
+        picture(&mut h, "projects");
+        for there in ["Recursion", "網站改版", "讀書", "1 個聊天", "1 個執行中", "需要你 1", "0 則回覆"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        assert!(!seen(&h, "任務頁重做：寫清單"), "folded");
+        // Beside its name: that is its page's.
+        let unfold = |h: &mut Harness<Window>, name: &str| {
+            let at = h.all(Role::Label).iter().filter(|x| x.name() == Some(name)).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            h.click_at((at.x + 260.0, at.y + 4.0));
+            h.settle();
+        };
+        unfold(&mut h, "網站改版");
+        assert!(seen(&h, "更新套件") || seen(&h, "等你允許：Bash"));
+        // One at work is told by what it is on, not by an older question.
+        unfold(&mut h, "Recursion");
+        assert!(seen(&h, "任務頁重做：寫清單") && !seen(&h, "自訂看板：每一塊要用哪個樣子？"));
+        picture(&mut h, "projects-open");
+        h.resize(520, 900);
+        h.settle();
+        picture(&mut h, "projects-narrow");
+        h.resize(1280, 800);
+        h.settle();
+        // A press opens its project, by the cards first.
+        with_times(&mut h, Value::Null, json!([]));
+        over(&mut h, "任務頁重做：寫清單");
+        picture(&mut h, "project-home");
+        for there in ["專案總覽", "正在做", "現在：寫清單", "需要你", "每一塊要用哪個樣子？", "每天回覆數", "最近文件", "樣稿", "擱著", "登入偶爾失敗"] {
+            assert!(seen(&h, there), "{there}");
+        }
+    }
+
+    /// `of`: the matter asked for, with its turns.
+    fn with_times(h: &mut Harness<Window>, of: Value, turns: Value) {
+        let now = crate::look::now();
+        let min = |n: u64| now - n * 60_000;
+        let span = |from: &str, key: &str, topic: &str, at: u64, to: u64| json!({ "from": from, "key": key, "topic": topic, "at": min(at), "to": min(to), "going": to == 0 });
+        h.app.model.apply(json!({ "t": "task_times", "mark": of.to_string(), "of": of, "chats": [{ "panel": "p", "turns": turns,
+            "docs": [{ "id": "d1", "title": "樣稿", "by": "a", "at": now }],
+            "spans": [span("a", "d9", "做完的 9", 1500, 1440), span("b", "login", "登入偶爾失敗", 1480, 1478), span("a", "board", "自訂看板", 200, 130), span("b", "board", "自訂看板", 180, 150), span("a", "d0", "做完的 0", 120, 112), span("b", "page", "任務頁重做", 60, 52), span("a", "page", "任務頁重做", 90, 0)] }] }));
+        h.settle();
+    }
+
+    #[test]
+    fn an_answer_goes_to_who_asked_and_a_yes_only_to_what_is_shown_whole() {
+        let mut h = with_projects((1280, 800));
+        let now = crate::look::now();
+        let names = json!({ "a": { "alias": "claude", "kind": "claude" }, "b": { "alias": "codex", "kind": "codex" }, "x": { "alias": "old", "kind": "codex", "gone": true } });
+        let tell = |h: &mut Harness<Window>, from: &str, permits: Value| {
+            h.app.model.apply(json!({ "t": "tasks", "mark": from, "chats": [{ "panel": "p", "names": names, "runs": [], "rest": [], "days": [], "matters": [
+                { "key": "who", "topic": "誰來", "state": "you", "at": now, "now": "找誰？", "from": [from], "permits": permits, "needs": { "text": "找誰？", "of": ["@codex", "不用"], "from": from, "msg": "m9" } }] }] }));
+            h.app.tasks.show("s", None);
+            h.settle();
+        };
+        // One who left can't be told.
+        tell(&mut h, "x", json!([]));
+        assert!(h.find(Role::Button, "@codex").is_none() && h.find(Role::Button, "到聊天裡回答").is_some());
+        let ask = |detail: &str| json!([{ "id": "ask", "from": "a", "kind": "permission", "ts": 2, "tool": "Bash", "summary": "rm", "detail": detail, "request_id": "r1", "state": "pending" }]);
+        tell(&mut h, "a", ask("rm -r old\n…"));
+        assert!(h.find(Role::Button, "允許").is_none() && h.find(Role::Button, "內容太長，到聊天裡看完再回答").is_some());
+        tell(&mut h, "b", ask("rm -r old"));
+        assert!(h.find(Role::Button, "允許").is_some() && seen(&h, "@claude 想要使用 Bash"));
+        tell(&mut h, "a", json!([]));
+        h.click(Role::Button, "@codex");
+        h.settle();
+        let out = sent(&h, "ws_send");
+        assert_eq!((out.len(), &out[0]["to"], &out[0]["panel"], &out[0]["reply_to"]), (1, &json!("a"), &json!("p"), &json!("m9")));
+        // What is picked and no longer there is no page of nothing, however narrow.
+        h.resize(620, 800);
+        h.app.tasks.pick_there("p", "gone");
+        h.settle();
+        assert!(seen(&h, "專案總覽"));
+    }
+
+    #[test]
+    fn the_chart_opens_at_its_end_and_goes_where_the_hand_or_a_pick_takes_it() {
+        let mut h = with_projects((1280, 800));
+        with_times(&mut h, Value::Null, json!([]));
+        h.app.tasks.show("s", None);
+        h.settle();
+        h.click(Role::Label, "時間圖");
+        h.settle();
+        let end = h.app.tasks.scrolled();
+        assert!(end > 300.0, "{end}");
+        // As a touchpad does it: a little each frame.
+        for _ in 0..40 {
+            h.scroll_at((900.0, 380.0), -5.0, 0.0);
+        }
+        h.settle();
+        assert!(h.app.tasks.scrolled() < end - 150.0, "{} of {end}", h.app.tasks.scrolled());
+        for _ in 0..100 {
+            h.scroll_at((900.0, 380.0), 20.0, 0.0);
+        }
+        h.settle();
+        assert!((h.app.tasks.scrolled() - end).abs() < 3.0, "{} of {end}", h.app.tasks.scrolled());
+        // The latest of the rows is an old one's: the chart goes to its bar, and can be moved from there.
+        let row = h.all(Role::Label).iter().filter(|x| x.name() == Some("做完的 9")).map(|x| x.rect()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((row.x + 4.0, row.y + 4.0));
+        h.settle();
+        assert!(h.app.tasks.scrolled() < 100.0, "{}", h.app.tasks.scrolled());
+        for _ in 0..40 {
+            h.scroll_at((700.0, 380.0), 5.0, 0.0);
+        }
+        h.settle();
+        assert!(h.app.tasks.scrolled() > 100.0, "{}", h.app.tasks.scrolled());
+    }
+
+    #[test]
+    fn a_project_shows_when_its_agents_were_on_what_and_what_one_came_to() {
+        let mut h = with_projects((1280, 800));
+        with_times(&mut h, Value::Null, json!([]));
+        h.app.tasks.show("s", None);
+        h.settle();
+        h.click(Role::Label, "時間圖");
+        h.settle();
+        picture(&mut h, "project-times");
+        for there in ["@claude", "@codex", "執行中", "任務頁重做", "自訂看板", "等你回答"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        let asked = |h: &Harness<Window>| h.app.model.tasks.asked_for();
+        assert_eq!(asked(&h), Some((vec!["p".to_string()], None)));
+        // The bar: the first with its name is the chart's.
+        let bar = h.all(Role::Label).iter().filter(|x| x.name() == Some("任務頁重做")).map(|x| x.rect()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        h.click_at((bar.x + 6.0, bar.y + 6.0));
+        h.settle();
+        assert_eq!(asked(&h), Some((vec!["p".to_string()], Some(("p".to_string(), "page".to_string())))));
+        let steps = json!([{ "text": "看別人怎麼做", "state": "done" }, { "text": "寫清單", "state": "doing" }, { "text": "測試", "state": "todo" }]);
+        let now = crate::look::now();
+        with_times(&mut h, json!({ "panel": "p", "key": "page" }), json!([
+            { "from": "a", "msg": "l", "at": now, "going": true, "took": 5_400_000, "title": "重做任務頁", "summary": "", "steps": steps },
+            { "from": "b", "msg": "k", "at": now - 3_000_000, "going": false, "took": 480_000, "title": "複查", "summary": "沒有問題", "steps": [{ "text": "看程式", "state": "done" }] },
+            { "from": "b", "msg": "j", "at": now - 4_000_000, "going": false, "took": 60_000, "title": "", "summary": "先看三種做法", "steps": [], "asked": "有哪些做法？" }]));
+        picture(&mut h, "project-details");
+        for there in ["2 個 task，最近的在上面", "重做任務頁", "1/3", "複查", "誰做的", "1 小時 30 分", "9 分", "其他對話 1 則", "測試"] {
+            assert!(seen(&h, there), "{there}");
+        }
+        assert!(!seen(&h, "看程式") && !seen(&h, "先看三種做法"), "folded");
+        h.click(Role::Label, "複查");
+        h.settle();
+        assert!(seen(&h, "看程式") && seen(&h, "結果：沒有問題"));
+        h.resize(620, 900);
+        h.settle();
+        picture(&mut h, "project-details-narrow");
+        h.key(Key::Escape);
+        h.settle();
+        picture(&mut h, "project-times-narrow");
+        assert!(!seen(&h, "誰做的") && h.find(Role::Button, "打開聊天").is_some());
+        // The page's, not the chat of that name.
+        let at = h.all(Role::Label).iter().filter(|x| x.name() == Some("首頁")).map(|x| x.rect()).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        h.click_at((at.x + 4.0, at.y + 4.0));
+        h.settle();
+        picture(&mut h, "project-home-narrow");
+        h.click(Role::Label, "專案總覽");
+        h.settle();
+        assert!(!seen(&h, "每天回覆數") && seen(&h, "網站改版"));
     }
 
     #[test]
@@ -6357,7 +6529,7 @@ pub mod tests {
         assert!(seen(&h, "pnpm update vite") && !seen(&h, "任務頁重做"));
         h.click(Role::Button, "B+");
         h.settle();
-        assert_eq!(sent(&h, "ws_send"), [json!({ "t": "ws_send", "panel": "p", "text": "@claude B+", "reply_to": "m9", "reply_quote": "每一塊要用哪個樣子？" })]);
+        assert_eq!(sent(&h, "ws_send"), [json!({ "t": "ws_send", "panel": "p", "text": "@claude B+", "to": "a", "reply_to": "m9", "reply_quote": "每一塊要用哪個樣子？" })]);
         assert!(seen(&h, "等你 1") && !seen(&h, "每一塊要用哪個樣子？"));
         h.click(Role::Button, "允許");
         h.settle();
