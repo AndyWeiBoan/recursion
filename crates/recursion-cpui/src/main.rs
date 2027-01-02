@@ -12,6 +12,7 @@ mod scene;
 mod changes;
 mod chat;
 mod composer;
+mod context;
 mod daemon;
 mod dash;
 mod extras;
