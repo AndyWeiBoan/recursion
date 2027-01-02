@@ -113,7 +113,7 @@ fn keys_path() -> std::path::PathBuf {
 
 static KEYS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub type Keys = std::collections::BTreeMap<String, String>;
+type Keys = std::collections::BTreeMap<String, String>;
 
 /// None there is none kept; one that can't be read or understood is trouble, not an empty one:
 /// written back as empty it would lose every key.
@@ -184,20 +184,27 @@ pub fn key_bind(account: &str, url: &str) -> Result<(), String> {
     })
 }
 
-/// The account's keys as they are, to put back (`keys_back`) when what they were changed for fails.
-pub fn keys_of(account: &str) -> Result<Keys, String> {
+/// The file of keys as it is, set aside under another name to be put back by a rename alone: that
+/// takes no room, and so works too when the disk is full. None without a file.
+pub fn set_aside() -> Result<Option<std::path::PathBuf>, String> {
     let _g = KEYS_LOCK.lock().unwrap();
-    let own = format!("{account}@");
-    let all = read_keys().map_err(|e| crate::tr!("server.err.keyFile", error = e))?;
-    Ok(all.into_iter().filter(|(s, _)| s == account || s.starts_with(&own)).collect())
+    let (path, aside) = (keys_path(), keys_path().with_extension("was"));
+    let _ = std::fs::remove_file(&aside);
+    if !path.exists() {
+        return Ok(None);
+    }
+    // The same file twice: a change writes a new one in place of the first.
+    std::fs::hard_link(&path, &aside).or_else(|_| std::fs::copy(&path, &aside).map(drop)).map_err(|e| crate::tr!("server.err.keyFile", error = e))?;
+    Ok(Some(aside))
 }
 
-pub fn keys_back(account: &str, was: Keys) -> Result<(), String> {
-    let own = format!("{account}@");
-    change_keys(|k| {
-        k.retain(|s, _| s != account && !s.starts_with(&own));
-        k.extend(was);
-    })
+pub fn put_back(aside: Option<std::path::PathBuf>) -> Result<(), String> {
+    let _g = KEYS_LOCK.lock().unwrap();
+    match aside {
+        Some(a) => std::fs::rename(a, keys_path()).map_err(|e| e.to_string()),
+        None if keys_path().exists() => std::fs::remove_file(keys_path()).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
 }
 
 /// The account's keys but the one for `url`; all of them without one.
@@ -274,12 +281,13 @@ mod tests {
             assert_eq!(std::fs::metadata(keys_path()).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::metadata(keys_path().parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         }
-        // Put back as they were, and another account's left alone.
-        let was = keys_of("old").unwrap();
+        // Put back as they were.
+        let was = set_aside().unwrap();
         key_set("old", a, "new").unwrap();
-        key_set("old", b, "new").unwrap();
-        keys_back("old", was).unwrap();
-        assert_eq!((key_get("old", a).as_deref(), key_get("old", b), key_get("a2", a).as_deref()), (Some("k"), None, Some("k2")));
+        key_del("a2", None).unwrap();
+        put_back(was).unwrap();
+        assert_eq!((key_get("old", a).as_deref(), key_get("a2", a).as_deref()), (Some("k"), Some("k2")));
+        assert!(!keys_path().with_extension("was").exists());
         // Not understood: said, and left as it is.
         std::fs::write(keys_path(), "{ broken").unwrap();
         assert!(key_set("a3", a, "k").is_err() && key_del("a2", None).is_err() && key_bind("a2", a).is_err());

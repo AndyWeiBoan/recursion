@@ -285,12 +285,20 @@ impl Accounts {
     pub fn save_server(&self, id: Option<&str>, name: &str, url: &str, key: Option<&str>) -> Result<Account, String> {
         let mut list = self.list.lock().unwrap();
         let mut new = list.clone();
-        let was = id.map(crate::servers::keys_of).transpose()?.unwrap_or_default();
-        let a = keep_server(&mut new, id, name, url, key)?;
-        if let Err(e) = write(&new) {
+        let was = crate::servers::set_aside()?;
+        let kept = keep_server(&mut new, id, name, url, key).and_then(|a| write(&new).map(|_| a).map_err(|e| tr!("acct.err.save", error = e)));
+        let a = match kept {
+            Ok(a) => a,
             // It stays as it was, with the key it had.
-            let _ = crate::servers::keys_back(&a.id, was);
-            return Err(tr!("acct.err.save", error = e));
+            Err(e) => {
+                return Err(match crate::servers::put_back(was) {
+                    Ok(()) => e,
+                    Err(k) => format!("{e}\n{}", tr!("server.err.keyFile", error = k)),
+                })
+            }
+        };
+        if let Some(was) = was {
+            let _ = std::fs::remove_file(was);
         }
         *list = new;
         // Those of the hosts before: no use, and never sent anywhere else.
@@ -362,10 +370,14 @@ impl Accounts {
     /// account made here loses its folder (and the login in it).
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let a = self.get(id).ok_or_else(|| tr!("err.noAccount"))?;
-        if a.kind == AgentKind::Acp {
-            let _ = crate::servers::key_del(id, None);
+        {
+            // The keys change only with the list held: one put back (save_server) undoes no other change.
+            let mut list = self.list.lock().unwrap();
+            if a.kind == AgentKind::Acp {
+                let _ = crate::servers::key_del(id, None);
+            }
+            list.retain(|a| a.id != id);
         }
-        self.list.lock().unwrap().retain(|a| a.id != id);
         self.save();
         if let Some(d) = dir(id) {
             if a.token.is_some() {
