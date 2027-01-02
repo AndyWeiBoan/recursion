@@ -621,16 +621,22 @@ impl Window {
         self.markup.sent.values_mut().filter(|s| s.panel == panel && s.of.as_deref() == from).for_each(|s| s.taken = true);
     }
 
+    /// The message that waited for them is in the box again: each is for that.
+    pub fn marks_freed(&mut self, panel: &str) {
+        self.markup.sent.values_mut().filter(|s| s.panel == panel).for_each(|s| s.taken = false);
+    }
+
     /// The daemon has a picture: its paths, as far as they are for what waits for it. None: it was given
     /// up on, and is on its page again.
     pub fn mark_came(&mut self, paths: Vec<String>, m: &Value) -> Option<(u64, Vec<String>)> {
         let key = m["key"].as_u64()?;
-        let s = self.markup.sent.remove(&key)?;
+        let mut s = self.markup.sent.remove(&key)?;
         // Taken out of the box meanwhile: whoever waits goes on without it.
         if s.gone {
             return Some((key, vec![]));
         }
         let Some(path) = paths.first().cloned() else {
+            (s.since, s.taken) = (None, false);
             self.markup.more.push(s);
             return Some((key, paths));
         };
@@ -710,15 +716,9 @@ impl Window {
             if self.markup.sent[&k].taken {
                 continue;
             }
-            let all = self.letters.entry(crate::cards::real(&panel).into()).or_default();
-            if let Some(i) = all.iter().filter(|l| l.to == panel).position(|l| l.id == k) {
-                all.retain(|l| l.id != k);
-                if let Some(c) = self.letting.get_mut(&panel) {
-                    c.remove(i);
-                }
-                // What came after it waited for it.
-                self.hand_out(crate::cards::real(&panel));
-            }
+            // As if it had come with nothing: what counts on it, or came after it, waits no longer.
+            self.mark_quiet(&panel, k);
+            self.came(panel, k, vec![]);
             if let Some(mut s) = self.markup.sent.remove(&k).filter(|s| !s.gone) {
                 s.since = None;
                 self.markup.more.push(s);
@@ -1216,6 +1216,29 @@ mod tests {
         let m = sent(&h, "ws_rewind").pop().expect("sent");
         assert!(m["files"].is_null() && m["refs"].is_null(), "{m}");
         assert!(h.app.drafts["p"].files == ["/x/one.png"] && h.app.drafts["p"].refs.len() == 1 && h.app.files_coming("p") == 0);
+    }
+
+    #[test]
+    fn one_never_answered_holds_no_message_up() {
+        let mut h = window();
+        let key = done(&mut h, 60.0);
+        old_one(&mut h);
+        press(&mut h, "送出");
+        assert!(sent(&h, "ws_rewind").is_empty());
+        h.app.markup.sent.get_mut(&key).unwrap().since = Instant::now().checked_sub(LATE);
+        h.settle();
+        assert!(sent(&h, "ws_rewind").pop().expect("sent")["files"].is_null());
+        assert!(h.app.markup.sent.is_empty() && h.app.markup.on.len() == 1);
+    }
+
+    #[test]
+    fn one_whose_message_came_back_has_its_own_clock_again() {
+        let mut h = window();
+        let key = done(&mut h, 60.0);
+        press(&mut h, "送出");
+        assert!(h.app.markup.sent[&key].taken);
+        h.app.not_sent("p");
+        assert!(!h.app.markup.sent[&key].taken);
     }
 
     #[test]

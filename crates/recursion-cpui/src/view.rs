@@ -1032,7 +1032,8 @@ impl Window {
     }
 
     /// What a chat still held never left: in the box again, as written.
-    fn not_sent(&mut self, panel: &str) {
+    pub fn not_sent(&mut self, panel: &str) {
+        self.marks_freed(panel);
         for i in (0..self.on_way.len()).rev() {
             if self.on_way[i].panel == panel && self.on_way[i].held() {
                 self.give_back(i);
